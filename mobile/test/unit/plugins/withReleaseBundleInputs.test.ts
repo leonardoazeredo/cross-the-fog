@@ -23,6 +23,11 @@ it("declares every source the page is built from", () => {
   expect(out).toContain('inputs.dir("$crossfogRepo/app")');
   expect(out).toContain('["web-adapter", "src", "scripts", "licenses"]');
   expect(out).toContain('providers.environmentVariable("CROSSFOG_E2E")');
+  // The stand-in's origin is baked into the page, so a change of it must rebuild the bundle.
+  expect(out).toContain('providers.environmentVariable("CROSSFOG_E2E_STANDIN")');
+  // The generator declares it so a changed origin regenerates the page; the bundle tasks declare it so they rerun
+  // and pick that page up.
+  expect(out.split('inputs.property("crossfogStandIn", crossfogStandIn)')).toHaveLength(3);
 });
 
 it("is idempotent, since prebuild runs again on an existing android folder", () => {

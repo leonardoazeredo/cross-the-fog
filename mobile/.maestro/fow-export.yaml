@@ -1,0 +1,20 @@
+appId: codes.madera.crossfog
+---
+# The Fog of World export: the page writes the tiles with its own pako and hands them to the app, which zips them and
+# opens the system's save dialog. Needs no network. The file count is not on screen: check-fow-export.sh reads the
+# saved zip afterwards (the fixture fog holds 2 tiles, so 2 files).
+- runFlow: subflows/open-panel.yaml
+- tapOn: "Export for Fog of World"
+# The export is plaintext, so the app shows a warning card first.
+- extendedWaitUntil:
+    visible: "This file is unencrypted.*"
+    timeout: 10000
+- tapOn: "Continue"
+# The picker takes the screen once the app has the whole export.
+- extendedWaitUntil:
+    visible: "SAVE"
+    timeout: 60000
+- tapOn: "SAVE"
+- extendedWaitUntil:
+    visible: "Saved."
+    timeout: 30000
