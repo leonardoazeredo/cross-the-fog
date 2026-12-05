@@ -115,14 +115,14 @@ export interface TrackPoint {
 }
 
 // Test hooks and the drop report: flushAt replaces FLUSH_AT, onCompact hears each compaction made inside the loop (not the
-// last one, after it), and onDrop hears, once per call, how many points were left out (a worse accuracy, a non-finite value).
+// last one, after it), and onDrop hears, once per call, how many points were left out (a worse accuracy, a non-finite value, a point that cannot be real).
 export interface RevealOptions {
   flushAt?: number;
   onCompact?: () => void;
-  onDrop?: (counts: { accuracy: number; nonFinite: number }) => void;
+  onDrop?: (counts: { accuracy: number; nonFinite: number; invalid: number }) => void;
 }
 
-// The cells, and the rule set's version that made them.
+// A result is only comparable within one rule set, so it carries the version that made it.
 export type Revealed = Int32Array & { readonly rulesVersion: number };
 
 // track: [{t (ms), lat, lon, accuracy?}] in recorded order -> Int32Array of [cx, cy] pairs, sorted by cx then cy, unique
@@ -137,25 +137,33 @@ export function reveal(
     throw new TypeError("reveal takes an iterable of track points");
   const pts: Point[] = [];
   let droppedAccuracy = 0,
-    droppedNonFinite = 0;
+    droppedNonFinite = 0,
+    droppedInvalid = 0;
   for (const p of track) {
-    if (p === null || typeof p !== "object") throw new TypeError("a track point is not an object");
+    // One bad point must not cost the walk its other cells, so every per-point fault is left out and counted;
+    // finite but impossible is a recorder bug (swapped fields, micro-degrees), not a point to clamp or wrap.
+    if (p === null || typeof p !== "object") {
+      droppedInvalid++;
+      continue;
+    }
     if (!Number.isFinite(p.t) || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) {
       droppedNonFinite++;
       continue;
     }
-    // finite but impossible is a recorder bug (swapped fields, micro-degrees), not a point to clamp or wrap
-    if (Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180)
-      throw new RangeError("a track point lies outside the world");
+    if (Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180) {
+      droppedInvalid++;
+      continue;
+    }
     if (p.accuracy != null) {
       // a string that reads as a number is that number; anything else with no numeric reading is a bug upstream
       const accuracy =
         typeof p.accuracy === "string" && p.accuracy.trim() !== ""
           ? Number(p.accuracy)
           : p.accuracy;
-      if (typeof accuracy !== "number" || Number.isNaN(accuracy))
-        throw new TypeError("a track point has an accuracy that is not a number");
-      if (accuracy < 0) throw new RangeError("a track point has an impossible accuracy");
+      if (typeof accuracy !== "number" || Number.isNaN(accuracy) || accuracy < 0) {
+        droppedInvalid++;
+        continue;
+      }
       if (accuracy > rules.maxAccuracyM) {
         droppedAccuracy++;
         continue;
@@ -163,7 +171,11 @@ export function reveal(
     }
     pts.push({ t: p.t, lat: clampLat(p.lat), lon: p.lon });
   }
-  opts?.onDrop?.({ accuracy: droppedAccuracy, nonFinite: droppedNonFinite });
+  opts?.onDrop?.({
+    accuracy: droppedAccuracy,
+    nonFinite: droppedNonFinite,
+    invalid: droppedInvalid,
+  });
 
   let keys: number[] = [];
   const floor = opts?.flushAt ?? FLUSH_AT;

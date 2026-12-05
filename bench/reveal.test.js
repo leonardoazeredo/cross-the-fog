@@ -202,16 +202,46 @@ for (const [lon, lat] of [[151.2, -33.9], [-74.0, 40.7], [-151.2, -33.9], [0.000
   assert.deepEqual(Reveal.reveal(track([[10, 89]])), Reveal.reveal(track([[10, 85.0511]])));
 }
 
-// a point that cannot be real is an error, not a clamp, a wrap or a perfect fix
+// a point that cannot be real is left out and counted, not clamped, wrapped or taken as a perfect fix, and the rest of the walk reveals
 {
   const fixed = /^[^\d]*$/; // the message names no number from the track
   const throwsFixed = (fn, label) => assert.throws(fn, (e) => (e instanceof RangeError || e instanceof TypeError) && fixed.test(e.message), label);
-  for (const lat of [90.0001, -90.0001, 91, 1000, -1000]) throwsFixed(() => Reveal.reveal(track([[10, lat]])), "lat " + lat);
-  for (const lon of [180.0001, -180.0001, 200, 360, -1000]) throwsFixed(() => Reveal.reveal(track([[lon, 10]])), "lon " + lon);
-  // a bad point throws wherever it sits in the track
-  throwsFixed(() => Reveal.reveal(track([[10, 48], [10.0001, 48], [10.0002, 148]])), "last point");
+  const drops = (t) => {
+    let counts;
+    const out = Reveal.reveal(t, Reveal.RULES, { onDrop: (c) => (counts = c) });
+    return { out, counts };
+  };
+  const good = Reveal.reveal(track([[10, 48]]));
+  assert.ok(good.length > 0);
+  for (const lat of [90.0001, -90.0001, 91, 1000, -1000]) {
+    const { out, counts } = drops(track([[10, lat]]));
+    assert.equal(out.length, 0, "lat " + lat);
+    assert.deepEqual(counts, { accuracy: 0, nonFinite: 0, invalid: 1 }, "lat " + lat);
+  }
+  for (const lon of [180.0001, -180.0001, 200, 360, -1000]) {
+    const { out, counts } = drops(track([[lon, 10]]));
+    assert.equal(out.length, 0, "lon " + lon);
+    assert.equal(counts.invalid, 1, "lon " + lon);
+  }
+  // one impossible point among good ones, wherever it sits: the good ones' cells are all there
+  const goodTrack = track([[10, 48], [10.0001, 48], [10.0002, 48]]);
+  const want = Reveal.reveal(goodTrack);
+  for (const at of [0, 2, 3]) {
+    const t = goodTrack.slice();
+    t.splice(at, 0, { t: 1e12 + 2500, lat: 148, lon: 10.00015 });
+    t.forEach((p, i) => (p.t = 1e12 + i * 5000));
+    const { out, counts } = drops(t);
+    assert.equal(counts.invalid, 1, "at " + at);
+    assert.ok(out.length >= want.length, "at " + at);
+    const have = new Set(Array.from({ length: out.length / 2 }, (_, i) => out[2 * i] + ":" + out[2 * i + 1]));
+    for (let i = 0; i < want.length; i += 2) assert.ok(have.has(want[i] + ":" + want[i + 1]), "cell kept, at " + at);
+  }
   // accuracy: negative, NaN and anything that is not a number
-  for (const accuracy of [-1, -0.001, NaN, "-1", "abc", "", "NaN", {}, true]) throwsFixed(() => Reveal.reveal(track([[10, 48]], 5000, accuracy)), "accuracy " + String(accuracy));
+  for (const accuracy of [-1, -0.001, NaN, "-1", "abc", "", "NaN", {}, true]) {
+    const { out, counts } = drops(track([[10, 48]], 5000, accuracy));
+    assert.equal(out.length, 0, "accuracy " + String(accuracy));
+    assert.deepEqual(counts, { accuracy: 0, nonFinite: 0, invalid: 1 }, "accuracy " + String(accuracy));
+  }
   // the edges are real: 90 and 180 still read, 0 is a perfect fix, a missing accuracy keeps the point
   for (const [lon, lat] of [[10, 90], [10, -90], [180, 0], [-180, 0]]) assert.ok(Reveal.reveal(track([[lon, lat]])).length > 0, lon + "," + lat);
   for (const accuracy of [0, 50, undefined, null, "5", " 50 "]) assert.ok(Reveal.reveal(track([[10, 48]], 5000, accuracy)).length > 0, "accuracy " + accuracy);
@@ -219,10 +249,14 @@ for (const [lon, lat] of [[151.2, -33.9], [-74.0, 40.7], [-151.2, -33.9], [0.000
   assert.equal(Reveal.reveal(track([[10, 48]], 5000, "80")).length, 0, "a string over the limit");
   // a non-finite coordinate is still dropped, not an error
   assert.equal(Reveal.reveal([{ t: 0, lat: NaN, lon: 10 }]).length, 0);
-  // a track that is not iterable, or holds something that is not a point
+  // something that is not a point is left out and counted; a track that is not iterable is the one thing that throws
+  for (const bad of [null, 42, "x", undefined]) {
+    const { out, counts } = drops([bad, ...goodTrack]);
+    assert.deepEqual(Array.from(out), Array.from(want), "a non-point among good ones");
+    assert.equal(counts.invalid, 1);
+  }
   throwsFixed(() => Reveal.reveal(5), "a number for a track");
-  throwsFixed(() => Reveal.reveal([null]), "a null point");
-  throwsFixed(() => Reveal.reveal([42]), "a number for a point");
+  throwsFixed(() => Reveal.reveal(null), "no track");
 }
 
 // onDrop hears how many points were left out, once per call, so a track that was all filtered out is not an empty one
@@ -234,13 +268,13 @@ for (const [lon, lat] of [[151.2, -33.9], [-74.0, 40.7], [-151.2, -33.9], [0.000
   t[2].accuracy = 90;
   t.push({ t: t[3].t + 1000, lat: NaN, lon: 10 });
   Reveal.reveal(t, Reveal.RULES, { onDrop });
-  assert.deepEqual(calls, [{ accuracy: 2, nonFinite: 1 }]);
+  assert.deepEqual(calls, [{ accuracy: 2, nonFinite: 1, invalid: 0 }]);
   calls.length = 0;
   Reveal.reveal(track([[10, 48]]), Reveal.RULES, { onDrop });
-  assert.deepEqual(calls, [{ accuracy: 0, nonFinite: 0 }]);
+  assert.deepEqual(calls, [{ accuracy: 0, nonFinite: 0, invalid: 0 }]);
   calls.length = 0;
   assert.equal(Reveal.reveal(track([[10, 48]], 5000, 99), Reveal.RULES, { onDrop }).length, 0);
-  assert.deepEqual(calls, [{ accuracy: 1, nonFinite: 0 }], "every point dropped");
+  assert.deepEqual(calls, [{ accuracy: 1, nonFinite: 0, invalid: 0 }], "every point dropped");
 }
 
 // the rules have bounds: a swath a cell cannot hold, or one so wide it walks a huge box per segment, is refused
