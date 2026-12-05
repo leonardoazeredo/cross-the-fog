@@ -12,6 +12,7 @@ const native = {
   copyToUri: vi.fn(),
   displayNameOf: vi.fn(),
   copyFromUri: vi.fn(),
+  databaseFileIsShort: vi.fn(),
   status: vi.fn(),
   pendingActivities: vi.fn(),
   readActivity: vi.fn(),
@@ -31,6 +32,7 @@ const {
   copyToUri,
   displayNameOf,
   copyFromUri,
+  databaseFileIsShort,
   KeyLostError,
   KeyUnavailableError,
   linkStatus,
@@ -226,6 +228,28 @@ describe("backup file functions", () => {
   ])("rejects a copy result with %s", async (_n, result) => {
     native.copyFromUri.mockResolvedValue(result);
     await expect(copyFromUri("u", "p")).rejects.toThrow("malformed copy result");
+  });
+});
+
+describe("databaseFileIsShort", () => {
+  it("passes on the native answer for a file name: short, not short, or no header to read", async () => {
+    for (const answer of [true, false, null]) {
+      native.databaseFileIsShort.mockResolvedValue(answer);
+      await expect(databaseFileIsShort("crossfog.db")).resolves.toBe(answer);
+    }
+    expect(native.databaseFileIsShort).toHaveBeenCalledWith("crossfog.db");
+  });
+
+  it("refuses an answer that is neither a boolean nor null", async () => {
+    native.databaseFileIsShort.mockResolvedValue("true");
+    await expect(databaseFileIsShort("crossfog.db")).rejects.toThrow("malformed");
+  });
+
+  it("maps the native key failures like every other key call", async () => {
+    native.databaseFileIsShort.mockRejectedValue(
+      Object.assign(new Error("native"), { code: "ERR_KEY_UNAVAILABLE" }),
+    );
+    await expect(databaseFileIsShort("crossfog.db")).rejects.toBeInstanceOf(KeyUnavailableError);
   });
 });
 

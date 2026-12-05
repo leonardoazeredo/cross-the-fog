@@ -131,6 +131,29 @@ it("recover removes leftovers and keeps the saved copy", async () => {
   expect([...fs.files.keys()].sort()).toEqual([`${sha(A)}.zip`, "current-000001.json"]);
 });
 
+it("recover does not call an import failed when pending.json holds the copy that is already saved", async () => {
+  await save(store, fileA);
+  // A promote that took effect but could not remove pending.json: the pointer is written, pending.json stays.
+  fs.files.set("pending.json", fs.files.get("current-000001.json") as Uint8Array);
+  expect(await store.recover()).toEqual({ discardedPending: false });
+  expect(fs.files.has("pending.json")).toBe(false);
+  expect((await store.current())?.sha256).toBe(sha(A));
+});
+
+it("recover still calls an import failed when pending.json holds another copy, or the same file imported again", async () => {
+  await save(store, fileA);
+  await store.beginImport(fileB, "picker");
+  expect(await store.recover()).toEqual({ discardedPending: true });
+  expect((await store.current())?.sha256).toBe(sha(A));
+
+  const saved = JSON.parse(new TextDecoder().decode(fs.files.get("current-000001.json")));
+  fs.files.set(
+    "pending.json",
+    new TextEncoder().encode(JSON.stringify({ ...saved, savedAt: "2026-10-02T09:00:00.000Z" })),
+  );
+  expect(await store.recover()).toEqual({ discardedPending: true });
+});
+
 it("RF3: a crash at any step of an import leaves the old copy or the new one", async () => {
   const total = await mutationsFor((s) => save(s, fileB), { savedFirst: fileA });
   for (let k = 1; k <= total; k++) {

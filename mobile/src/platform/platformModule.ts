@@ -101,6 +101,19 @@ export async function copyFromUri(
   return { size: r.size, head: r.head };
 }
 
+/**
+ * Whether the history file `name` in the SQLite directory holds fewer pages than its own header records,
+ * or null when the header cannot be read. The native side decrypts the header with the device key itself,
+ * so the key passes through no new call here.
+ */
+export async function databaseFileIsShort(name: string): Promise<boolean | null> {
+  const answer = await keyCall(() => Platform.databaseFileIsShort(name));
+  if (answer !== null && typeof answer !== "boolean") {
+    throw new Error("watch link returned a malformed header answer");
+  }
+  return answer;
+}
+
 function checkedState(state: KeyState): KeyState {
   if (!KEY_STATES.includes(state)) throw new Error("watch link returned an unknown key state");
   return state;

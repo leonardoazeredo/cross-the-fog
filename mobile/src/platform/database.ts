@@ -14,6 +14,7 @@ import { warnClass } from "../flows/warn.js";
 import { createDatabaseFiles } from "./backupPlatform.js";
 import { checkFileIntegrity, createExpoSqliteDriver } from "./expoSqliteDriver.js";
 import {
+  databaseFileIsShort,
   getDatabaseKeyHex,
   KeyLostError,
   keyPresence,
@@ -38,13 +39,25 @@ let recovered = false;
  */
 async function restoredFileUnusable(e: unknown): Promise<boolean> {
   if (e instanceof NotADatabaseError || e instanceof NewerSchemaError) return true;
+  return (await checkLiveFile()) === "damaged";
+}
+
+/**
+ * The database's own verdict on the live file: the page checks of `checkFileIntegrity` plus whether the
+ * file is shorter than the page count in its header. "unknown" when the check cannot run (no key, a wrong
+ * key, a failed read), which is never taken for either answer.
+ */
+export async function checkLiveFile(): Promise<"intact" | "damaged" | "unknown"> {
   try {
-    return (
-      (await checkFileIntegrity({ name: LIVE_DB, keyHex: await getDatabaseKeyHex() })) === "damaged"
-    );
+    const keyHex = await getDatabaseKeyHex();
+    return await checkFileIntegrity({
+      name: LIVE_DB,
+      keyHex,
+      isShort: () => databaseFileIsShort(LIVE_DB),
+    });
   } catch (checkError) {
     warnClass("restore", "integrity-check", checkError);
-    return false;
+    return "unknown";
   }
 }
 
@@ -95,8 +108,21 @@ export function createDatabase(): Promise<HistoryDatabase> {
         throw e;
       }
     }
+    // Damage in pages the open and the migration never read shows only later, when the copy is gone, so a
+    // restored file that opened is checked in full before the copy is dropped. A check with no verdict keeps
+    // the copy for the next first open.
+    if (history.kind === "ready" && files.exists(REPLACED_DB)) {
+      const verdict = await checkLiveFile();
+      if (verdict === "damaged") {
+        warnClass("restore", "put-back-after-integrity-check", null);
+        await history.db.close();
+        putBackReplacedCopy(files);
+        history = await open().catch(wrongKeyAsKeyLost);
+      } else if (verdict === "intact") {
+        discardReplacedCopy(files);
+      }
+    }
     recovered = true;
-    if (history.kind === "ready") discardReplacedCopy(files);
     return history;
   })();
   const attempt = opened;
