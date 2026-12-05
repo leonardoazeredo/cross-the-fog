@@ -1,7 +1,7 @@
 appId: codes.madera.crossfog
 ---
 # Needs the stand-in (scripts/standin.ts) and an e2e build made with CROSSFOG_E2E_STANDIN pointing at it: the street
-# download, the planner, the elevation and the result cards all run on the stand-in's made-up answers (#554).
+# download, the planner, the elevation and the result cards all run on the stand-in's made-up answers.
 # A host with no stand-in running would mean the build's requests fail or, with a build made without the variable,
 # reach the live Overpass; the cards below would then say little. Whether the build was made with the variable is
 # not visible on screen, so this checks the host side only.

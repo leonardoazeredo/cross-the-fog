@@ -41,7 +41,7 @@ describe("the content security policy", () => {
   });
 });
 
-// The page the release bundle is made of: no stand-in is passed, since build-web.ts passes one only for CROSSFOG_E2E=1.
+// Built without a stand-in, as a release is: the real hosts alone, and nothing of the stand-in in the page.
 describe("the built page", () => {
   const appDir = resolve(import.meta.dirname, "../../../../app");
   const connectSrc = (html: string) => /connect-src ([^;"]*)/.exec(html)?.[1] ?? "";

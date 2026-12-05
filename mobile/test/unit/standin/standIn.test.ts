@@ -22,7 +22,7 @@ const post = (path: string, query: string) =>
     body: "data=" + encodeURIComponent(query),
   });
 
-// Two neighbouring street tiles of the grid the page asks for, as one request asks for them.
+// Two adjacent street tiles, so the answer has to cover the seam between them.
 const AREA = { s: 51.5, w: -0.12, n: 51.52, e: -0.09 };
 
 describe("the stand-in's Overpass answers", () => {

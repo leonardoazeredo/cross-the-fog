@@ -1,7 +1,8 @@
 import { deflateSync } from "node:zlib";
 
-// Terrarium elevation tiles for the e2e stand-in: a gentle made-up relief that is continuous across tiles, because
-// it is a function of the pixel's place in the whole zoom-12 grid, and never a real place's heights.
+// Terrarium elevation tiles for the e2e stand-in: a gentle made-up relief. The zoom in the request is ignored: the
+// height is a function of the pixel's place in the grid that the tile numbers index (256 pixels a tile), so
+// neighbouring tiles join at their edge, and no real place's heights are used.
 
 const SIZE = 256;
 
@@ -53,8 +54,10 @@ export function terrariumTile(x: number, y: number): Uint8Array {
   const view = new DataView(header.buffer);
   view.setUint32(0, SIZE);
   view.setUint32(4, SIZE);
-  header[8] = 8; // bit depth
-  header[9] = 2; // colour type: RGB
+  // The height is split over the three channel bytes, so each channel is 8 bits.
+  header[8] = 8;
+  // Red, green and blue carry the height; an alpha channel would add nothing to it.
+  header[9] = 2;
   const parts = [
     Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", header),

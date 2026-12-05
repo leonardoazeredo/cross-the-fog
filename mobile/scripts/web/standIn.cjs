@@ -1,7 +1,7 @@
 // The origin of the e2e stand-in server (scripts/standin.ts), which the e2e build may reach in place of the street and
 // elevation hosts. It exists only in a build made with CROSSFOG_E2E=1 as well: a release bundle never names it,
-// in its content security policy or anywhere else. CommonJS because app.config.ts and the config plugins load it
-// through Expo's own loader, which does not resolve a bare .ts import.
+// in its content security policy or anywhere else. CommonJS, imported with its extension, because app.config.ts is
+// run by Expo's own config loader, which does not resolve an extensionless import.
 
 const ORIGIN = /^http:\/\/(10\.0\.2\.2|127\.0\.0\.1|localhost):\d{2,5}$/;
 

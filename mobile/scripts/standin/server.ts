@@ -3,7 +3,8 @@ import { answerTo } from "./streets.js";
 import { terrariumTile } from "./terrarium.js";
 
 // The stand-in for the street and elevation hosts that the e2e flows run against, so they are repeatable and can
-// gate a change. It answers whatever is asked with made-up data and keeps nothing of what it is asked.
+// gate a change. It answers the Overpass POSTs, the terrarium tile GETs and CORS preflights with made-up data, and
+// 404s anything else. It keeps nothing of what it is asked.
 
 // A real street request is a few KiB; the cap keeps a stray client from filling the host's memory.
 const MAX_BODY = 64 * 1024;
@@ -21,7 +22,7 @@ export function createStandIn(): Server {
       res.writeHead(204, CORS).end();
       return;
     }
-    // Overpass: the page posts `data=<query>`, to the path of whichever host it asked.
+    // Matched by prefix: the page's NextGIS URL carries the key in its path, and the query comes as form `data`.
     if (req.method === "POST" && url.pathname.startsWith("/overpass")) {
       const chunks: Buffer[] = [];
       let size = 0;

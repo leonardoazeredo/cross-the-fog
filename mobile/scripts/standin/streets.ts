@@ -8,7 +8,10 @@ export interface Box {
   e: number;
 }
 
-/** Grid spacing in degrees: about 111 m north-south and 100 m east-west at mid latitudes. */
+/**
+ * Grid spacing in degrees. A north-south step is about 111 m; an east-west one is about 111 m times the cosine of
+ * the latitude: 118 m at 45 degrees, 104 m at 51.5.
+ */
 const LAT_STEP = 0.001;
 const LON_STEP = 0.0015;
 

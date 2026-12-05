@@ -1,6 +1,6 @@
 appId: codes.madera.crossfog
 ---
-# Needs the stand-in (scripts/standin.ts) running and an e2e build made with CROSSFOG_E2E_STANDIN (#554).
+# Needs the stand-in (scripts/standin.ts) running and an e2e build made with CROSSFOG_E2E_STANDIN.
 - runScript: subflows/standin-up.js
 # Fresh start avoids inheriting animation state from the prior flow
 - runFlow: subflows/open-panel.yaml
@@ -13,7 +13,7 @@ appId: codes.madera.crossfog
 # Start drawing collapses the panel to free map space; re-expand so the GPX button
 # is in the accessibility tree and tappable once the route is drawn.
 - tapOn: "Expand or collapse panel"
-# The pins are a few km apart on the stand-in's streets (scripts/standin.ts, #554), so the route follows them.
+# The pins are a few km apart on the stand-in's street grid, so the route follows them.
 - runFlow: subflows/zoom-to-streets.yaml
 - tapOn:
     point: "25%, 15%"
@@ -21,7 +21,8 @@ appId: codes.madera.crossfog
     point: "60%, 28%"
 # The street fetch, routing and heights run on the device. The straight-line fallback shows neither a street route's
 # length nor an elevation profile, and heights come from the stand-in's elevation tiles.
-# The 5.0 km holds on the crossfog-phone-test emulator's screen only: the pins are taps at screen percentages.
+# The 5.0 km holds only on the phone AVD that mobile/CLAUDE.md names (crossfog-phone-test), the one these flows were
+# recorded on: the pins are taps at screen percentages, so another screen size puts them elsewhere.
 - extendedWaitUntil:
     visible: '5\.0 km.*'
     timeout: 60000
