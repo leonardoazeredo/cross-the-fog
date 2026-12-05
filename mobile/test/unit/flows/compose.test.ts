@@ -277,6 +277,19 @@ describe("composed flows", () => {
     expect(sent.map((m) => m.type)).toEqual(["activities", "unreadableActivities", "linkStatus"]);
   });
 
+  it("repeats a stored-row count on every ready when nothing is staged, for a page that reloaded", async () => {
+    const { sent, flows, corrupt } = setupWithRestore(async () => true);
+    corrupt(2);
+    await flows.ready();
+    sent.length = 0;
+
+    // The change was already sent and is not sent twice, so the repeat is all a reloaded page gets.
+    await flows.ready();
+    expect(sent.filter((m) => m.type === "unreadableActivities")).toEqual([
+      { v: 1, type: "unreadableActivities", count: 2 },
+    ]);
+  });
+
   it("keeps the last count when a pass has none to give", async () => {
     const { link, activities, routes } = setup();
     link.stageUnreadable(A);
