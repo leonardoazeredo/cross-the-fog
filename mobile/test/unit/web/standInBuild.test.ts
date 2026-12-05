@@ -123,6 +123,38 @@ describe("the manifest plugin", () => {
   });
 });
 
+describe("the registered manifest mod", () => {
+  const plugin = require("../../../plugins/withE2eStandIn.cjs");
+  const withCleartext = () => ({
+    manifest: {
+      application: [{ $: { "android:name": ".A", "android:usesCleartextTraffic": "true" } }],
+    },
+  });
+  const runMod = async (env: Record<string, string | undefined>) => {
+    const saved = { ...process.env };
+    try {
+      for (const k of ["CROSSFOG_E2E", "CROSSFOG_E2E_STANDIN"]) delete process.env[k];
+      Object.assign(process.env, env);
+      const mods = plugin({ mods: {} }).mods;
+      const res = await mods.android.manifest({
+        modResults: withCleartext(),
+        modRequest: { platform: "android", modName: "manifest" },
+      });
+      return res.modResults.manifest.application[0].$;
+    } finally {
+      process.env = saved;
+    }
+  };
+
+  it("removes cleartext from a kept manifest when the variable is unset", async () => {
+    expect(await runMod({})).toEqual({ "android:name": ".A" });
+  });
+  it("keeps cleartext when the variable is set beside CROSSFOG_E2E=1", async () => {
+    const attrs = await runMod({ CROSSFOG_E2E: "1", CROSSFOG_E2E_STANDIN: "http://10.0.2.2:8787" });
+    expect(attrs["android:usesCleartextTraffic"]).toBe("true");
+  });
+});
+
 describe("standInScript", () => {
   it("is nothing without an origin", () => {
     expect(standInScript(null)).toBeUndefined();
