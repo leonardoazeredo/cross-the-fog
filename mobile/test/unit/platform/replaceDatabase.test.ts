@@ -9,8 +9,9 @@ import {
   openNodeBackup,
 } from "../../support/nodeSqliteDriver.js";
 
-// Everything the real wiring reaches is replaced except the wiring itself and the replacer, so a
-// swap runs on real files and the only thing under test is which function reaches `markSwapped`.
+// The native modules and `database.js` are replaced, so the swap runs on real files and the
+// assertion sees which function the wiring passes as `markSwapped`. The wiring, the replacer and
+// the pure key-hex helper run as shipped.
 const { markSwapped, state } = vi.hoisted(() => ({
   markSwapped: vi.fn(),
   state: { target: undefined as Harness | undefined },
