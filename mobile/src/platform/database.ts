@@ -168,10 +168,16 @@ export function createDatabase(): Promise<HistoryDatabase> {
   return attempt;
 }
 
-/** Closes the open database and forgets it; the next `createDatabase` opens from the file. */
+/**
+ * Closes the open database and forgets it; the next `createDatabase` opens from the file. Only a restore
+ * closes it, and from then on the replacer decides about the copy it leaves beside the live file (through
+ * `verifyLive`), so the next open must not run the first-open handling, which would put the old file back
+ * and leave the restore reporting success with it live; that holds when the process's first open failed too.
+ */
 export async function closeDatabase(): Promise<void> {
   const pending = opened;
   opened = undefined;
+  recovered = true;
   const history = await pending?.catch(() => undefined);
   if (history?.kind === "ready") await history.db.close();
 }

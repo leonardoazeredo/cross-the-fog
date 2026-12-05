@@ -510,6 +510,31 @@ describe("createDatabase after a restore that stopped before the replaced copy w
     expect(disk.has(REPLACED_DB)).toBe(false);
   });
 
+  it("leaves the replaced copy to the restore when the process's first open failed and a restore closed the database before swapping", async () => {
+    // Setup of the first open: no copy yet, a disk error rejects it.
+    disk.clear();
+    disk.set(LIVE_DB, "old");
+    let failOpen = true;
+    migrateFile = async () => {
+      if (failOpen) throw new Error("disk full");
+      return 1;
+    };
+    await expect(createDatabase()).rejects.toThrow("disk full");
+    // The restore's own steps: close, swap, reopen; its verifyLive decides about the old file.
+    failOpen = false;
+    checkFile = async () => "damaged";
+    const mod = await import("../../../src/platform/database.js");
+    await mod.closeDatabase();
+    disk.set(REPLACED_DB, "old");
+    disk.set(LIVE_DB, "restored");
+    opened.length = 0;
+    expect((await openAgain()).kind).toBe("ready");
+    expect(opened).toEqual(["restored"]);
+    expect(checked).toEqual([]);
+    expect(disk.get(LIVE_DB)).toBe("restored");
+    expect(disk.get(REPLACED_DB)).toBe("old");
+  });
+
   describe("log lines", () => {
     // Messages carry a path here: a line that repeated one would tie a file to a place.
     const withWarn = async (body: (warn: ReturnType<typeof vi.spyOn>) => Promise<void>) => {
@@ -539,6 +564,23 @@ describe("createDatabase after a restore that stopped before the replaced copy w
         checkFile = oldFileWrongKey;
         expect((await createDatabase()).kind).toBe("ready");
         expect(warn).toHaveBeenCalledWith("crossfog: restore drop-unreadable-copy", "unknown");
+      });
+    });
+
+    it("logs the put-back after a failed integrity check with no class and no path", async () => {
+      await withWarn(async (warn) => {
+        checkFile = async () => "damaged";
+        const first = driver();
+        openFile = async (contents) => {
+          if (contents === "restored") return Object.assign(first, { path: "/data/x" });
+          return driver();
+        };
+        expect((await createDatabase()).kind).toBe("ready");
+        expect(disk.get(LIVE_DB)).toBe("old");
+        expect(warn).toHaveBeenCalledWith(
+          "crossfog: restore put-back-after-integrity-check",
+          "unknown",
+        );
       });
     });
 
