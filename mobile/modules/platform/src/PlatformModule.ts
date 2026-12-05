@@ -11,6 +11,7 @@ declare class PlatformModule extends NativeModule<PlatformNativeEvents> {
   displayNameOf(uri: string): Promise<string | null>;
   copyToUri(sourcePath: string, uri: string): Promise<number>;
   copyFromUri(uri: string, destPath: string): Promise<{ size: number; head: string }>;
+  databaseFileIsShort(name: string): Promise<boolean | null>;
   status(): Promise<unknown>;
   pair(qr: string): Promise<void>;
   unpair(): Promise<void>;

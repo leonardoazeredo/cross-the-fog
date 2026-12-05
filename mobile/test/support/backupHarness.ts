@@ -91,6 +91,7 @@ export async function createHarness(opts: { free?: number } = {}): Promise<Harne
         files,
         exclusive: gate.exclusive,
         closeLive: () => db.close(),
+        markSwapped: () => {},
         reopen: async () => {
           db = createNodeSqliteDriver(join(sqliteDir, LIVE_DB));
           await migrate(db);
@@ -101,6 +102,7 @@ export async function createHarness(opts: { free?: number } = {}): Promise<Harne
         replaceLostDatabaseKey: async () => {},
         isKeyLost: (e) => e instanceof Error && e.name === "KeyLostError",
         openFile: async (name) => createNodeSqliteDriver(join(sqliteDir, name)),
+        verifyLive: async () => "intact" as const,
         ...over,
       };
     },

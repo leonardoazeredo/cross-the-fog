@@ -6,6 +6,8 @@ flows:
   - eviction.yaml
   - not-a-backup.yaml
   - export.yaml
+  - suggest.yaml
+  - fow-export.yaml
   - about.yaml
   - help-links.yaml
   - offorigin-links.yaml
@@ -19,6 +21,8 @@ executionOrder:
     - eviction
     - not-a-backup
     - export
+    - suggest
+    - fow-export
     - about
     - help-links
     - offorigin-links

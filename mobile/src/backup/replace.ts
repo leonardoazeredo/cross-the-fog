@@ -57,6 +57,11 @@ export interface ReplaceDeps {
   exclusive<R>(fn: () => Promise<R>): Promise<R>;
   /** Closes the open database, if any, and forgets it so the next open starts from the file. */
   closeLive(): Promise<void>;
+  /**
+   * Called right after the swap, never before: a restore that fails earlier leaves the files as they were,
+   * so a later open must still be able to put a replaced copy back.
+   */
+  markSwapped(): void;
   /** Opens and migrates the database at `LIVE_DB`; rejects when it cannot be used. */
   reopen(): Promise<void>;
   /**
@@ -73,6 +78,12 @@ export interface ReplaceDeps {
   isKeyLost(e: unknown): boolean;
   /** Opens a database file in the SQLite directory with the device key. */
   openFile(name: string, keyHex: DatabaseKeyHex): Promise<SqlDriver>;
+  /**
+   * The database's own verdict on the live file after it reopened, a full read of it: damage in pages the
+   * open and the migration never touch shows only once the old file is gone. "unknown" when the check
+   * cannot run.
+   */
+  verifyLive(): Promise<"intact" | "damaged" | "unknown">;
 }
 
 /** The key a restore builds with: the device's own, or a new one that replaces a lost one after the swap. */
@@ -185,6 +196,7 @@ export function createDatabaseReplacer(
       let keyKept = false;
       try {
         swap();
+        deps.markSwapped();
         // Kept before reopen, which reads the key from the device.
         if (key.kind === "replacement") {
           await deps.replaceLostDatabaseKey(key.hex);
@@ -199,6 +211,20 @@ export function createDatabaseReplacer(
         await deps.reopen().catch(() => undefined);
         throw e;
       }
-      discardReplacedCopy(files);
+      const verdict = await deps.verifyLive();
+      if (verdict === "damaged") {
+        // With a replacement key kept the old file cannot be opened, so the new one stays whatever it is.
+        if (keyKept) discardReplacedCopy(files);
+        else {
+          await deps.closeLive();
+          rollback();
+          await deps.reopen().catch(() => undefined);
+        }
+        throw new Error("the restored database failed its integrity check");
+      }
+      // With no verdict the old file stays beside the new one so the next first open checks again, unless
+      // its key is gone: then no open can read it and a later put-back would only trade the new file for
+      // an unreadable one.
+      if (verdict === "intact" || keyKept) discardReplacedCopy(files);
     });
 }

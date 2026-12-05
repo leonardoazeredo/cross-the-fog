@@ -155,11 +155,13 @@ export function createFogStore(
       pointers.sort((a, b) => (pointerNum(b) ?? 0) - (pointerNum(a) ?? 0));
 
       let kept: string | null = null;
+      let keptMeta: CopyMeta | null = null;
       for (const ptr of pointers) {
         if (kept == null) {
           const meta = await readMeta(ptr);
           if (meta && (await fs.exists(zipName(meta)))) {
             kept = ptr;
+            keptMeta = meta;
             continue;
           }
         }
@@ -167,11 +169,19 @@ export function createFogStore(
       }
 
       const hasPending = await fs.exists("pending.json");
+      const pendingMeta = hasPending ? await readMeta("pending.json") : null;
       await fs.remove("pending.json");
 
       await gc();
 
-      return { discardedPending: hasPending };
+      // promotePending writes the new pointer before it removes pending.json, so a pending copy that is
+      // the saved one (same hash and time) was promoted and only its removal failed: that import worked.
+      const promoted =
+        pendingMeta !== null &&
+        keptMeta !== null &&
+        pendingMeta.sha256 === keptMeta.sha256 &&
+        pendingMeta.savedAt === keptMeta.savedAt;
+      return { discardedPending: hasPending && !promoted };
     },
   };
 }

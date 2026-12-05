@@ -41,11 +41,22 @@ const cellKey = (cx: number, cy: number) => cx * WORLD_CELLS + cy;
 const keyCx = (key: number) => Math.floor(key / WORLD_CELLS);
 const keyCy = (key: number) => key % WORLD_CELLS;
 
+// A swath narrower than this can miss the cell that holds a point (half a cell's diagonal at the equator, about 6.75 m),
+// and one wider than the cap walks a huge box per segment in a flat frame that is wrong for long segments.
+const MIN_HALF_WIDTH_M = 7;
+const MAX_RULE_M = 1000;
+
 function checkRules(rules: RevealRules): void {
   for (const k of RULE_NAMES) {
     if (!(rules[k] >= 0) || !Number.isFinite(rules[k]))
       throw new Error("reveal rule " + k + " must be a finite number >= 0");
   }
+  if (rules.maxGapM > MAX_RULE_M)
+    throw new Error("reveal rule maxGapM must be at most " + MAX_RULE_M);
+  if (rules.halfWidthM < MIN_HALF_WIDTH_M || rules.halfWidthM > MAX_RULE_M)
+    throw new Error(
+      "reveal rule halfWidthM must be from " + MIN_HALF_WIDTH_M + " to " + MAX_RULE_M,
+    );
 }
 
 // sorts and dedupes the cell keys so the buffer stays bounded on a long track
@@ -95,34 +106,76 @@ function addSegment(keys: number[], a: Point, b: Point, halfWidthM: number): voi
   }
 }
 
-// A recorded point; a numeric string accuracy compares as its number and a missing one keeps the point.
+// A recorded point; a missing accuracy (undefined or null) keeps the point, a string that reads as a number is that number, any other value must be a number >= 0.
 export interface TrackPoint {
   t: number;
   lat: number;
   lon: number;
-  accuracy?: number | string | undefined;
+  accuracy?: number | string | null | undefined;
 }
 
-// Test hooks: flushAt replaces FLUSH_AT, onCompact hears each compaction made inside the loop (not the last one, after it).
+// Test hooks and the drop report: flushAt replaces FLUSH_AT, onCompact hears each compaction made inside the loop (not the
+// last one, after it), and onDrop hears, once per call, how many points were left out (a worse accuracy, a non-finite value, a point that cannot be real).
 export interface RevealOptions {
   flushAt?: number;
   onCompact?: () => void;
+  onDrop?: (counts: { accuracy: number; nonFinite: number; invalid: number }) => void;
 }
+
+// A result is only comparable within one rule set, so it carries the version that made it.
+export type Revealed = Int32Array & { readonly rulesVersion: number };
 
 // track: [{t (ms), lat, lon, accuracy?}] in recorded order -> Int32Array of [cx, cy] pairs, sorted by cx then cy, unique
 export function reveal(
   track: Iterable<TrackPoint>,
   rules?: RevealRules | null,
   opts?: RevealOptions,
-): Int32Array {
+): Revealed {
   rules = rules || RULES;
   checkRules(rules);
+  if (track == null || typeof track[Symbol.iterator] !== "function")
+    throw new TypeError("reveal takes an iterable of track points");
   const pts: Point[] = [];
+  let droppedAccuracy = 0,
+    droppedNonFinite = 0,
+    droppedInvalid = 0;
   for (const p of track) {
-    if (!Number.isFinite(p.t) || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
-    if ((p.accuracy as number) > rules.maxAccuracyM) continue; // a missing accuracy keeps the point
+    // One bad point must not cost the walk its other cells, so every per-point fault is left out and counted;
+    // finite but impossible is a recorder bug (swapped fields, micro-degrees), not a point to clamp or wrap.
+    if (p === null || typeof p !== "object") {
+      droppedInvalid++;
+      continue;
+    }
+    if (!Number.isFinite(p.t) || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) {
+      droppedNonFinite++;
+      continue;
+    }
+    if (Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180) {
+      droppedInvalid++;
+      continue;
+    }
+    if (p.accuracy != null) {
+      // a string that reads as a number is that number; anything else with no numeric reading is a bug upstream
+      const accuracy =
+        typeof p.accuracy === "string" && p.accuracy.trim() !== ""
+          ? Number(p.accuracy)
+          : p.accuracy;
+      if (typeof accuracy !== "number" || Number.isNaN(accuracy) || accuracy < 0) {
+        droppedInvalid++;
+        continue;
+      }
+      if (accuracy > rules.maxAccuracyM) {
+        droppedAccuracy++;
+        continue;
+      }
+    }
     pts.push({ t: p.t, lat: clampLat(p.lat), lon: p.lon });
   }
+  opts?.onDrop?.({
+    accuracy: droppedAccuracy,
+    nonFinite: droppedNonFinite,
+    invalid: droppedInvalid,
+  });
 
   let keys: number[] = [];
   const floor = opts?.flushAt ?? FLUSH_AT;
@@ -148,7 +201,7 @@ export function reveal(
     out[2 * i] = keyCx(keys[i]!);
     out[2 * i + 1] = keyCy(keys[i]!);
   }
-  return out;
+  return Object.assign(out, { rulesVersion: rules.version });
 }
 
 // The time must run forward, within maxGapS; the distance within maxGapM; a longitude jump over 180 degrees is

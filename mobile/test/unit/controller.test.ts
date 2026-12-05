@@ -1194,9 +1194,9 @@ it("a promote that fails removing pending.json has still saved the new fog; the 
   expect(h.busy.at(-1)).toBe(false);
   expect(noNotice(h)).toEqual([]);
 
-  // The accepted limit: recover drops any pending copy and says so, though the saved fog is the new one.
+  // recover reads what is saved: the new fog is, so the import is not reported as failed.
   h.fs.remove = real;
-  expect(await h.store.recover()).toEqual({ discardedPending: true });
+  expect(await h.store.recover()).toEqual({ discardedPending: false });
   expect((await h.store.current())?.sha256).toBe(sha(B));
 });
 
