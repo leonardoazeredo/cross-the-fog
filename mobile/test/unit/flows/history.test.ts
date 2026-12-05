@@ -28,6 +28,87 @@ function longTrack(n: number): Activity["track"] {
   return Array.from({ length: n }, (_, i) => ({ t: 1e12 + i * 3000, lat: 48.1, lon: 11.5 }));
 }
 
+describe("history with walks that cannot be read", () => {
+  it("publishes the readable ones and reports how many were left out", async () => {
+    const activities = createMemoryActivityStore();
+    await activities.add(activity({ id: ID(1) }));
+    const sent: NativeToWeb[] = [];
+    const counts: number[] = [];
+    const flow = createHistoryFlow({
+      activities: {
+        ...activities,
+        listReadable: async () => ({ items: await activities.list(), unreadable: 2 }),
+      },
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+      onUnreadable: (n) => counts.push(n),
+    });
+    await flow.publish();
+    expect(counts).toEqual([2]);
+    expect(sent.map((m) => m.type)).toEqual(["activities"]);
+  });
+
+  it("leaves out a row whose stats have the wrong shape and counts it", async () => {
+    const activities = createMemoryActivityStore();
+    await activities.add(activity({ id: ID(1) }));
+    await activities.add(activity({ id: ID(2) }));
+    const good = await activities.list();
+    const wrong = [{}, { durationS: -1, distanceM: 1 }].map((stats, i) => ({
+      ...good[0]!,
+      id: ID(3 + i),
+      stats,
+    })) as unknown as typeof good;
+    const sent: NativeToWeb[] = [];
+    const counts: number[] = [];
+    const flow = createHistoryFlow({
+      activities: {
+        ...activities,
+        listReadable: async () => ({ items: [...wrong, ...good], unreadable: 1 }),
+      },
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+      onUnreadable: (n) => counts.push(n),
+    });
+    await flow.publish();
+    expect(counts).toEqual([3]);
+    const msg = sent[0];
+    expect(msg?.type === "activities" && msg.items.map((i) => i.id)).toEqual(good.map((i) => i.id));
+    valid(sent);
+  });
+
+  it("does not report a count when the list failed", async () => {
+    const counts: number[] = [];
+    const flow = createHistoryFlow({
+      activities: {
+        listReadable: async () => {
+          throw new Error("x");
+        },
+        get: async () => null,
+        delete: async () => false,
+      },
+      routes: createMemoryRouteStore(),
+      send: () => undefined,
+      onUnreadable: (n) => counts.push(n),
+    });
+    await flow.publish();
+    expect(counts).toEqual([]);
+  });
+
+  it("publishes even when the report throws", async () => {
+    const sent: NativeToWeb[] = [];
+    const flow = createHistoryFlow({
+      activities: createMemoryActivityStore(),
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+      onUnreadable: () => {
+        throw new Error("x");
+      },
+    });
+    await expect(flow.publish()).resolves.toBeUndefined();
+    expect(sent.map((m) => m.type)).toEqual(["activities"]);
+  });
+});
+
 describe("history", () => {
   it("publishes the summaries newest first, without the track or the file", async () => {
     const { activities, sent, flow } = setup();
@@ -181,7 +262,7 @@ describe("history", () => {
         delete: async () => {
           throw new Error("database is locked");
         },
-        list: async () => {
+        listReadable: async () => {
           throw new Error("database is locked");
         },
         get: async () => {
@@ -208,7 +289,7 @@ describe("history", () => {
       routes: createMemoryRouteStore(),
       activities: {
         ...activities,
-        list: async () => {
+        listReadable: async () => {
           throw new Error("database is locked");
         },
       },
@@ -225,7 +306,7 @@ describe("history", () => {
       routes: createMemoryRouteStore(),
       activities: {
         ...activities,
-        list: async () => {
+        listReadable: async () => {
           throw new HistoryKeyLostError();
         },
       },
@@ -235,7 +316,34 @@ describe("history", () => {
     expect(sent).toEqual([]);
   });
 
-  it("does not reject when sending fails midway through a track's chunks", async () => {
+  it("tells the page the track failed when sending fails midway through its chunks, so it stops waiting", async () => {
+    const { activities } = setup();
+    await activities.add(activity({ id: ID(1), track: longTrack(4500) }));
+    const sent: NativeToWeb[] = [];
+    let calls = 0;
+    const flow = createHistoryFlow({
+      activities,
+      routes: createMemoryRouteStore(),
+      send: (m) => {
+        if (calls++ === 1) throw new Error("no web view");
+        sent.push(m);
+      },
+    });
+    await expect(flow.needTrack(ID(1))).resolves.toBeUndefined();
+    // The first chunk went out whole and said how many there were; the failed second is not retried.
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({ type: "track", activityId: ID(1), index: 0, total: 3 });
+    expect((sent[0] as Extract<NativeToWeb, { type: "track" }>).points).toHaveLength(2000);
+    expect(sent[1]).toEqual({
+      v: 1,
+      type: "trackUnavailable",
+      activityId: ID(1),
+      reason: "readFailed",
+    });
+    valid(sent);
+  });
+
+  it("does not reject when the failure notice cannot be sent either", async () => {
     const { activities } = setup();
     await activities.add(activity({ id: ID(1), track: longTrack(4500) }));
     const sent: NativeToWeb[] = [];
@@ -248,10 +356,26 @@ describe("history", () => {
       },
     });
     await expect(flow.needTrack(ID(1))).resolves.toBeUndefined();
-    // A send that throws ends the loop: the page keeps the chunk it already got and nothing is sent in its place.
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ type: "track", activityId: ID(1), index: 0, total: 3 });
-    expect((sent[0] as Extract<NativeToWeb, { type: "track" }>).points).toHaveLength(2000);
+  });
+
+  it("tells the page the track failed when even the first chunk cannot be sent", async () => {
+    const { activities } = setup();
+    await activities.add(activity({ id: ID(1) }));
+    const sent: NativeToWeb[] = [];
+    let calls = 0;
+    const flow = createHistoryFlow({
+      activities,
+      routes: createMemoryRouteStore(),
+      send: (m) => {
+        if (calls++ === 0) throw new Error("no web view");
+        sent.push(m);
+      },
+    });
+    await expect(flow.needTrack(ID(1))).resolves.toBeUndefined();
+    expect(sent).toEqual([
+      { v: 1, type: "trackUnavailable", activityId: ID(1), reason: "readFailed" },
+    ]);
   });
 
   it("does not reject when the page cannot be told", async () => {
