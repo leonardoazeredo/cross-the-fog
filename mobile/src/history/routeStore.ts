@@ -18,13 +18,20 @@ interface Row {
   sent_at: string | null;
 }
 
+// JSON that parses to something that is not an object is as unreadable as JSON that does not parse.
+function parseStats(json: string): RouteSummary["stats"] {
+  const stats: unknown = JSON.parse(json);
+  if (stats === null || typeof stats !== "object") throw new TypeError("stats is not an object");
+  return stats as RouteSummary["stats"];
+}
+
 function toSummary(r: Omit<Row, "waypoints_json" | "coords_json" | "gpx">): RouteSummary {
   return {
     id: r.id,
     createdAt: r.created_at,
     mode: r.mode,
     ...(r.target_distance_m === null ? {} : { targetDistanceM: r.target_distance_m }),
-    stats: JSON.parse(r.stats_json),
+    stats: parseStats(r.stats_json),
     ...(r.sent_at === null ? {} : { sentAt: r.sent_at }),
   };
 }
