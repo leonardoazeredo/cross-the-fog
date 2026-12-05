@@ -8,7 +8,7 @@ import java.io.File
 /**
  * The phone's parser (mobile/src/history/gpx.ts) reads the GPX this encoder writes. This test encodes a small walk
  * with the shipping encoder and compares it byte for byte with mobile/test/fixtures/watch-encoded-walk.gpx, which
- * the phone's gpx.test.ts parses and hands off.
+ * the phone's gpx.test.ts parses and handOff.test.ts hands off.
  *
  * Regenerate with UPDATE_WATCH_GPX_FIXTURE=1 ./gradlew :app:testDebugUnitTest --tests '*TraceGpxPhoneFixtureTest*'.
  */
@@ -35,7 +35,8 @@ class TraceGpxPhoneFixtureTest {
         )
     }
 
-    // Two segments (a resume after a gap), one with speed, elevation and heart rate and one with only a position.
+    // Two segments, so the parser must not measure the jump across the gap; the points differ in which optional
+    // fields they carry (the first carries every field the phone reads, the later ones few or none), so a missing field is read as well.
     private fun walk(): List<RecordedTracePoint> =
         listOf(
             point(51.4769, 0.0005, 1_772_359_200_000L, elevation = 45.2, speed = 1.2f, heartRate = 96, steps = 0, cadence = 100),
