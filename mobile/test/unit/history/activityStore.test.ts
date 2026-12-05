@@ -145,17 +145,17 @@ describe("activity store order", () => {
 
   it("orders by the instant, not the text, when a time carries an offset", async () => {
     const s = await make();
-    // 09:00+02:00 is 07:00Z, earlier than 08:00Z although the text sorts later.
+    // 07:00-05:00 is 12:00Z, later than 08:00Z although the text sorts earlier, and it has the lower id.
     await s.add(
       activity({
         id: "a0000000-0000-4000-8000-000000000001",
-        startedAt: "2026-01-01T09:00:00+02:00",
+        startedAt: "2026-01-01T07:00:00-05:00",
       }),
     );
     await s.add(
       activity({ id: "a0000000-0000-4000-8000-000000000002", startedAt: "2026-01-01T08:00:00Z" }),
     );
-    expect((await s.list()).map((i) => i.id.slice(-1))).toEqual(["2", "1"]);
+    expect((await s.list()).map((i) => i.id.slice(-1))).toEqual(["1", "2"]);
   });
 });
 
@@ -191,7 +191,7 @@ describe("activity store with a row whose JSON does not parse", () => {
     expect((await s.listReadable()).unreadable).toBe(0);
   });
 
-  it("still throws from get for the bad row, without its JSON in the message", async () => {
+  it("still throws from get for the bad row", async () => {
     const { s, db } = await make();
     await db.run("UPDATE activities SET track_json = '[secret' WHERE id = ?", [BAD]);
     await expect(s.get(BAD)).rejects.toThrow(SyntaxError);

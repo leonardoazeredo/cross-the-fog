@@ -48,6 +48,34 @@ describe("history with walks that cannot be read", () => {
     expect(sent.map((m) => m.type)).toEqual(["activities"]);
   });
 
+  it("leaves out a row whose stats have the wrong shape and counts it", async () => {
+    const activities = createMemoryActivityStore();
+    await activities.add(activity({ id: ID(1) }));
+    await activities.add(activity({ id: ID(2) }));
+    const good = await activities.list();
+    const wrong = [{}, { durationS: -1, distanceM: 1 }].map((stats, i) => ({
+      ...good[0]!,
+      id: ID(3 + i),
+      stats,
+    })) as unknown as typeof good;
+    const sent: NativeToWeb[] = [];
+    const counts: number[] = [];
+    const flow = createHistoryFlow({
+      activities: {
+        ...activities,
+        listReadable: async () => ({ items: [...wrong, ...good], unreadable: 1 }),
+      },
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+      onUnreadable: (n) => counts.push(n),
+    });
+    await flow.publish();
+    expect(counts).toEqual([3]);
+    const msg = sent[0];
+    expect(msg?.type === "activities" && msg.items.map((i) => i.id)).toEqual(good.map((i) => i.id));
+    valid(sent);
+  });
+
   it("does not report a count when the list failed", async () => {
     const counts: number[] = [];
     const flow = createHistoryFlow({
