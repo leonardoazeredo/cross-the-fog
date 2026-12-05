@@ -70,11 +70,18 @@ it("is idempotent, since prebuild runs again on an existing android folder", () 
 it("checks the merged release manifest in a second task, hung on what packages the release", () => {
   const out = applyNextgisKeyCheck(GRADLE);
   expect(out).toContain('tasks.register("crossfogReleaseManifestCheck")');
-  expect(out).toContain('dependsOn { tasks.matching { it.name == "processReleaseMainManifest" } }');
-  expect(out).toContain('tasks.named("processReleaseMainManifest")');
-  expect(out).toMatch(
-    /tasks\.matching \{ it\.name == "packageRelease" \|\| it\.name == "packageReleaseBundle" \}\.configureEach \{\s+dependsOn\("crossfogReleaseManifestCheck"\)/,
+  expect(out).toContain(
+    "dependsOn { tasks.matching { it.name ==~ /process.*ReleaseMainManifest/ } }",
   );
+  expect(out).toContain(
+    "def manifestTasks = tasks.matching { it.name ==~ /process.*ReleaseMainManifest/ }",
+  );
+  expect(out).not.toContain('"processReleaseMainManifest"');
+  expect(out).not.toContain('"packageRelease"');
+  expect(out).toMatch(
+    /tasks\.matching \{ it\.name ==~ \/package\[A-Za-z0-9\]\*Release\(Bundle\)\?\/ \}\.configureEach \{\s+dependsOn\("crossfogReleaseManifestCheck"\)/,
+  );
+  expect(out).toContain("manifests.any { it == null }");
   // The manifest task needs the bundle task's output, so the first task must not wait for it.
   const first = out.slice(
     out.indexOf('tasks.register("crossfogReleaseChecks")'),
@@ -85,7 +92,7 @@ it("checks the merged release manifest in a second task, hung on what packages t
 
 it("fails on usesCleartextTraffic=true or a network security config, with the fix in the message and no value", () => {
   const out = applyNextgisKeyCheck(GRADLE);
-  expect(out).toContain('/android:usesCleartextTraffic\\s*=\\s*"true"/');
+  expect(out).toContain('/(?i)android:usesCleartextTraffic\\s*=\\s*"true"/');
   expect(out).toContain("android:networkSecurityConfig");
   expect(out).toContain("run pnpm exec expo prebuild -p android");
   const line = out.split("\n").find((l: string) => l.includes("allows cleartext")) ?? "";
