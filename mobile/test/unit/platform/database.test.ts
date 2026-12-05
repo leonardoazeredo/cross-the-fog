@@ -456,4 +456,101 @@ describe("createDatabase after a restore that stopped before the replaced copy w
       warn.mockRestore();
     }
   });
+
+  // The copy's check ending without a verdict must never read as "cannot be opened": that would put
+  // back or delete on a guess, and the restored file may be the only readable history.
+  const copyCheckGivesNoVerdict =
+    (restoredVerdict: "damaged" | "intact") => async (contents: string) => {
+      if (contents === "old") throw new Error("integrity_check could not read a page");
+      return restoredVerdict;
+    };
+
+  it.each([
+    ["a newer schema", "newer"],
+    ["a failure the check finds damaged", "damaged"],
+  ])(
+    "keeps both files and rejects when the restored file's open fails with %s and the copy's check gives no verdict",
+    async (_, why) => {
+      checkFile = copyCheckGivesNoVerdict(why === "damaged" ? "damaged" : "intact");
+      migrateFile = async (contents) => {
+        if (contents !== "restored") return 1;
+        throw why === "newer"
+          ? new NewerSchemaError(9)
+          : new Error("Error code 1: SQL logic error");
+      };
+      await expect(createDatabase()).rejects.toThrow(
+        why === "newer" ? undefined : "SQL logic error",
+      );
+      expect(opened).toEqual(["restored"]);
+      expect(disk.get(LIVE_DB)).toBe("restored");
+      expect(disk.get(REPLACED_DB)).toBe("old");
+    },
+  );
+
+  it("reports key-lost with both files in place when the key opens the restored file no better and the copy's check gives no verdict", async () => {
+    checkFile = copyCheckGivesNoVerdict("intact");
+    openFile = async (contents) => {
+      if (contents === "restored") throw wrongKey();
+      return driver();
+    };
+    await expect(createDatabase()).resolves.toEqual({ kind: "keyLost" });
+    expect(opened).toEqual(["restored"]);
+    expect(disk.get(LIVE_DB)).toBe("restored");
+    expect(disk.get(REPLACED_DB)).toBe("old");
+  });
+
+  it("drops a replaced copy the key cannot open and rethrows when the restored file is from a newer app", async () => {
+    checkFile = oldFileWrongKey;
+    migrateFile = async (contents) => {
+      if (contents === "restored") throw new NewerSchemaError(9);
+      return 1;
+    };
+    await expect(createDatabase()).rejects.toBeInstanceOf(NewerSchemaError);
+    expect(disk.get(LIVE_DB)).toBe("restored");
+    expect(disk.has(REPLACED_DB)).toBe(false);
+  });
+
+  describe("log lines", () => {
+    // Messages carry a path here: a line that repeated one would tie a file to a place.
+    const withWarn = async (body: (warn: ReturnType<typeof vi.spyOn>) => Promise<void>) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await body(warn);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain("/data/x");
+      } finally {
+        warn.mockRestore();
+      }
+    };
+
+    it("logs only the error class when it drops a copy the key cannot open after the restored file failed to open", async () => {
+      await withWarn(async (warn) => {
+        checkFile = oldFileWrongKey;
+        migrateFile = async (contents) => {
+          if (contents === "restored") throw new Error("Error code 1: SQL logic error at /data/x");
+          return 1;
+        };
+        await expect(createDatabase()).rejects.toThrow("SQL logic error");
+        expect(warn).toHaveBeenCalledWith("crossfog: restore drop-unreadable-copy", "Error");
+      });
+    });
+
+    it("logs no error class when it drops a copy the key cannot open after the integrity check found the restored file damaged", async () => {
+      await withWarn(async (warn) => {
+        checkFile = oldFileWrongKey;
+        expect((await createDatabase()).kind).toBe("ready");
+        expect(warn).toHaveBeenCalledWith("crossfog: restore drop-unreadable-copy", "unknown");
+      });
+    });
+
+    it("logs only the error class when the copy's check cannot run", async () => {
+      await withWarn(async (warn) => {
+        checkFile = async (contents) => {
+          if (contents === "old") throw new RangeError("page unreadable at /data/x");
+          return "damaged";
+        };
+        expect((await createDatabase()).kind).toBe("ready");
+        expect(warn).toHaveBeenCalledWith("crossfog: restore copy-check", "RangeError");
+      });
+    });
+  });
 });
