@@ -11,7 +11,7 @@ export function pageConfigScript(key: unknown): string | undefined {
 
 // The e2e build's stand-in: the page's requests to the street and elevation hosts go to the stand-in server instead,
 // so the flows are repeatable and ask no live server. Injected only when the build named a stand-in (never in a release
-// build, see scripts/web/standIn.ts); the page looks `fetch` up on the window for each request, so wrapping it here is
+// build, see scripts/web/standIn.cjs); the page looks `fetch` up on the window for each request, so wrapping it here is
 // enough.
 export function standInScript(origin: unknown): string | undefined {
   if (typeof origin !== "string" || !origin) return undefined;

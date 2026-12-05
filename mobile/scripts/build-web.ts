@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { bundleAdapter } from "./web/bundleAdapter.js";
 import { bundleModule } from "./web/bundleModule.js";
 import { scanHosts, unknownHosts } from "./web/hosts.js";
-import { standInOrigin } from "./web/standIn.js";
+import { standInOrigin } from "./web/standIn.cjs";
 import { BuildError, transformIndexHtml } from "./web/transform.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");

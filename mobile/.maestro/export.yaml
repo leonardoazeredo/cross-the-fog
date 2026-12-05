@@ -11,14 +11,18 @@ appId: codes.madera.crossfog
 # Start drawing collapses the panel to free map space; re-expand so the GPX button
 # is in the accessibility tree and tappable once the route is drawn.
 - tapOn: "Expand or collapse panel"
-# Tap two map points to define the route the page will compute.
+# The pins are a few km apart on the stand-in's streets (scripts/standin.ts, #554), so the route follows them.
+- runFlow: subflows/zoom-to-streets.yaml
 - tapOn:
     point: "25%, 15%"
 - tapOn:
-    point: "55%, 25%"
-# The street fetch, routing and heights run on the device and fire an accessibility event when GPX becomes enabled.
-- waitForAnimationToEnd:
-    timeout: 30000
+    point: "60%, 28%"
+# The street fetch, routing and heights run on the device. The straight-line fallback shows neither a street route's
+# length nor an elevation profile, and heights come from the stand-in's elevation tiles.
+- extendedWaitUntil:
+    visible: '5\.0 km.*'
+    timeout: 60000
+- assertVisible: "ELEVATION"
 - tapOn: "GPX"
 # GPX is plaintext, so the app shows a warning card before the share sheet; Continue opens it.
 - extendedWaitUntil:

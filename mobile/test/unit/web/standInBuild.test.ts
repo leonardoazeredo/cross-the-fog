@@ -1,7 +1,9 @@
 import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildWebHtml } from "../../../scripts/build-web.js";
 import { buildCsp } from "../../../scripts/web/csp.js";
-import { standInOrigin } from "../../../scripts/web/standIn.js";
+import { standInOrigin } from "../../../scripts/web/standIn.cjs";
 import { standInScript } from "../../../src/bridge/pageConfig.js";
 
 const require = createRequire(import.meta.url);
@@ -35,6 +37,58 @@ describe("the content security policy", () => {
   it("names the stand-in only when given one", () => {
     expect(buildCsp(["'sha256-a'"])).not.toContain("10.0.2.2");
     expect(buildCsp(["'sha256-a'"], ["http://10.0.2.2:8787"])).toContain("http://10.0.2.2:8787");
+  });
+});
+
+// The page the release bundle is made of: no stand-in is passed, since build-web.ts passes one only for CROSSFOG_E2E=1.
+describe("the built page", () => {
+  const appDir = resolve(import.meta.dirname, "../../../../app");
+  const connectSrc = (html: string) => /connect-src ([^;"]*)/.exec(html)?.[1] ?? "";
+
+  it("names only the real hosts, with or without dev tools, when no stand-in is given", async () => {
+    for (const devTools of [false, true]) {
+      const html = await buildWebHtml({ appDir, devTools });
+      expect(connectSrc(html).split(" ").sort()).toEqual([
+        "https://elevation-tiles-prod.s3.amazonaws.com",
+        "https://overpass-api.de",
+        "https://overpass.nextgis.com",
+      ]);
+      expect(html).not.toContain("10.0.2.2");
+      expect(html).not.toContain("http://127.0.0.1");
+    }
+  });
+
+  it("adds the stand-in's origin to connect-src and nowhere else, and keeps the real hosts", async () => {
+    const standIn = "http://10.0.2.2:8787";
+    const html = await buildWebHtml({ appDir, devTools: true, standIn });
+    expect(connectSrc(html).split(" ")).toContain(standIn);
+    expect(connectSrc(html).split(" ")).toContain("https://overpass-api.de");
+    expect(html.split(standIn)).toHaveLength(2);
+  });
+});
+
+describe("the app config", () => {
+  const config = async (env: Record<string, string | undefined>) => {
+    const saved = { ...process.env };
+    try {
+      for (const k of ["CROSSFOG_E2E", "CROSSFOG_E2E_STANDIN"]) delete process.env[k];
+      Object.assign(process.env, env);
+      const mod = await import("../../../app.config.js");
+      return mod.default({ config: {} } as never);
+    } finally {
+      process.env = saved;
+    }
+  };
+
+  it("has no stand-in in a build made without CROSSFOG_E2E_STANDIN", async () => {
+    expect((await config({ CROSSFOG_E2E: "1" })).extra?.e2eStandIn).toBeNull();
+    expect((await config({})).extra?.e2eStandIn).toBeNull();
+  });
+
+  it("refuses a stand-in without CROSSFOG_E2E=1, so a release config never carries one", async () => {
+    await expect(config({ CROSSFOG_E2E_STANDIN: "http://10.0.2.2:8787" })).rejects.toThrow(
+      /set CROSSFOG_E2E=1/,
+    );
   });
 });
 
