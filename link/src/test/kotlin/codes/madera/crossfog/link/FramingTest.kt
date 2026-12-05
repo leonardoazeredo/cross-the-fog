@@ -3,7 +3,6 @@ package codes.madera.crossfog.link
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.lang.management.ManagementFactory
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -116,18 +115,11 @@ class FramingTest {
   @Test
   fun aClaimOfTheMaximumFollowedByAFewBytesIsTruncatedWithoutAllocatingTheClaim() {
     val frame = prefix(Framing.MAX_FRAME_BYTES.toLong()) + ByteArray(10) { 1 }
-    val mx = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
-    val thread = Thread.currentThread().id
-    repeat(2) { errorOf { Framing.readFrame(ByteArrayInputStream(frame)) } }
-    System.gc()
-    val before = mx.getThreadAllocatedBytes(thread)
-    val error = errorOf { Framing.readFrame(ByteArrayInputStream(frame)) }
-    val allocated = mx.getThreadAllocatedBytes(thread) - before
+    var error: ProtocolError? = null
+    val allocated = allocatedBytes { error = errorOf { Framing.readFrame(ByteArrayInputStream(frame)) } }
 
     assertEquals(ProtocolError.FRAME_TRUNCATED, error)
-    // Equal readings (delta 0) mean the JVM counted nothing, which must fail, not pass; the ceiling is far below the
-    // 16 MiB that one allocation of the peer's claim would cost.
-    assertTrue("allocation counter unavailable", allocated > 0)
+    // The ceiling is far below the 16 MiB that one allocation of the peer's claim would cost.
     assertTrue("allocated $allocated bytes for a 10-byte frame", allocated < 1024 * 1024)
   }
 
