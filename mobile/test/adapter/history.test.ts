@@ -152,6 +152,27 @@ async function setup(
   return { fogMap, cache, fogChanged, needTrack, sync, lists, rules, history };
 }
 
+describe("a track with a point that cannot be real", () => {
+  it("reveals the rest of that walk, logs nothing and does not ask for the track again", async () => {
+    const { lists, sync, fogMap, fogChanged, needTrack } = await setup();
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    lists(WALKER, RIDER);
+    const good = walk(0, 300);
+    sendTrack(sync, WALKER, [{ t: 0, lat: 5100, lon: 13.7, accuracy: 5 }, ...good]);
+    sendTrack(sync, RIDER, walk(200, 500));
+    await sync.settled();
+    expect(visitedAt(fogMap, 50)).toBe(true);
+    expect(visitedAt(fogMap, 300)).toBe(true);
+    expect(fogChanged).toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    needTrack.mockClear();
+    lists(WALKER, RIDER);
+    await sync.settled();
+    expect(needTrack).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+});
+
 describe("asking for tracks", () => {
   it("asks for the track of an activity it has no reveal for", async () => {
     const { lists, needTrack, sync } = await setup();
