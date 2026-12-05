@@ -1,3 +1,4 @@
+import { activitySummary } from "../bridge/messages.js";
 import {
   type HistoryState,
   type NativeToWeb,
@@ -62,7 +63,11 @@ export function createHistoryFlow(deps: HistoryDeps): HistoryFlow {
       return;
     }
     tellState("ready");
-    trySend({ v: 1, type: "activities", items });
+    // The page drops the whole list when one item fails its schema, so a row whose stats parse but are
+    // the wrong shape is counted as unreadable here rather than taking every walk off the screen.
+    const valid = items.filter((item) => activitySummary.safeParse(item).success);
+    unreadable += items.length - valid.length;
+    trySend({ v: 1, type: "activities", items: valid });
     try {
       deps.onUnreadable?.(unreadable);
     } catch (e) {
