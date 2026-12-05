@@ -1,8 +1,8 @@
 appId: codes.madera.crossfog
 ---
 # The fixture fog's two tiles are 78 km apart and the map starts fitted to both, so the stand-in's streets (a grid of
-# blocks of about 111 m north-south and 104 to 118 m east-west, scripts/standin/streets.ts) are far too small to tap on. Five steps in bring two taps
-# on the map a few km apart, which is a route and a suggestion the stand-in can answer.
+# blocks of about 111 m north-south and 104 to 118 m east-west, scripts/standin/streets.ts) are far too small to tap
+# on. Five steps in bring two taps on the map a few km apart, which is a route and a suggestion the stand-in can answer.
 - repeat:
     times: 5
     commands:
