@@ -21,8 +21,8 @@ appId: codes.madera.crossfog
     point: "60%, 28%"
 # The street fetch, routing and heights run on the device. The straight-line fallback shows neither a street route's
 # length nor an elevation profile, and heights come from the stand-in's elevation tiles.
-# The 5.0 km holds only on the phone AVD that mobile/CLAUDE.md names (crossfog-phone-test), the one these flows were
-# recorded on: the pins are taps at screen percentages, so another screen size puts them elsewhere.
+# The 5.0 km depends on the screen size: the pins are taps at screen percentages, so another screen puts them
+# elsewhere and the route changes length.
 - extendedWaitUntil:
     visible: '5\.0 km.*'
     timeout: 60000
