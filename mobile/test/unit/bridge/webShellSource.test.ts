@@ -11,7 +11,7 @@ it("WebShell gives the WebView's onMessage to createWebMessageHandler", () => {
   expect(src).not.toMatch(/inspectWebToNative|reportDropped/);
 });
 
-// The failure counts must not live beside the fog files: a fog import or restore replaces that directory.
+// The fog folder's listing is read as the saved fog's files, so a counts file there would be read as one.
 it("WebShell keeps the release failure counts in the hand-off directory, not the fog one", () => {
   const src = readFileSync(new URL("../../../src/WebShell.tsx", import.meta.url), "utf-8");
   expect(src).toMatch(

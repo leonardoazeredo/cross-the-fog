@@ -76,7 +76,8 @@ export function createFlows(deps: ComposeDeps): ComposedFlows {
     }
   }
 
-  // Walks that are stored but whose staged copy will not release, told the same way as the unreadable count.
+  // Without this the user never learns the phone keeps retrying a copy it cannot clear. Sent like the
+  // unreadable count (on change, and again in `ready`) so a reloaded page hears it too.
   let stuck = 0;
   function sendStuck(): void {
     try {
