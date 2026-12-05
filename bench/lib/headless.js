@@ -12,7 +12,7 @@ function pin(lat, lng) { const ll = L.latLng(lat, lng); return { getLatLng: () =
 function runSuggest(fogMap, gain, scenario) {
   cache.install();
   const streets = scenario.noStreets ? null : new StreetIndex({ newFrac: gain.corridorNewFrac });
-  if (streets) installTileFetch(streets);
+  if (streets) installTileFetch(streets, scenario);
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
     cache.resetCounters();
