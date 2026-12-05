@@ -84,6 +84,24 @@ class PlatformModule : Module() {
       }
     }
 
+    // The SQLite directory is expo-sqlite's default; a name with a separator is refused so the call reads
+    // only a database file there. Fixed text on failure: the key never reaches a message.
+    AsyncFunction("databaseFileIsShort") Coroutine { name: String ->
+      if (name.isEmpty() || name.any { it == '/' || it == '\\' } || name == "." || name == "..") {
+        throw CodedException(INVALID_ARGUMENT, "not a database file name", null)
+      }
+      withContext(Dispatchers.IO) {
+        keyCall {
+          val key = keys.databaseKey()
+          try {
+            DatabaseHeader.isShort(File(File(context.filesDir, StoredNames.SQLITE_DIR), name), key)
+          } finally {
+            key.fill(0)
+          }
+        }
+      }
+    }
+
     AsyncFunction("keyState") { keyCall { keys.keyState().wire } }
 
     AsyncFunction("keyPresence") { keyCall { keys.keyPresence().wire } }

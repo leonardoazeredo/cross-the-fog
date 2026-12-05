@@ -289,6 +289,146 @@ describe("database replacer", () => {
     expect(order).toEqual(["keep", "reopen"]);
   });
 
+  it("checks the new file in full before dropping the old one, and drops it when the check passes", async () => {
+    const { deps } = lostKeyDeps();
+    const order: string[] = [];
+    const reopen = deps.reopen;
+    await createDatabaseReplacer({
+      ...deps,
+      reopen: async () => {
+        order.push("reopen");
+        await reopen();
+      },
+      verifyLive: async () => {
+        order.push(target.files.exists(REPLACED_DB) ? "verify, old file still there" : "verify");
+        return "intact";
+      },
+    })(await openedBackup());
+    expect(order).toEqual(["reopen", "verify, old file still there"]);
+    expect(target.files.exists(REPLACED_DB)).toBe(false);
+  });
+
+  it("puts the old file back and fails when the new file does not pass the check", async () => {
+    await createActivityStore(target.db).add(
+      activity({ id: "33333333-3333-4333-8333-333333333333" }),
+    );
+    const deps = target.replacerDeps();
+    await expect(
+      createDatabaseReplacer({ ...deps, verifyLive: async () => "damaged" })(await openedBackup()),
+    ).rejects.toThrow("integrity");
+    expect((await createActivityStore(target.db).list()).map((a) => a.id)).toEqual([
+      "33333333-3333-4333-8333-333333333333",
+    ]);
+    expect(target.files.exists(REPLACED_DB)).toBe(false);
+    expect(target.files.exists(RESTORING_DB)).toBe(false);
+  });
+
+  it("calls markSwapped after the swap, and not when the build fails first", async () => {
+    const deps = target.replacerDeps();
+    const order: string[] = [];
+    const run = createDatabaseReplacer({
+      ...deps,
+      files: {
+        ...deps.files,
+        move(from, to) {
+          order.push(`move ${from}`);
+          deps.files.move(from, to);
+        },
+      },
+      markSwapped: () => order.push("swapped"),
+    });
+    await run(await openedBackup());
+    expect(order.at(-1)).toBe("swapped");
+    expect(order.filter((o) => o === "swapped")).toHaveLength(1);
+    expect(order.indexOf("swapped")).toBeGreaterThan(order.indexOf(`move ${RESTORING_DB}`));
+
+    const failed: string[] = [];
+    await expect(
+      createDatabaseReplacer({
+        ...target.replacerDeps(),
+        databaseKeyHex: async () => {
+          throw new Error("keystore busy");
+        },
+        markSwapped: () => failed.push("swapped"),
+      })(await openedBackup()),
+    ).rejects.toThrow("keystore busy");
+    expect(failed).toEqual([]);
+  });
+
+  it("closes the reopened new file before the old one is put back, since the next open would return the cached connection", async () => {
+    const deps = target.replacerDeps();
+    const order: string[] = [];
+    const { closeLive, reopen } = deps;
+    await expect(
+      createDatabaseReplacer({
+        ...deps,
+        files: {
+          ...deps.files,
+          move(from, to) {
+            order.push(`move ${from}`);
+            deps.files.move(from, to);
+          },
+        },
+        closeLive: async () => {
+          order.push("close");
+          await closeLive();
+        },
+        reopen: async () => {
+          order.push("reopen");
+          await reopen();
+        },
+        verifyLive: async () => "damaged",
+      })(await openedBackup()),
+    ).rejects.toThrow("integrity");
+    expect(order).toEqual([
+      "close",
+      `move ${LIVE_DB}`,
+      `move ${RESTORING_DB}`,
+      "reopen",
+      "close",
+      `move ${REPLACED_DB}`,
+      "reopen",
+    ]);
+  });
+
+  it("drops the old file once the check passes, with the existing device key", async () => {
+    const deps = target.replacerDeps();
+    await createDatabaseReplacer({ ...deps, verifyLive: async () => "intact" })(
+      await openedBackup(),
+    );
+    expect(target.files.exists(REPLACED_DB)).toBe(false);
+    expect(target.files.exists(LIVE_DB)).toBe(true);
+  });
+
+  it("keeps the old file beside the new one when the check gives no verdict", async () => {
+    const deps = target.replacerDeps();
+    await createDatabaseReplacer({ ...deps, verifyLive: async () => "unknown" })(
+      await openedBackup(),
+    );
+    expect(target.files.exists(REPLACED_DB)).toBe(true);
+    expect((await createActivityStore(target.db).list()).map((a) => a.id)).toEqual([activity().id]);
+  });
+
+  it("keeps a damaged new file when its replacement key is kept, since nothing can open the old one", async () => {
+    const { deps } = lostKeyDeps();
+    await expect(
+      createDatabaseReplacer({ ...deps, verifyLive: async () => "damaged" })(await openedBackup()),
+    ).rejects.toThrow("integrity");
+    expect(target.files.exists(REPLACED_DB)).toBe(false);
+    expect(target.files.exists(LIVE_DB)).toBe(true);
+    // The target's own old file is empty, so the restored activity shows which file is live.
+    expect((await createActivityStore(target.db).list()).map((a) => a.id)).toEqual([activity().id]);
+  });
+
+  it("drops the old file when the check gives no verdict and the replacement key was kept", async () => {
+    const { deps } = lostKeyDeps();
+    await createDatabaseReplacer({ ...deps, verifyLive: async () => "unknown" })(
+      await openedBackup(),
+    );
+    expect(target.files.exists(REPLACED_DB)).toBe(false);
+    expect(target.files.exists(LIVE_DB)).toBe(true);
+  });
+
   it("keeps the new file live when it does not reopen after its key was kept", async () => {
     await createActivityStore(target.db).add(
       activity({ id: "33333333-3333-4333-8333-333333333333" }),

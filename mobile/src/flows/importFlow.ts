@@ -109,7 +109,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
   // The import took effect, so it ends as one that did: nothing is dropped from the page and nothing is said.
   // pending.json and the zips no pointer keeps are cleared if they can be. An old pointer a failed promote left is
   // removed by the next start's recover (the highest pointer is the current one meanwhile), which also drops a
-  // pending.json that stayed (the removal failed twice) and says the import failed, as it does for any pending copy.
+  // pending.json that stayed (the removal failed twice) and, seeing that copy is the saved one, does not say the import failed.
   async function settleKeptImport(): Promise<void> {
     try {
       await store.discardPending();
