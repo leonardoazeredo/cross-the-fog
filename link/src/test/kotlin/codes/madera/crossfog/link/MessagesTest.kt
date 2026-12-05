@@ -295,6 +295,13 @@ class MessagesTest {
   }
 
   @Test
+  fun theIntegerMinusZeroIsRefusedAndItsNeighboursAreNot() {
+    // Android's org.json reads `-0` as the integer 0 and the JVM one as a double, so only the bare integer is refused.
+    assertEquals(ProtocolError.NOT_A_JSON_OBJECT, errorOf("""{"v":1,"type":"ping","x":-0}"""))
+    for (n in listOf("-0.0", "-0e0", "-10", "0")) assertEquals(n, Ping, parse("""{"v":1,"type":"ping","x":$n}"""))
+  }
+
+  @Test
   fun nestingIsRefusedOnePastTheCapAndAcceptedAtIt() {
     fun nested(depth: Int) = """{"v":1,"type":"ping","x":${"[".repeat(depth)}${"]".repeat(depth)}}"""
     assertEquals(Ping, parse(nested(StrictJson.MAX_DEPTH - 1)))

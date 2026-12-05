@@ -1,6 +1,8 @@
 package codes.madera.crossfog.link
 
 import java.io.IOException
+import java.lang.management.ManagementFactory
+import org.junit.Assert.assertTrue
 
 const val ROUTE_A = "11111111-1111-4111-8111-111111111111"
 const val ROUTE_B = "11111111-1111-4111-8111-111111111112"
@@ -274,4 +276,20 @@ class Solo(val config: LinkConfig = LinkConfig(), val clock: FakeClock = FakeClo
 
   /** What was written after our hello, in the call that made the endpoint ready. */
   var pending: List<Message> = emptyList()
+}
+
+/**
+ * Bytes this thread allocates in one run of [block], after two warm-up runs and a collection. A JVM that counts nothing
+ * reads equal before and after (delta 0), which would pass any ceiling, so it fails here instead.
+ */
+fun allocatedBytes(block: () -> Unit): Long {
+  val mx = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+  val thread = Thread.currentThread().id
+  repeat(2) { block() }
+  System.gc()
+  val before = mx.getThreadAllocatedBytes(thread)
+  block()
+  val allocated = mx.getThreadAllocatedBytes(thread) - before
+  assertTrue("allocation counter unavailable", allocated > 0)
+  return allocated
 }

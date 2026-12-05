@@ -1,6 +1,5 @@
 package codes.madera.crossfog.link
 
-import java.lang.management.ManagementFactory
 import java.security.MessageDigest
 import java.util.Random
 import org.junit.Assert.assertEquals
@@ -110,16 +109,6 @@ class ReadMemoryTest {
     }
   }
 
-  private fun allocated(block: () -> Unit): Long {
-    val mx = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
-    val tid = Thread.currentThread().id
-    repeat(2) { block() }
-    System.gc()
-    val before = mx.getThreadAllocatedBytes(tid)
-    block()
-    return mx.getThreadAllocatedBytes(tid) - before
-  }
-
   private fun bigItem(kind: String): ByteArray {
     val unit = "<trkpt lat=\"1\" lon=\"2\"/>"
     val cap = Framing.MAX_FRAME_BYTES
@@ -141,7 +130,7 @@ class ReadMemoryTest {
     for (kind in listOf("activity", "route", "route with revision")) {
       val bytes = bigItem(kind)
       assertTrue(kind, bytes.size > Framing.MAX_FRAME_BYTES - 1024)
-      val bytesAllocated = allocated { if (kind == "activity") Items.activityOffer(bytes) else Items.routeOffer(bytes) }
+      val bytesAllocated = allocatedBytes { if (kind == "activity") Items.activityOffer(bytes) else Items.routeOffer(bytes) }
       val copies = bytesAllocated.toDouble() / bytes.size
       assertTrue("$kind: read allocated ${"%.1f".format(copies)} copies of the item", copies <= MAX_COPIES)
     }
