@@ -170,14 +170,23 @@ export function createDatabase(): Promise<HistoryDatabase> {
 
 /**
  * Closes the open database and forgets it; the next `createDatabase` opens from the file. Only a restore
- * closes it, and from then on the replacer decides about the copy it leaves beside the live file (through
- * `verifyLive`), so the next open must not run the first-open handling, which would put the old file back
- * and leave the restore reporting success with it live; that holds when the process's first open failed too.
+ * closes it. It does not mark the process as past its first open: a restore can still fail before it
+ * swaps, leaving the files as they were, and a replaced copy beside an unusable live file must then
+ * still be put back by a later open.
  */
 export async function closeDatabase(): Promise<void> {
   const pending = opened;
   opened = undefined;
-  recovered = true;
   const history = await pending?.catch(() => undefined);
   if (history?.kind === "ready") await history.db.close();
+}
+
+/**
+ * Called by a restore right after its swap: from then on the replacer decides about the copy it left
+ * beside the live file (through `verifyLive`), so the next open must not run the first-open handling,
+ * which would put the old file back and leave the restore reporting success with it live; that holds
+ * when the process's first open failed too.
+ */
+export function markSwapped(): void {
+  recovered = true;
 }

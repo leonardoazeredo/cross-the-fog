@@ -323,6 +323,38 @@ describe("database replacer", () => {
     expect(target.files.exists(RESTORING_DB)).toBe(false);
   });
 
+  it("calls markSwapped after the swap, and not when the build fails first", async () => {
+    const deps = target.replacerDeps();
+    const order: string[] = [];
+    const run = createDatabaseReplacer({
+      ...deps,
+      files: {
+        ...deps.files,
+        move(from, to) {
+          order.push(`move ${from}`);
+          deps.files.move(from, to);
+        },
+      },
+      markSwapped: () => order.push("swapped"),
+    });
+    await run(await openedBackup());
+    expect(order.at(-1)).toBe("swapped");
+    expect(order.filter((o) => o === "swapped")).toHaveLength(1);
+    expect(order.indexOf("swapped")).toBeGreaterThan(order.indexOf(`move ${RESTORING_DB}`));
+
+    const failed: string[] = [];
+    await expect(
+      createDatabaseReplacer({
+        ...target.replacerDeps(),
+        databaseKeyHex: async () => {
+          throw new Error("keystore busy");
+        },
+        markSwapped: () => failed.push("swapped"),
+      })(await openedBackup()),
+    ).rejects.toThrow("keystore busy");
+    expect(failed).toEqual([]);
+  });
+
   it("closes the reopened new file before the old one is put back, since the next open would return the cached connection", async () => {
     const deps = target.replacerDeps();
     const order: string[] = [];

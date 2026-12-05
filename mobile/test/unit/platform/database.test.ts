@@ -510,7 +510,7 @@ describe("createDatabase after a restore that stopped before the replaced copy w
     expect(disk.has(REPLACED_DB)).toBe(false);
   });
 
-  it("leaves the replaced copy to the restore when the process's first open failed and a restore closed the database before swapping", async () => {
+  it("leaves the replaced copy to the restore when the process's first open failed and a restore swapped the files", async () => {
     // Setup of the first open: no copy yet, a disk error rejects it.
     disk.clear();
     disk.set(LIVE_DB, "old");
@@ -527,12 +527,34 @@ describe("createDatabase after a restore that stopped before the replaced copy w
     await mod.closeDatabase();
     disk.set(REPLACED_DB, "old");
     disk.set(LIVE_DB, "restored");
+    mod.markSwapped();
     opened.length = 0;
     expect((await openAgain()).kind).toBe("ready");
     expect(opened).toEqual(["restored"]);
     expect(checked).toEqual([]);
     expect(disk.get(LIVE_DB)).toBe("restored");
     expect(disk.get(REPLACED_DB)).toBe("old");
+  });
+
+  it("still puts the replaced copy back at a later open when a restore closed the database and failed before swapping", async () => {
+    disk.clear();
+    disk.set(LIVE_DB, "unusable");
+    disk.set(REPLACED_DB, "old");
+    let failOpen = true;
+    migrateFile = async (contents) => {
+      if (failOpen && contents === "unusable") throw new Error("disk full");
+      return 1;
+    };
+    await expect(createDatabase()).rejects.toThrow("disk full");
+    // The restore closed the database, then its build threw: no swap, so no markSwapped.
+    const mod = await import("../../../src/platform/database.js");
+    await mod.closeDatabase();
+    failOpen = false;
+    checkFile = async (contents) => (contents === "unusable" ? "damaged" : "intact");
+    opened.length = 0;
+    expect((await openAgain()).kind).toBe("ready");
+    expect(disk.get(LIVE_DB)).toBe("old");
+    expect(disk.has(REPLACED_DB)).toBe(false);
   });
 
   describe("log lines", () => {
