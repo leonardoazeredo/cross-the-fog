@@ -7,6 +7,9 @@ import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemLedger
 import codes.madera.crossfog.link.ItemRef
 import codes.madera.crossfog.link.LedgerStore
+import codes.madera.crossfog.link.Refusal
+import codes.madera.crossfog.link.RefusalReason
+import codes.madera.crossfog.link.Revision
 import codes.madera.crossfog.link.RouteOffer
 import codes.madera.crossfog.link.SaveResult
 import java.io.File
@@ -44,8 +47,8 @@ class PhoneLinkStoresTest {
   private val saved = mutableListOf<Pair<String, String>>()
   private val staged = mutableListOf<String>()
 
-  private fun outboxStore() = StagingStore(outboxDir, key, {})
-  private fun stagingStore() = StagingStore(stagingDir, key, {})
+  private fun outboxStore() = StagingStore(outboxDir, key, StoreKind.OUTBOX, {})
+  private fun stagingStore() = StagingStore(stagingDir, key, StoreKind.STAGING, {})
   private fun ledger() = ItemLedger(ledgerStore, ItemKind.ROUTE)
 
   private fun routes(store: StagingStore = outboxStore(), ledger: ItemLedger = ledger()) =
@@ -110,7 +113,7 @@ class PhoneLinkStoresTest {
     r.queue(b, routeJson(b))
     File(outboxDir, "$b.bin").setLastModified(2_000_000)
     // sealed under another key: it can never be opened
-    StagingStore(outboxDir, SecretKeySpec(ByteArray(32) { 9 }, "AES"), {}).stage(a, routeJson(a))
+    StagingStore(outboxDir, SecretKeySpec(ByteArray(32) { 9 }, "AES"), StoreKind.OUTBOX, {}).stage(a, routeJson(a))
     File(outboxDir, "$a.bin").setLastModified(1_000_000)
     assertEquals(b, r.nextQueued()!!.routeId)
   }
@@ -180,7 +183,7 @@ class PhoneLinkStoresTest {
     r.queue(c, routeJson(c))
     File(outboxDir, "$a.bin").setLastModified(1_000_000)
     File(outboxDir, "$c.bin").setLastModified(2_000_000)
-    // a is no longer demoted: it is first by age again
+    // the older file is first again once its age is back
     assertEquals(a, r.nextQueued()!!.routeId)
   }
 
@@ -209,7 +212,7 @@ class PhoneLinkStoresTest {
     val r = routes()
     r.queue(a, routeJson(a))
     val revision = r.nextQueued()!!.revision
-    StagingStore(outboxDir, SecretKeySpec(ByteArray(32) { 9 }, "AES"), {}).stage(a, routeJson(a))
+    StagingStore(outboxDir, SecretKeySpec(ByteArray(32) { 9 }, "AES"), StoreKind.OUTBOX, {}).stage(a, routeJson(a))
     assertFalse(r.markDelivered(a, revision))
     assertTrue(saved.isEmpty())
   }
@@ -352,7 +355,7 @@ class PhoneLinkStoresTest {
   @Test
   fun aStagedCopyThatCannotBeOpenedIsStagedAgainSoTheWalkIsNotLost() {
     // sealed under a key that was since replaced
-    StagingStore(stagingDir, SecretKeySpec(ByteArray(32) { 9 }, "AES"), {}).stage(a, "x".toByteArray())
+    StagingStore(stagingDir, SecretKeySpec(ByteArray(32) { 9 }, "AES"), StoreKind.STAGING, {}).stage(a, "x".toByteArray())
     assertEquals(SaveResult.SAVED, sink().store(activity(a)))
     assertEquals(listOf(a), staged)
     assertEquals(a, Frames.parseActivityOffer(stagingStore().read(a)!!).activityId)
@@ -396,7 +399,7 @@ class PhoneLinkStoresTest {
 
   @Test
   fun aStoreThatCannotWriteMakesTheSinkThrowAndAnnounceNothing() {
-    val failing = StagingStore(stagingDir, key, { throw java.io.IOException("sync failed") })
+    val failing = StagingStore(stagingDir, key, StoreKind.STAGING, { throw java.io.IOException("sync failed") })
     val s = StagingSink(failing) { staged += it }
     assertThrows(java.io.IOException::class.java) { s.store(activity(a)) }
     assertTrue(staged.isEmpty())
@@ -428,6 +431,94 @@ class PhoneLinkStoresTest {
     val events = LedgerEvents(l, r) { id, revision -> asides += id to revision }
     r.queue(a, routeJson(a))
     repeat(3) { events.closedWith(unconfirmed(a)) }
+    assertTrue(asides.isEmpty())
+    assertEquals(a, r.nextQueued()!!.routeId)
+  }
+
+  // ---- a refusal from the watch
+
+  @Test
+  fun aRouteTheWatchRefusedIsSetAsideAtOnceAndAnnouncedWithItsRevision() {
+    val l = ledger()
+    val r = routes(ledger = l)
+    val asides = mutableListOf<Pair<String, String?>>()
+    val events = LedgerEvents(l, r) { id, revision -> asides += id to revision }
+    r.queue(a, routeJson(a))
+    r.queue(b, routeJson(b))
+    val revision = r.nextQueued()!!.revision
+    events.itemRefused(Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, revision))
+    assertEquals(listOf(a to revision), asides)
+    assertEquals(b, r.nextQueued()!!.routeId)
+    assertTrue("kept, not deleted", File(outboxDir, "aside/$a.bin").isFile)
+  }
+
+  @Test
+  fun aRefusalOfARevisionThatWasEditedMeanwhileLeavesTheNewCopyQueued() {
+    val l = ledger()
+    val r = routes(ledger = l)
+    val asides = mutableListOf<Pair<String, String?>>()
+    val events = LedgerEvents(l, r) { id, revision -> asides += id to revision }
+    r.queue(a, routeJson(a))
+    val offered = r.nextQueued()!!.revision
+    r.queue(a, routeJson(a, gpx = "<gpx>edited</gpx>"))
+    events.itemRefused(Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, offered))
+    assertTrue(asides.isEmpty())
+    assertEquals(a, r.nextQueued()!!.routeId)
+    assertFalse(File(outboxDir, "aside/$a.bin").exists())
+  }
+
+  @Test
+  fun aRefusalOfARouteThatIsGoneAnnouncesNothing() {
+    val l = ledger()
+    val r = routes(ledger = l)
+    val asides = mutableListOf<Pair<String, String?>>()
+    val events = LedgerEvents(l, r) { id, revision -> asides += id to revision }
+    events.itemRefused(Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, "0".repeat(64)))
+    assertTrue(asides.isEmpty())
+  }
+
+  @Test
+  fun aRefusalOfARouteWhoseQueuedCopyCannotBeReadAnnouncesNothingAndDoesNotThrow() {
+    for (damage in listOf("sealed under another key", "not json", "filed under another id")) {
+      val l = ledger()
+      val r = routes(ledger = l)
+      val asides = mutableListOf<Pair<String, String?>>()
+      val events = LedgerEvents(l, r) { id, revision -> asides += id to revision }
+      outboxDir.deleteRecursively()
+      when (damage) {
+        "sealed under another key" -> StagingStore(outboxDir, SecretKeySpec(ByteArray(32) { 9 }, "AES"), StoreKind.OUTBOX, {}).stage(a, routeJson(a))
+        "not json" -> outboxStore().stage(a, "not json".toByteArray())
+        else -> outboxStore().stage(a, routeJson(b))
+      }
+      // the misfiled copy's own revision, so only the id check keeps it from being set aside
+      val revision = if (damage == "filed under another id") Revision.of("<gpx/>") else "0".repeat(64)
+      events.itemRefused(Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, revision))
+      assertTrue(damage, asides.isEmpty())
+      assertTrue(damage, File(outboxDir, "$a.bin").exists())
+      assertFalse(damage, File(outboxDir, "aside").exists())
+    }
+  }
+
+  @Test
+  fun aDiskErrorReadingTheQueuedCopyOfARefusedRouteIsNotSwallowed() {
+    val l = ledger()
+    val r = routes(ledger = l)
+    val events = LedgerEvents(l, r) { _, _ -> }
+    // a directory where the file should be: reading it fails for the disk's reason, not the item's
+    File(outboxDir, "$a.bin").mkdirs()
+    assertThrows(java.io.IOException::class.java) {
+      events.itemRefused(Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, "0".repeat(64)))
+    }
+  }
+
+  @Test
+  fun aRefusalOfAnActivityIsNotThePhonesToAct() {
+    val l = ledger()
+    val r = routes(ledger = l)
+    val asides = mutableListOf<Pair<String, String?>>()
+    val events = LedgerEvents(l, r) { id, revision -> asides += id to revision }
+    r.queue(a, routeJson(a))
+    events.itemRefused(Refusal(ItemRef(ItemKind.ACTIVITY, a), RefusalReason.UNREADABLE, null))
     assertTrue(asides.isEmpty())
     assertEquals(a, r.nextQueued()!!.routeId)
   }
