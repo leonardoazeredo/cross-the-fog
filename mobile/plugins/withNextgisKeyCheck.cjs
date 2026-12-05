@@ -11,11 +11,12 @@ const { withAppBuildGradle } = require("expo/config-plugins");
 // The merged manifest (the release variant's, library manifests included) is read, not the source one, because that
 // is the file the app is built from. Every release variant's manifest is read by the one task and every release
 // package task waits for it: a build type or flavour ending in Release is checked too, at the price of merging the
-// manifests of variants that are not being built, which is simpler than a task per variant. It cannot be a dependency of the checks above: merging the manifest needs the
-// bundle task's output (deep links), so a second task of the same kind hangs on what packages the release (APK and
-// AAB), which runs after the merge.
+// manifests of variants that are not being built, which is simpler than a task per variant.
+// The manifest check hangs on the package tasks, not on createBundle*ReleaseJsAndAssets like the checks above: the
+// manifest merge needs the bundle task's output (deep links), so making the bundle task wait for the merge would be a
+// cycle. Packaging (APK and AAB) runs after the merge.
 const MARKER = "// crossfog: a release build needs the NextGIS key";
-// its own marker: an android/ prebuilt before this check existed already has the block above
+// its own marker: an android/ that already has the block above gets this one too
 const MANIFEST_MARKER = "// crossfog: a release build must not allow cleartext traffic";
 
 const BLOCK = `
