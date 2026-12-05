@@ -124,7 +124,12 @@ describe("standInScript", () => {
 
   function run() {
     const calls: Array<[unknown, unknown]> = [];
-    const win = { fetch: (u: unknown, o: unknown) => (calls.push([u, o]), Promise.resolve("ok")) };
+    const win = {
+      fetch: (u: unknown, o: unknown) => {
+        calls.push([u, o]);
+        return Promise.resolve("ok");
+      },
+    };
     new Function("window", standInScript("http://10.0.2.2:8787") as string)(win);
     return { win, calls };
   }
