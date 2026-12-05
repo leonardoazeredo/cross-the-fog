@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { migrate } from "../../../src/db/schema.js";
 import { createActivityStore } from "../../../src/history/activityStore.js";
 import { createMemoryActivityStore } from "../../../src/history/memoryStores.js";
@@ -178,6 +178,22 @@ describe("activity store with a row whose JSON does not parse", () => {
     expect(got.items.map((i) => i.id)).toEqual([GOOD]);
     expect(got.unreadable).toBe(1);
     expect((await s.list()).map((i) => i.id)).toEqual([GOOD]);
+  });
+
+  it("logs nothing that quotes the row, since a JSON.parse error message carries its input", async () => {
+    const { s, db } = await make();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await db.run("UPDATE activities SET stats_json = '{planted-row-text' WHERE id = ?", [BAD]);
+      expect((await s.listReadable()).unreadable).toBe(1);
+      expect(JSON.stringify([...warn.mock.calls, ...error.mock.calls])).not.toContain(
+        "planted-row-text",
+      );
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
   });
 
   it("counts a row with a stats value that is not an object", async () => {
