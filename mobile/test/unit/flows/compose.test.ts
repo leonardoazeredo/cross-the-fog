@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { NativeToWeb } from "../../../src/bridge/protocol.js";
-import { HistoryOpenFailedError } from "../../../src/db/openHistory.js";
+import { HistoryKeyLostError, HistoryOpenFailedError } from "../../../src/db/openHistory.js";
 import { createFlows } from "../../../src/flows/compose.js";
 import {
   createMemoryActivityStore,
@@ -105,8 +105,67 @@ describe("composed flows", () => {
     await settle();
 
     expect(sent[0]).toEqual({ v: 1, type: "historyState", state: "ready" });
-    expect(sent.map((m) => m.type)).toContain("activities");
+    // The last list holds the walk the hand-off stored, so the list was published again after it.
+    const lists = sent.filter(
+      (m): m is Extract<NativeToWeb, { type: "activities" }> => m.type === "activities",
+    );
+    expect(lists.at(-1)?.items.map((i) => i.id)).toEqual([A]);
     expect(await link.pendingActivities()).toEqual([]);
+  });
+
+  it("does not repeat the history state to the same page, and says it again to a page that loaded", async () => {
+    const link = createFakeWatchLink();
+    const sent: NativeToWeb[] = [];
+    const keyLost = { v: 1, type: "historyState", state: "keyLost" };
+    const flows = createFlows({
+      revisionOf,
+      link,
+      activities: {
+        ...createMemoryActivityStore(),
+        listReadable: async () => {
+          throw new HistoryKeyLostError();
+        },
+      },
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+      now: () => 0,
+    });
+    await flows.ready();
+    expect(sent).toContainEqual(keyLost);
+
+    sent.length = 0;
+    await flows.handOffNow();
+    link.stage({ activityId: A, encoderVersion: "e", gpx: GPX });
+    await flows.handOffNow();
+    expect(sent).not.toContainEqual(keyLost);
+
+    await flows.ready();
+    expect(sent).toContainEqual(keyLost);
+  });
+
+  it("retries a history that still does not open without a second state, a notice or a rejection", async () => {
+    const link = createFakeWatchLink();
+    const sent: NativeToWeb[] = [];
+    const flows = createFlows({
+      revisionOf,
+      link,
+      activities: {
+        ...createMemoryActivityStore(),
+        listReadable: async () => {
+          throw new HistoryOpenFailedError(new Error("locked"));
+        },
+      },
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+      now: () => 0,
+    });
+    await flows.ready();
+    sent.length = 0;
+
+    await expect(flows.retryHistory()).resolves.toBeUndefined();
+    await settle();
+
+    expect(sent).toEqual([]);
   });
 
   it("hands off what is already staged when started and publishes the history", async () => {
