@@ -26,6 +26,12 @@ const post = (path: string, query: string) =>
 const AREA = { s: 51.5, w: -0.12, n: 51.52, e: -0.09 };
 
 describe("the stand-in's Overpass answers", () => {
+  it("answers 413 to a body past the cap", async () => {
+    const res = await post("/overpass/api/interpreter", "x".repeat(70 * 1024)).catch(() => null);
+    // The server may close the socket once it has refused; either way the body is never answered as a query.
+    if (res) expect(res.status).toBe(413);
+  });
+
   it("reads the boxes back out of a rectQuery", () => {
     const tiles = tilesCovering(AREA);
     const boxes = tiles.map(tileBounds);

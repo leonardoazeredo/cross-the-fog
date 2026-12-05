@@ -5,6 +5,9 @@ import { terrariumTile } from "./terrarium.js";
 // The stand-in for the street and elevation hosts that the e2e flows run against, so they are repeatable and can
 // gate a change. It answers whatever is asked with made-up data and keeps nothing of what it is asked.
 
+// A real street request is a few KiB; the cap keeps a stray client from filling the host's memory.
+const MAX_BODY = 64 * 1024;
+
 const CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
@@ -21,8 +24,21 @@ export function createStandIn(): Server {
     // Overpass: the page posts `data=<query>`, to the path of whichever host it asked.
     if (req.method === "POST" && url.pathname.startsWith("/overpass")) {
       const chunks: Buffer[] = [];
-      req.on("data", (c: Buffer) => chunks.push(c));
+      let size = 0;
+      let refused = false;
+      req.on("data", (c: Buffer) => {
+        size += c.length;
+        if (size > MAX_BODY) {
+          if (!refused) {
+            refused = true;
+            res.writeHead(413, { ...CORS, connection: "close" }).end();
+          }
+          return;
+        }
+        chunks.push(c);
+      });
       req.on("end", () => {
+        if (refused) return;
         const query = new URLSearchParams(Buffer.concat(chunks).toString("utf8")).get("data") ?? "";
         const body = JSON.stringify(answerTo(query));
         res.writeHead(200, { ...CORS, "content-type": "application/json" }).end(body);

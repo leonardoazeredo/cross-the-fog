@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildWebHtml } from "../../../scripts/build-web.js";
 import { buildCsp } from "../../../scripts/web/csp.js";
+import { HOST_POLICY } from "../../../scripts/web/hostPolicy.js";
 import { standInOrigin } from "../../../scripts/web/standIn.cjs";
 import { standInScript } from "../../../src/bridge/pageConfig.js";
 
@@ -93,23 +94,29 @@ describe("the app config", () => {
 });
 
 describe("the manifest plugin", () => {
-  it("allows cleartext on the application", () => {
-    const m = { manifest: { application: [{ $: { "android:name": ".A" } }] } };
-    expect(applyStandIn(m).manifest.application[0].$).toEqual({
+  const app = (attrs: Record<string, string>) => ({ manifest: { application: [{ $: attrs }] } });
+
+  it("allows cleartext on the application with the stand-in on", () => {
+    expect(applyStandIn(app({ "android:name": ".A" }), true).manifest.application[0].$).toEqual({
       "android:name": ".A",
       "android:usesCleartextTraffic": "true",
     });
   });
-  it("does nothing without the variable and refuses it outside an e2e build", () => {
+  it("removes cleartext with the stand-in off, since the android folder outlives the e2e build", () => {
+    const kept = app({ "android:name": ".A", "android:usesCleartextTraffic": "true" });
+    expect(applyStandIn(kept, false).manifest.application[0].$).toEqual({ "android:name": ".A" });
+  });
+  it("registers its manifest mod whether or not the variable is set, and refuses it outside an e2e build", () => {
     const plugin = require("../../../plugins/withE2eStandIn.cjs");
-    const cfg = { name: "x" };
     const saved = { ...process.env };
     try {
       delete process.env.CROSSFOG_E2E_STANDIN;
-      expect(plugin(cfg)).toBe(cfg);
+      expect(typeof plugin({ mods: {} }).mods.android.manifest).toBe("function");
       process.env.CROSSFOG_E2E_STANDIN = "http://10.0.2.2:8787";
+      process.env.CROSSFOG_E2E = "1";
+      expect(typeof plugin({ mods: {} }).mods.android.manifest).toBe("function");
       delete process.env.CROSSFOG_E2E;
-      expect(() => plugin(cfg)).toThrow(/CROSSFOG_E2E=1/);
+      expect(() => plugin({ mods: {} })).toThrow(/CROSSFOG_E2E=1/);
     } finally {
       process.env = saved;
     }
@@ -149,6 +156,13 @@ describe("standInScript", () => {
       "http://10.0.2.2:8787/elevation/terrarium/12/1/2.png",
     ]);
     expect(calls[0]?.[1]).toBe(opts);
+  });
+
+  it("takes every host the page may connect to, so a new one cannot go live in an e2e run", async () => {
+    const { win, calls } = run();
+    for (const host of HOST_POLICY.connect) await win.fetch(`https://${host}/x`, undefined);
+    expect(calls.map((c) => c[0])).toHaveLength(HOST_POLICY.connect.length);
+    for (const [url] of calls) expect(String(url)).toMatch(/^http:\/\/10\.0\.2\.2:8787\//);
   });
 
   it("leaves every other request alone", async () => {
