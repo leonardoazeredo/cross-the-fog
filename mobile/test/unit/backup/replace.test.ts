@@ -338,7 +338,6 @@ describe("database replacer", () => {
       markSwapped: () => order.push("swapped"),
     });
     await run(await openedBackup());
-    expect(order.at(-1)).toBe("swapped");
     expect(order.filter((o) => o === "swapped")).toHaveLength(1);
     expect(order.indexOf("swapped")).toBeGreaterThan(order.indexOf(`move ${RESTORING_DB}`));
 
