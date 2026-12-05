@@ -2,7 +2,11 @@ import { createRequire } from "node:module";
 import { expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
-const { applyNextgisKeyCheck, MARKER } = require("../../../plugins/withNextgisKeyCheck.cjs");
+const {
+  applyNextgisKeyCheck,
+  MARKER,
+  MANIFEST_MARKER,
+} = require("../../../plugins/withNextgisKeyCheck.cjs");
 
 const GRADLE = 'apply plugin: "com.android.application"\n';
 
@@ -61,4 +65,45 @@ it("is idempotent, since prebuild runs again on an existing android folder", () 
   const once = applyNextgisKeyCheck(GRADLE);
   expect(applyNextgisKeyCheck(once)).toBe(once);
   expect(once.split(MARKER).length).toBe(2);
+});
+
+it("checks the merged release manifest in a second task, hung on what packages the release", () => {
+  const out = applyNextgisKeyCheck(GRADLE);
+  expect(out).toContain('tasks.register("crossfogReleaseManifestCheck")');
+  expect(out).toContain('dependsOn { tasks.matching { it.name == "processReleaseMainManifest" } }');
+  expect(out).toContain('tasks.named("processReleaseMainManifest")');
+  expect(out).toMatch(
+    /tasks\.matching \{ it\.name == "packageRelease" \|\| it\.name == "packageReleaseBundle" \}\.configureEach \{\s+dependsOn\("crossfogReleaseManifestCheck"\)/,
+  );
+  // The manifest task needs the bundle task's output, so the first task must not wait for it.
+  const first = out.slice(
+    out.indexOf('tasks.register("crossfogReleaseChecks")'),
+    out.indexOf(MANIFEST_MARKER, out.indexOf(MARKER)),
+  );
+  expect(first).not.toContain("processReleaseMainManifest");
+});
+
+it("fails on usesCleartextTraffic=true or a network security config, with the fix in the message and no value", () => {
+  const out = applyNextgisKeyCheck(GRADLE);
+  expect(out).toContain('/android:usesCleartextTraffic\\s*=\\s*"true"/');
+  expect(out).toContain("android:networkSecurityConfig");
+  expect(out).toContain("run pnpm exec expo prebuild -p android");
+  const line = out.split("\n").find((l: string) => l.includes("allows cleartext")) ?? "";
+  expect(line).not.toMatch(/\$|\.get\(\)|manifestText/);
+});
+
+it("skips the manifest check for an e2e build", () => {
+  const out = applyNextgisKeyCheck(GRADLE);
+  const task = out.slice(out.indexOf('tasks.register("crossfogReleaseManifestCheck")'));
+  expect(task.indexOf('environmentVariable("CROSSFOG_E2E")')).toBeLessThan(
+    task.indexOf("def manifests"),
+  );
+});
+
+it("adds the manifest block to an android folder prebuilt with only the key check, and only once", () => {
+  const oldOnly = `${GRADLE}\n${MARKER}\n`;
+  const out = applyNextgisKeyCheck(oldOnly);
+  expect(out).toContain(MANIFEST_MARKER);
+  expect(out.split(MARKER).length).toBe(2);
+  expect(applyNextgisKeyCheck(out)).toBe(out);
 });
