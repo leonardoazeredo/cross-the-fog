@@ -216,7 +216,9 @@ export function createDatabaseReplacer(
         }
         throw new Error("the restored database failed its integrity check");
       }
-      // With no verdict the old file stays beside the new one; the next first open checks again.
-      if (verdict === "intact") discardReplacedCopy(files);
+      // With no verdict the old file stays beside the new one so the next first open checks again, unless
+      // its key is gone: then no open can read it and a later put-back would only trade the new file for
+      // an unreadable one.
+      if (verdict === "intact" || keyKept) discardReplacedCopy(files);
     });
 }

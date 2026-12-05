@@ -94,7 +94,7 @@ class PlatformModule : Module() {
         keyCall {
           val key = keys.databaseKey()
           try {
-            DatabaseHeader.isShort(File(File(context.filesDir, "SQLite"), name), key)
+            DatabaseHeader.isShort(File(File(context.filesDir, StoredNames.SQLITE_DIR), name), key)
           } finally {
             key.fill(0)
           }

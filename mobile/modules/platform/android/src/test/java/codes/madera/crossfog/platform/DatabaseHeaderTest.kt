@@ -74,4 +74,19 @@ class DatabaseHeaderTest {
     assertNull(DatabaseHeader.isShort(fileOf(ByteArray(4096 * 3)), key))
     assertNull(DatabaseHeader.isShort(fileOf(fixture), ByteArray(32) { 0xb2.toByte() }))
   }
+
+  @Test
+  fun aCutFileWithAWalBesideItIsNoAnswer() {
+    val db = fileOf(fixture.copyOf(11 * 4096))
+    assertTrue(DatabaseHeader.isShort(db, key)!!)
+    File(db.path + "-wal").writeBytes(ByteArray(32))
+    assertNull(DatabaseHeader.isShort(db, key))
+  }
+
+  @Test
+  fun anEmptyWalBesideACutFileChangesNothing() {
+    val db = fileOf(fixture.copyOf(11 * 4096))
+    File(db.path + "-wal").writeBytes(ByteArray(0))
+    assertTrue(DatabaseHeader.isShort(db, key)!!)
+  }
 }

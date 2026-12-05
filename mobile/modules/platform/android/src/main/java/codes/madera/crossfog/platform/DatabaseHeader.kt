@@ -42,9 +42,13 @@ internal object DatabaseHeader {
   /**
    * Whether [file] holds fewer bytes than the page count in its header says (a copy cut short, at a
    * page boundary or not), or null when the header cannot be read, which is no verdict. A file longer
-   * than the header says is not short: pages added since the header was last written still count.
+   * than the header says is not short: pages added since the header was last written still count. With
+   * a non-empty `-wal` beside it there is no answer either: a checkpoint writes page 1 before the pages
+   * past the old end, so a process killed midway leaves a sound database with a main file shorter than
+   * its header.
    */
   fun isShort(file: File, key: ByteArray): Boolean? {
+    if (File(file.path + "-wal").length() > 0) return null
     val first = ByteArray(PAGE)
     val size = RandomAccessFile(file, "r").use { f ->
       if (f.length() < PAGE) return null

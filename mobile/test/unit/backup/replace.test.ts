@@ -341,6 +341,15 @@ describe("database replacer", () => {
     expect(target.files.exists(LIVE_DB)).toBe(true);
   });
 
+  it("drops the old file when the check gives no verdict and the replacement key was kept", async () => {
+    const { deps } = lostKeyDeps();
+    await createDatabaseReplacer({ ...deps, verifyLive: async () => "unknown" })(
+      await openedBackup(),
+    );
+    expect(target.files.exists(REPLACED_DB)).toBe(false);
+    expect(target.files.exists(LIVE_DB)).toBe(true);
+  });
+
   it("keeps the new file live when it does not reopen after its key was kept", async () => {
     await createActivityStore(target.db).add(
       activity({ id: "33333333-3333-4333-8333-333333333333" }),
