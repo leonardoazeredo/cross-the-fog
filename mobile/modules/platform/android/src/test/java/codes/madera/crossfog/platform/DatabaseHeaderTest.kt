@@ -22,11 +22,11 @@ class DatabaseHeaderTest {
   private val fixture = checkNotNull(javaClass.getResourceAsStream("/sqlcipher-small.db")).readBytes()
 
   // A page 1 laid out as SQLCipher 4 does: salt, the encrypted header block, the IV in the reserve.
-  private fun firstPage(pages: Int, pageSize: Int = 4096, reserve: Int = 80, withKey: ByteArray = key): ByteArray {
+  private fun firstPage(pages: Int, pageSize: Int = 4096, reserve: Int = 80, withKey: ByteArray = key, write: Int = 1, read: Int = 1): ByteArray {
     val page = ByteArray(4096).also { Random(7).nextBytes(it) }
     val header = ByteBuffer.allocate(16)
     header.putShort(0, pageSize.toShort())
-    header.put(2, 1).put(3, 1).put(4, reserve.toByte()).put(5, 64).put(6, 32).put(7, 32)
+    header.put(2, write.toByte()).put(3, read.toByte()).put(4, reserve.toByte()).put(5, 64).put(6, 32).put(7, 32)
     header.putInt(12, pages)
     val cipher = Cipher.getInstance("AES/CBC/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(withKey, "AES"), IvParameterSpec(page, 4096 - 80, 16))
@@ -45,6 +45,17 @@ class DatabaseHeaderTest {
   @Test
   fun readsAPageCountThatIsOnlyAnUnsignedInt() {
     assertEquals(0xFFFFFFFFL, DatabaseHeader.pages(firstPage(-1), key))
+  }
+
+  // A database in WAL mode records format 2 for both, which the fixture (rollback journal) never does.
+  @Test
+  fun readsThePageCountOfAWalModeHeader() {
+    assertEquals(5L, DatabaseHeader.pages(firstPage(5, write = 2, read = 2), key))
+  }
+
+  @Test
+  fun aHeaderWhoseTwoFormatBytesDifferIsNoAnswer() {
+    assertNull(DatabaseHeader.pages(firstPage(5, write = 1, read = 2), key))
   }
 
   @Test

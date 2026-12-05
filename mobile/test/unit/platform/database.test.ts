@@ -28,6 +28,7 @@ vi.mock("../../../src/platform/backupPlatform.js", () => ({
     exists: (name: string) => disk.has(name),
     remove: (name: string) => disk.delete(name),
     move(from: string, to: string) {
+      events.push(`move ${from}`);
       disk.set(to, disk.get(from) ?? "");
       disk.delete(from);
     },
@@ -54,6 +55,7 @@ let checkFile: (contents: string) => Promise<"intact" | "damaged">;
 const checked: string[] = [];
 const checkedKeys: string[] = [];
 const shortAsked: string[] = [];
+const events: string[] = [];
 const shortAnswers: Array<boolean | null | undefined> = [];
 let shortAnswer: boolean | null = null;
 vi.mock("../../../src/platform/expoSqliteDriver.js", () => ({
@@ -90,7 +92,9 @@ const driver = (): SqlDriver => ({
   run: vi.fn(),
   all: vi.fn(),
   transaction: vi.fn(),
-  close: vi.fn(async () => {}),
+  close: vi.fn(async () => {
+    events.push("close");
+  }),
 });
 // Built from the module graph the code under test loaded, so its `instanceof` holds.
 let NotADb: typeof NotADatabaseError;
@@ -121,6 +125,7 @@ beforeEach(() => {
   checkedKeys.length = 0;
   shortAnswers.length = 0;
   shortAsked.length = 0;
+  events.length = 0;
   shortAnswer = null;
 });
 
@@ -144,7 +149,7 @@ describe("createDatabase with a key that does not open the file", () => {
     expect((await createDatabase()).kind).toBe("ready");
     expect(opened).toEqual(["restored", "old"]);
     expect(disk.get(LIVE_DB)).toBe("old");
-    expect(checked).toEqual([]);
+    expect(checked).toEqual(["old"]);
   });
 
   it("reports key-lost when the put-back copy does not open either", async () => {
@@ -207,9 +212,54 @@ describe("createDatabase after a restore that stopped before the replaced copy w
     openFile = async (contents) => (contents === "restored" ? first : driver());
     expect((await createDatabase()).kind).toBe("ready");
     expect(first.close).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(["close", `move ${REPLACED_DB}`]);
     expect(opened).toEqual(["restored", "old"]);
     expect(disk.get(LIVE_DB)).toBe("old");
     expect(disk.has(REPLACED_DB)).toBe(false);
+  });
+
+  const oldFileWrongKey = (contents: string) =>
+    contents === "old" ? Promise.reject(wrongKey()) : Promise.resolve("damaged" as const);
+
+  it("keeps the restored file and drops a replaced copy the current key cannot open, when the check finds the restored file damaged", async () => {
+    checkFile = oldFileWrongKey;
+    expect((await createDatabase()).kind).toBe("ready");
+    expect(opened).toEqual(["restored"]);
+    expect(disk.get(LIVE_DB)).toBe("restored");
+    expect(disk.has(REPLACED_DB)).toBe(false);
+  });
+
+  it("keeps both files when the replaced copy's check gives no verdict", async () => {
+    checkFile = async (contents) => {
+      if (contents === "old") throw new Error("integrity_check could not read a page");
+      return "damaged";
+    };
+    expect((await createDatabase()).kind).toBe("ready");
+    expect(disk.get(LIVE_DB)).toBe("restored");
+    expect(disk.get(REPLACED_DB)).toBe("old");
+  });
+
+  it("keeps the restored file and drops a replaced copy the current key cannot open, when the restored file's open fails", async () => {
+    checkFile = oldFileWrongKey;
+    migrateFile = async (contents) => {
+      if (contents === "restored") throw new Error("Error code 1: SQL logic error");
+      return 1;
+    };
+    await expect(createDatabase()).rejects.toThrow("SQL logic error");
+    expect(disk.get(LIVE_DB)).toBe("restored");
+    expect(disk.has(REPLACED_DB)).toBe(false);
+  });
+
+  it("keeps both files and reports key-lost when the key opens neither file", async () => {
+    checkFile = async () => {
+      throw wrongKey();
+    };
+    openFile = async () => {
+      throw wrongKey();
+    };
+    await expect(createDatabase()).resolves.toEqual({ kind: "keyLost" });
+    expect(disk.get(LIVE_DB)).toBe("restored");
+    expect(disk.get(REPLACED_DB)).toBe("old");
   });
 
   it("keeps both files, and opens the restored one, when the check gives no verdict", async () => {
@@ -282,7 +332,8 @@ describe("createDatabase after a restore that stopped before the replaced copy w
     expect(opened).toEqual(["restored", "old"]);
     expect(disk.get(LIVE_DB)).toBe("old");
     expect(disk.has(REPLACED_DB)).toBe(false);
-    expect(checked).toEqual([]);
+    // Only the copy is checked, to see that the key opens it; the restored file's own check is not run.
+    expect(checked).toEqual(["old"]);
   });
 
   it.each([
@@ -305,7 +356,7 @@ describe("createDatabase after a restore that stopped before the replaced copy w
         };
       }
       expect((await createDatabase()).kind).toBe("ready");
-      expect(checked).toEqual(["restored"]);
+      expect(checked).toEqual(["restored", "old"]);
       expect(opened).toEqual(["restored", "old"]);
       expect(disk.get(LIVE_DB)).toBe("old");
       expect(disk.has(REPLACED_DB)).toBe(false);
@@ -358,7 +409,8 @@ describe("createDatabase after a restore that stopped before the replaced copy w
     };
     readKey = async () => checkedKeyHex("12".repeat(32));
     await createDatabase();
-    expect(checkedKeys).toEqual(["12".repeat(32)]);
+    // The restored file's check, then the replaced copy's.
+    expect(checkedKeys).toEqual(["12".repeat(32), "12".repeat(32)]);
   });
 
   it("keeps both files when the check finds no verdict because the key does not open the file", async () => {

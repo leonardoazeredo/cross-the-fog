@@ -323,6 +323,51 @@ describe("database replacer", () => {
     expect(target.files.exists(RESTORING_DB)).toBe(false);
   });
 
+  it("closes the reopened new file before the old one is put back, since the next open would return the cached connection", async () => {
+    const deps = target.replacerDeps();
+    const order: string[] = [];
+    const { closeLive, reopen } = deps;
+    await expect(
+      createDatabaseReplacer({
+        ...deps,
+        files: {
+          ...deps.files,
+          move(from, to) {
+            order.push(`move ${from}`);
+            deps.files.move(from, to);
+          },
+        },
+        closeLive: async () => {
+          order.push("close");
+          await closeLive();
+        },
+        reopen: async () => {
+          order.push("reopen");
+          await reopen();
+        },
+        verifyLive: async () => "damaged",
+      })(await openedBackup()),
+    ).rejects.toThrow("integrity");
+    expect(order).toEqual([
+      "close",
+      `move ${LIVE_DB}`,
+      `move ${RESTORING_DB}`,
+      "reopen",
+      "close",
+      `move ${REPLACED_DB}`,
+      "reopen",
+    ]);
+  });
+
+  it("drops the old file once the check passes, with the existing device key", async () => {
+    const deps = target.replacerDeps();
+    await createDatabaseReplacer({ ...deps, verifyLive: async () => "intact" })(
+      await openedBackup(),
+    );
+    expect(target.files.exists(REPLACED_DB)).toBe(false);
+    expect(target.files.exists(LIVE_DB)).toBe(true);
+  });
+
   it("keeps the old file beside the new one when the check gives no verdict", async () => {
     const deps = target.replacerDeps();
     await createDatabaseReplacer({ ...deps, verifyLive: async () => "unknown" })(
@@ -339,6 +384,8 @@ describe("database replacer", () => {
     ).rejects.toThrow("integrity");
     expect(target.files.exists(REPLACED_DB)).toBe(false);
     expect(target.files.exists(LIVE_DB)).toBe(true);
+    // The target's own old file is empty, so the restored activity shows which file is live.
+    expect((await createActivityStore(target.db).list()).map((a) => a.id)).toEqual([activity().id]);
   });
 
   it("drops the old file when the check gives no verdict and the replacement key was kept", async () => {

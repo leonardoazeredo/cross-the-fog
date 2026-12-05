@@ -61,6 +61,22 @@ export async function checkLiveFile(): Promise<"intact" | "damaged" | "unknown">
   }
 }
 
+/**
+ * Whether the current key opens the replaced copy. A crash inside a restore's kept-key window leaves a
+ * copy keyed with a key that was discarded, and putting that back would trade the restored file for one
+ * nobody can read. "unknown" when the check cannot run, which is never taken for either answer.
+ */
+async function replacedCopyOpens(): Promise<"opens" | "cannot" | "unknown"> {
+  try {
+    await checkFileIntegrity({ name: REPLACED_DB, keyHex: await getDatabaseKeyHex() });
+    return "opens";
+  } catch (checkError) {
+    if (checkError instanceof NotADatabaseError) return "cannot";
+    warnClass("restore", "copy-check", checkError);
+    return "unknown";
+  }
+}
+
 /** Store calls run shared; a restore runs exclusive, so none is midway through the file it swaps. */
 export const historyGate = createGate();
 
@@ -100,10 +116,22 @@ export function createDatabase(): Promise<HistoryDatabase> {
       if (!files.exists(REPLACED_DB)) {
         history = wrongKeyAsKeyLost(e);
       } else if (await restoredFileUnusable(e)) {
-        // The restore is undone here with no word to the owner, so the log is the only trace of why.
-        warnClass("restore", "put-back", e);
-        putBackReplacedCopy(files);
-        history = await open().catch(wrongKeyAsKeyLost);
+        const copy = await replacedCopyOpens();
+        if (copy === "opens") {
+          // The restore is undone here with no word to the owner, so the log is the only trace of why.
+          warnClass("restore", "put-back", e);
+          putBackReplacedCopy(files);
+          history = await open().catch(wrongKeyAsKeyLost);
+        } else if (copy === "cannot" && !(e instanceof NotADatabaseError)) {
+          // The restored file failed for a reason other than the key, and the copy needs another key:
+          // no open can read the copy, so only the restored file is worth keeping.
+          warnClass("restore", "drop-unreadable-copy", e);
+          discardReplacedCopy(files);
+          throw e;
+        } else {
+          // Both files stay: a key that opens neither is key-lost, anything else is decided again next open.
+          history = wrongKeyAsKeyLost(e);
+        }
       } else {
         throw e;
       }
@@ -114,10 +142,17 @@ export function createDatabase(): Promise<HistoryDatabase> {
     if (history.kind === "ready" && files.exists(REPLACED_DB)) {
       const verdict = await checkLiveFile();
       if (verdict === "damaged") {
-        warnClass("restore", "put-back-after-integrity-check", null);
-        await history.db.close();
-        putBackReplacedCopy(files);
-        history = await open().catch(wrongKeyAsKeyLost);
+        const copy = await replacedCopyOpens();
+        if (copy === "opens") {
+          warnClass("restore", "put-back-after-integrity-check", null);
+          // The open connection is cached by createDatabase, so the put-back needs it closed to be reopened.
+          await history.db.close();
+          putBackReplacedCopy(files);
+          history = await open().catch(wrongKeyAsKeyLost);
+        } else if (copy === "cannot") {
+          warnClass("restore", "drop-unreadable-copy", null);
+          discardReplacedCopy(files);
+        }
       } else if (verdict === "intact") {
         discardReplacedCopy(files);
       }
