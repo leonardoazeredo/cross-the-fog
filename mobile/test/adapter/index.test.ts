@@ -22,6 +22,7 @@ const page = {
     setTrack: vi.fn(),
     trackUnavailable: vi.fn(),
     setUnreadable: vi.fn(),
+    setState: vi.fn(),
   },
   routeStatus: vi.fn(),
   linkStatus: vi.fn(),
@@ -99,5 +100,10 @@ describe("web-adapter/index boot", () => {
   it("forwards the unreadable count to the History panel", () => {
     fromNative({ v: 1, type: "unreadableActivities", count: 3 });
     expect(page.history.setUnreadable).toHaveBeenCalledWith(3);
+  });
+
+  it("forwards the history state to the History panel", () => {
+    fromNative({ v: 1, type: "historyState", state: "openFailed" });
+    expect(page.history.setState).toHaveBeenCalledWith("openFailed");
   });
 });
