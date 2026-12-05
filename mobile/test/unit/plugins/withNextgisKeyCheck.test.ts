@@ -29,7 +29,7 @@ it("fails with a line that names the variable and never prints a value", () => {
   const out = applyNextgisKeyCheck(GRADLE);
   expect(out).toContain("GradleException");
   expect(out).toContain("NEXTGIS_OVERPASS_KEY is not set");
-  // The exception line interpolates nothing named like the key.
+  // The key must never reach Gradle output or a build log.
   const throwLine = out.split("\n").find((l: string) => l.includes("GradleException")) ?? "";
   expect(throwLine).not.toMatch(/\$\{?\w*[kK]ey/);
 });
