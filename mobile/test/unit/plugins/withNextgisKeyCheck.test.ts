@@ -6,11 +6,16 @@ const { applyNextgisKeyCheck, MARKER } = require("../../../plugins/withNextgisKe
 
 const GRADLE = 'apply plugin: "com.android.application"\n';
 
-it("checks the release bundle task before it runs, and no other variant's", () => {
+it("checks in a task that is never up to date, which every release bundle task depends on and no other variant's does", () => {
   const out = applyNextgisKeyCheck(GRADLE);
   expect(out.startsWith(GRADLE)).toBe(true);
-  expect(out).toContain("createBundle.*ReleaseJsAndAssets");
-  expect(out).toContain("doFirst");
+  expect(out).toContain('tasks.register("crossfogReleaseChecks")');
+  expect(out).toContain("outputs.upToDateWhen { false }");
+  expect(out).toContain("doLast");
+  expect(out).not.toContain("doFirst");
+  expect(out).toMatch(
+    /tasks\.matching \{ it\.name ==~ \/createBundle\.\*ReleaseJsAndAssets\/ \}\.configureEach \{\s+dependsOn\("crossfogReleaseChecks"\)/,
+  );
   expect(out).not.toMatch(/createBundle\.\*JsAndAssets/);
 });
 
