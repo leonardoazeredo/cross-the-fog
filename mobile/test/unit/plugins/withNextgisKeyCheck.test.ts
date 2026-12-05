@@ -29,6 +29,29 @@ it("fails with a line that names the variable and never prints a value", () => {
   expect(throwLine).not.toMatch(/\$\{?\w*[kK]ey/);
 });
 
+it("fails an e2e build whose release build type is signed with anything but the debug key", () => {
+  const out = applyNextgisKeyCheck(GRADLE);
+  expect(out).toContain("android.buildTypes.release.signingConfig");
+  expect(out).toContain('releaseSigning.name != "debug"');
+  expect(out).toContain(
+    'throw new GradleException("CROSSFOG_E2E=1 is set with the release signing config: an e2e build must not be signed for release")',
+  );
+});
+
+it("tests the e2e guard before the key, so an e2e build with release signing fails whatever the key", () => {
+  const out = applyNextgisKeyCheck(GRADLE);
+  expect(out.indexOf("CROSSFOG_E2E=1 is set with")).toBeLessThan(
+    out.indexOf("NEXTGIS_OVERPASS_KEY is not set"),
+  );
+});
+
+it("names the e2e variable only: no environment value reaches either message", () => {
+  const out = applyNextgisKeyCheck(GRADLE);
+  for (const line of out.split("\n").filter((l: string) => l.includes("GradleException"))) {
+    expect(line).not.toMatch(/\$|\.get\(\)/);
+  }
+});
+
 it("is idempotent, since prebuild runs again on an existing android folder", () => {
   const once = applyNextgisKeyCheck(GRADLE);
   expect(applyNextgisKeyCheck(once)).toBe(once);

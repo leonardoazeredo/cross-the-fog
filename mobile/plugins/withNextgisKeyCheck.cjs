@@ -2,8 +2,10 @@ const { withAppBuildGradle } = require("expo/config-plugins");
 
 // A release build with no NEXTGIS_OVERPASS_KEY would ship an app that asks overpass-api.de alone (the 39-68 s
 // queue), and nothing would say so. The release bundle task stops the build instead; a debug build never reaches it,
-// and CROSSFOG_E2E=1 (the emulator's release-built test app) does not need the key. The message names the
-// variable and never its value.
+// and CROSSFOG_E2E=1 (the emulator's release-built test app) does not need the key. An e2e build carries the dev
+// tools and the stand-in's relaxed CSP, so the same task also refuses CROSSFOG_E2E=1 when the release build type is
+// signed with anything but the debug key (the template's default; EAS and a local keystore replace it). Each message
+// names its variable and never a value.
 const MARKER = "// crossfog: a release build needs the NextGIS key";
 
 const BLOCK = `
@@ -13,6 +15,10 @@ def crossfogE2eBuild = providers.environmentVariable("CROSSFOG_E2E").orElse("")
 
 tasks.matching { it.name ==~ /createBundle.*ReleaseJsAndAssets/ }.configureEach {
     doFirst {
+        def releaseSigning = android.buildTypes.release.signingConfig
+        if (crossfogE2eBuild.get() == "1" && releaseSigning != null && releaseSigning.name != "debug") {
+            throw new GradleException("CROSSFOG_E2E=1 is set with the release signing config: an e2e build must not be signed for release")
+        }
         if (crossfogE2eBuild.get() != "1" && crossfogNextgisKey.get().isEmpty()) {
             throw new GradleException("NEXTGIS_OVERPASS_KEY is not set: a release build must be made with it")
         }
