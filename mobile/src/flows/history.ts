@@ -24,7 +24,7 @@ export interface HistoryFlow {
    * database that did not open are not a list failure: they go as a `historyState`, once per change. Never rejects.
    */
   publish(): Promise<void>;
-  /** The page has just loaded and knows nothing: the next publish tells it the state again. */
+  /** A page that has just loaded shows the history as ready, so the next publish that finds it locked or unopened must say so again. */
   pageLoaded(): void;
   /** Sends one activity's track in chunks, or `trackUnavailable` when the activity is gone or cannot be read. Never rejects. */
   needTrack(id: string): Promise<void>;
