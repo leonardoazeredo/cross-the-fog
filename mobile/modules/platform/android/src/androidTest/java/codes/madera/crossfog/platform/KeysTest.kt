@@ -383,7 +383,6 @@ class KeysTest {
     reads.mode = Reads.Mode.BUSY
     assertEquals(KeyState.EXISTING, keys.keyState())
     assertThrows(KeyRefusedException::class.java) { keys.resetKeys() }
-    // Nothing was deleted: the file and the alias are there and the key reads again once the Keystore does.
     assertTrue(keys.databaseKeyFile.exists())
     assertTrue(aliasPresent())
     reads.mode = Reads.Mode.REAL
