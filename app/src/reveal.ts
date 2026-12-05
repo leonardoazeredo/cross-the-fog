@@ -114,8 +114,8 @@ export interface TrackPoint {
   accuracy?: number | string | null | undefined;
 }
 
-// Test hooks and the drop report: flushAt replaces FLUSH_AT, onCompact hears each compaction of the key
-// buffer, and onDrop hears, once per call, how many points were left out (a worse accuracy, a non-finite value).
+// Test hooks and the drop report: flushAt replaces FLUSH_AT, onCompact hears each compaction made inside the loop (not the
+// last one, after it), and onDrop hears, once per call, how many points were left out (a worse accuracy, a non-finite value).
 export interface RevealOptions {
   flushAt?: number;
   onCompact?: () => void;

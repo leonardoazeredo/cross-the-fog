@@ -104,6 +104,17 @@ const sameBytes = (a, b) => assert.deepEqual(Array.from(a), Array.from(b));
   assert.equal(map.isVisitedCell(...cell), true);
   assert.equal(map.totalVisited(), 1);
 }
+{ // blocks(): an overlay cell inside an imported block keeps that block's extra bytes; a block only the overlay has gets null
+  const map = new FogMap();
+  const region = [0xab, 0xcd, 0xef];
+  map.addTile(nameOf(idOf(5, 6)), tileBytes([{ bx: 1, by: 2, cells: [[3, 4]], extra: region }]));
+  map.addCells(pairs([cellOf(5, 6, 1, 2, 9, 9), cellOf(5, 6, 7, 7, 0, 0)]));
+  const got = Array.from(map.blocks()).map((b) => ({ bx: b.bx, by: b.by, extra: b.extra === null ? null : Array.from(b.extra), cells: Array.from(b.bitmap).reduce((n, v) => n + v.toString(2).replace(/0/g, "").length, 0) }));
+  assert.deepEqual(got, [
+    { bx: 1, by: 2, extra: region, cells: 2 },
+    { bx: 7, by: 7, extra: null, cells: 1 },
+  ]);
+}
 { // countVisitedInCellRect and latLngBounds include the overlay
   const map = new FogMap();
   map.addTile(nameOf(idOf(5, 6)), tileBytes([{ bx: 1, by: 2, cells: [[3, 4]] }]));
@@ -189,7 +200,7 @@ const sameBytes = (a, b) => assert.deepEqual(Array.from(a), Array.from(b));
   assert.equal(rect(x - 64, x - 62), 1, "across the block edge: the imported cell before it, nothing after");
   assert.equal(rect(x - 66, x + 3), 6);
 }
-{ // a tile whose header points past its data is refused, naming the tile, and the map stays as it was
+{ // a tile whose header points past its data is refused without naming the tile, and the map stays as it was
   const map = new FogMap();
   const good = tileBytes([{ bx: 0, by: 0, cells: [[0, 0]] }, { bx: 1, by: 0, cells: [[0, 0]] }]);
   const pastBlocks = good.slice();
@@ -199,7 +210,7 @@ const sameBytes = (a, b) => assert.deepEqual(Array.from(a), Array.from(b));
     ["last block cut short", good.subarray(0, good.length - 1)],
     ["header index past the blocks", pastBlocks],
   ]) {
-    assert.throws(() => map.addTile(nameOf(idOf(7, 8)), data), (e) => e instanceof Error && e.message.includes(String(idOf(7, 8))), label);
+    assert.throws(() => map.addTile(nameOf(idOf(7, 8)), data), (e) => e instanceof Error && /shorter than its header|blocks stored/.test(e.message) && !e.message.includes(String(idOf(7, 8))), label);
     assert.equal(map.tileCount, 0, label);
     assert.equal(map.tiles.size, 0, label);
     assert.equal(map.version, 0, label);
@@ -272,4 +283,35 @@ const sameBytes = (a, b) => assert.deepEqual(Array.from(a), Array.from(b));
     assert.equal(brute(ax, ay, bx, by), want, name + " (cell by cell)");
   }
 }
+{ // an empty or inverted rect counts nothing, even over visited cells
+  const map = new FogMap();
+  map.addCells(pairs([cellOf(3, 3, 0, 0, 5, 5), cellOf(3, 3, 0, 0, 6, 5)]));
+  const [x, y] = cellOf(3, 3, 0, 0, 5, 5);
+  assert.equal(map.countVisitedInCellRect(x, y, x + 2, y + 1), 2, "the cells are there");
+  assert.equal(map.countVisitedInCellRect(x, y, x, y + 1), 0, "cx1 == cx0");
+  assert.equal(map.countVisitedInCellRect(x, y, x + 2, y), 0, "cy1 == cy0");
+  assert.equal(map.countVisitedInCellRect(x + 2, y, x, y + 1), 0, "cx1 < cx0");
+  assert.equal(map.countVisitedInCellRect(x, y + 1, x + 2, y), 0, "cy1 < cy0");
+  assert.equal(map.countVisitedInCellRect(x + 0.2, y + 0.2, x + 0.4, y + 0.4), 1, "a rect inside one cell rounds out to that whole cell, so it is not empty");
+}
+{ // a header index equal to the number of blocks stored is the last valid one: it loads, where one past it throws
+  const good = tileBytes([{ bx: 0, by: 0, cells: [[0, 0]] }, { bx: 1, by: 0, cells: [[1, 0]] }]);
+  const lastIndex = good.slice();
+  new DataView(lastIndex.buffer).setUint16(2 * 7, 2, true); // another position points at block 2, the last stored
+  const map = new FogMap();
+  map.addTile(nameOf(idOf(7, 8)), lastIndex);
+  assert.equal(map.tileCount, 1);
+  const pastEnd = good.slice();
+  new DataView(pastEnd.buffer).setUint16(2 * 7, 3, true);
+  assert.throws(() => new FogMap().addTile(nameOf(idOf(7, 8)), pastEnd), /blocks stored/);
+}
+{ // parseTileId reads the digits between the md5 prefix and the last two letters, however many: a name longer than the format's is not rejected for its length
+  const { parseTileId } = global.FogParser;
+  const digits = (id) => String(id).split("").map((d) => "olhwjsktri"[d]).join("");
+  assert.equal(parseTileId("0000" + digits(7) + "xx"), 7);
+  assert.equal(parseTileId("0000" + "o".repeat(20) + digits(7) + "xx"), 7, "leading zero digits of any number");
+  assert.equal(parseTileId("0000" + digits(512 * 512) + "xx"), null, "an id past the map is refused");
+  assert.equal(parseTileId("0000" + "o".repeat(20) + digits(512 * 512) + "xx"), null);
+}
+
 console.log("fog-map.test.js ok");
