@@ -102,13 +102,97 @@ describe("hand-off release failures", () => {
     expect((await flow.run()).stuck).toBe(0);
   });
 
-  it("counts nothing for a pass a restore held, since no release was tried", async () => {
+  it("counts nothing for a pass a restore held, so the limit is reached only by passes that tried", async () => {
     const { link, flow } = withFailures();
     link.stage(offer(A, "2026-03-01T10:00:00Z"));
     await flow.run();
-    await flow.run();
     await flow.hold(() => flow.run());
+    expect((await flow.run()).stuck).toBe(0);
     expect((await flow.run()).stuck).toBe(1);
+  });
+
+  it("counts nothing when the hold starts mid-pass, after the commit", async () => {
+    const link = createFakeWatchLink();
+    const memory = createMemoryActivityStore();
+    let commit!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      commit = resolve;
+    });
+    const record = vi.fn(async () => 1);
+    const flow = createHandOffFlow({
+      link: {
+        ...link,
+        release: async () => {
+          throw new Error("cannot delete the staged copy");
+        },
+      },
+      activities: {
+        add: async (a) => {
+          await gate;
+          return memory.add(a);
+        },
+      },
+      parseGpx,
+      now: () => NOW,
+      releaseFailures: {
+        record,
+        forget: async () => {},
+        prune: async () => {},
+        stuck: async () => 0,
+      },
+    });
+    link.stage(offer(A, "2026-03-01T10:00:00Z"));
+    const pass = flow.run();
+    await new Promise((r) => setTimeout(r, 0));
+    const held = flow.hold(async () => {
+      commit();
+      return await pass;
+    });
+    expect(await held).toMatchObject({ stored: 1, released: 0 });
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("stores the walk and gives no stuck count when only recording the failure throws", async () => {
+    const link = createFakeWatchLink();
+    const activities = createMemoryActivityStore();
+    const flow = createHandOffFlow({
+      link: {
+        ...link,
+        release: async () => {
+          throw new Error("cannot delete the staged copy");
+        },
+      },
+      activities,
+      parseGpx,
+      now: () => NOW,
+      releaseFailures: {
+        record: async () => {
+          throw new Error("disk full");
+        },
+        forget: async () => {},
+        prune: async () => {},
+        stuck: async () => 5,
+      },
+    });
+    link.stage(offer(A, "2026-03-01T10:00:00Z"));
+    const result = await flow.run();
+    expect(result).toEqual({ stored: 1, released: 0, unreadable: 0 });
+    expect(result).not.toHaveProperty("stuck");
+    expect((await activities.list()).map((a) => a.id)).toEqual([A]);
+  });
+
+  it("gives no stuck count when the failure file cannot be read", async () => {
+    const fs = createMemoryFileStore();
+    const { link, flow } = withFailures({
+      ...fs,
+      readText: async () => {
+        throw new Error("io error");
+      },
+    });
+    link.stage(offer(A, "2026-03-01T10:00:00Z"));
+    const result = await flow.run();
+    expect(result).toMatchObject({ stored: 1, released: 0 });
+    expect(result).not.toHaveProperty("stuck");
   });
 
   it("gives no stuck count when the counts cannot be read, and the walk is still stored", async () => {

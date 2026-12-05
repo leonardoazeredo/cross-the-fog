@@ -109,6 +109,53 @@ describe("composed flows", () => {
     expect(stuck()).toHaveLength(2);
   });
 
+  it("tells the page when the count drops to zero, then stops, and keeps the last count through a pass with none", async () => {
+    const link = createFakeWatchLink();
+    const sent: NativeToWeb[] = [];
+    const failing = { release: true, counts: false };
+    const real = createReleaseFailures(createMemoryFileStore());
+    const flows = createFlows({
+      revisionOf,
+      link: {
+        ...link,
+        release: async (id: string) => {
+          if (failing.release) throw new Error("cannot delete the staged copy");
+          await link.release(id);
+        },
+      },
+      activities: createMemoryActivityStore(),
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+      releaseFailures: {
+        ...real,
+        stuck: async () => {
+          if (failing.counts) throw new Error("io error");
+          return real.stuck();
+        },
+      },
+      now: () => 0,
+    });
+    link.stage({ activityId: A, encoderVersion: "e", gpx: GPX });
+    const stuck = () => sent.filter((m) => m.type === "stuckReleases");
+
+    for (let i = 0; i < 3; i++) await flows.handOffNow();
+    expect(stuck()).toEqual([{ v: 1, type: "stuckReleases", count: 1 }]);
+
+    failing.counts = true;
+    await flows.handOffNow();
+    expect(stuck()).toHaveLength(1);
+    await flows.ready();
+    expect(stuck()).toHaveLength(2);
+
+    failing.counts = false;
+    failing.release = false;
+    await flows.handOffNow();
+    expect(stuck().at(-1)).toEqual({ v: 1, type: "stuckReleases", count: 0 });
+    const sentCount = stuck().length;
+    await flows.ready();
+    expect(stuck()).toHaveLength(sentCount);
+  });
+
   it("tells the page the history could not be opened, then retries the open, the hand-off and the list", async () => {
     const link = createFakeWatchLink();
     const memory = createMemoryActivityStore();

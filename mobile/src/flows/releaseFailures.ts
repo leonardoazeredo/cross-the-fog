@@ -19,9 +19,12 @@ export interface ReleaseFailures {
 export function createReleaseFailures(fs: FileStore): ReleaseFailures {
   async function read(): Promise<Map<string, number>> {
     const counts = new Map<string, number>();
+    // An unreadable file is the caller's to handle: an empty map here would clear the page's stuck
+    // line and let the next record overwrite the counts the file still holds.
+    const text = (await fs.readText(FILE)) ?? "{}";
     let parsed: unknown;
     try {
-      parsed = JSON.parse((await fs.readText(FILE)) ?? "{}");
+      parsed = JSON.parse(text);
     } catch {
       // A file that does not parse is a lost count, not an error: the next failures start it again.
       return counts;

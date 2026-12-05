@@ -3,6 +3,7 @@ import {
   createReleaseFailures,
   RELEASE_FAILURE_LIMIT,
 } from "../../../src/flows/releaseFailures.js";
+import type { FileStore } from "../../../src/fog/fileStore.js";
 import { createMemoryFileStore } from "../../support/memoryFileStore.js";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -44,6 +45,26 @@ describe("release failures", () => {
       await fs.createText("release-failures.json", text);
       expect(await createReleaseFailures(fs).stuck()).toBe(0);
     }
+  });
+
+  it("rejects when the file cannot be read, and does not overwrite the counts it holds", async () => {
+    const fs = createMemoryFileStore();
+    const good = createReleaseFailures(fs);
+    await good.record(A);
+    await good.record(B);
+    const before = await fs.readText("release-failures.json");
+    const unreadable: FileStore = {
+      ...fs,
+      readText: async () => {
+        throw new Error("io error");
+      },
+    };
+    const failures = createReleaseFailures(unreadable);
+    await expect(failures.stuck()).rejects.toThrow("io error");
+    await expect(failures.record(A)).rejects.toThrow("io error");
+    await expect(failures.forget(A)).rejects.toThrow("io error");
+    await expect(failures.prune(new Set())).rejects.toThrow("io error");
+    expect(await fs.readText("release-failures.json")).toBe(before);
   });
 
   it("leaves no file once nothing is counted", async () => {
