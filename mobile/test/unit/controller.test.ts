@@ -881,6 +881,127 @@ it("keeps the cached copy a waiting share still needs when the same file is refu
   await running;
 });
 
+it("refuses a second restore and keeps the first one guarded until it ends", async () => {
+  const h = createHarness();
+  await h.c.start();
+  const restoring = deferred<boolean>();
+  h.flows.restore.mockReturnValueOnce(restoring.promise);
+  const running = h.c.onWebMessage({ v: 1, type: "restore" });
+  await Promise.resolve();
+
+  await h.c.onWebMessage({ v: 1, type: "restore" });
+  expect(h.notified).toEqual([COPY.restoreRunning]);
+  expect(h.flows.restore).toHaveBeenCalledOnce();
+
+  await h.c.onWebMessage(pickBackup);
+  await h.c.onWebMessage({ v: 1, type: "clearSavedFog" });
+  await h.c.onIncoming({ uri: bSrc, name: "b.zip" });
+  expect(h.pickFile).not.toHaveBeenCalled();
+  expect(h.confirmClear).not.toHaveBeenCalled();
+  expect(h.notified.filter((t) => t === COPY.restoreRunning)).toHaveLength(4);
+  restoring.resolve(false);
+  await running;
+  await h.c.onWebMessage(pickBackup);
+  expect(h.pickFile).toHaveBeenCalledOnce();
+});
+
+it("keeps the copy a restore staged when a verdict follows a second restore", async () => {
+  const h = createHarness();
+  await h.c.start();
+  const gate = deferred<void>();
+  h.flows.restore.mockResolvedValue(false).mockImplementationOnce(async () => {
+    await h.store.beginImport({ uri: bSrc, name: "b.zip" }, "picker");
+    await gate.promise;
+    await h.store.promotePending();
+    return true;
+  });
+  const running = h.c.onWebMessage({ v: 1, type: "restore" });
+  await vi.waitFor(async () => expect(await h.store.pending()).not.toBeNull());
+
+  await h.c.onWebMessage({ v: 1, type: "restore" });
+  await h.c.onWebMessage(loadedB);
+
+  expect((await h.store.pending())?.sha256).toBe(sha(B));
+  gate.resolve();
+  await running;
+  expect((await h.store.current())?.sha256).toBe(sha(B));
+});
+
+it("refuses a second restore as running, not busy, when an import runs beside the first", async () => {
+  const h = createHarness();
+  await saveToStore(h.store, aSrc, "a.zip");
+  await h.c.start();
+  const question = deferred<boolean>();
+  h.confirmReplace.mockReturnValueOnce(question.promise);
+  const sharing = h.c.onIncoming({ uri: bSrc, name: "b.zip" });
+  await vi.waitFor(() => expect(h.confirmReplace).toHaveBeenCalledOnce());
+  const restoring = deferred<boolean>();
+  h.flows.restore.mockReturnValueOnce(restoring.promise);
+  const running = h.c.onWebMessage({ v: 1, type: "restore" });
+  await Promise.resolve();
+  question.resolve(true);
+  await sharing;
+
+  await h.c.onWebMessage({ v: 1, type: "restore" });
+
+  expect(h.notified).toEqual([COPY.restoreRunning]);
+  expect(h.flows.restore).toHaveBeenCalledOnce();
+  restoring.resolve(false);
+  await running;
+});
+
+it("stays guarded until the reload guard is reset, and lets go when that or the restore rejects", async () => {
+  const h = createHarness();
+  await h.c.start();
+  const reset = deferred<void>();
+  const remove = vi.spyOn(h.fs, "remove").mockReturnValueOnce(reset.promise);
+  h.flows.restore.mockResolvedValueOnce(true);
+  const running = h.c.onWebMessage({ v: 1, type: "restore" }).catch(() => undefined);
+  await vi.waitFor(() => expect(remove).toHaveBeenCalledWith("restoring.json"));
+
+  await h.c.onWebMessage(pickBackup);
+  expect(h.pickFile).not.toHaveBeenCalled();
+  reset.reject(new Error("x"));
+  await running;
+  await h.c.onWebMessage(pickBackup);
+  expect(h.pickFile).toHaveBeenCalledTimes(1);
+
+  h.flows.restore.mockRejectedValueOnce(new Error("x"));
+  await h.c.onWebMessage({ v: 1, type: "restore" }).catch(() => undefined);
+  await h.c.onWebMessage(pickBackup);
+  expect(h.pickFile).toHaveBeenCalledTimes(2);
+});
+
+it("leaves no guard set after a restore that a running backup turned away", async () => {
+  const h = createHarness();
+  await h.c.start();
+  const gate = deferred<{ status: "cancelled" }>();
+  const flows = createBackupFlows({
+    backup: { run: () => gate.promise },
+    restore: { run: async () => "cancelled" },
+    notify: (text) => h.notified.push(text),
+    alert: (text) => h.notified.push(text),
+  });
+  h.flows.backup.mockImplementation(flows.backup);
+  h.flows.restore.mockImplementation(flows.restore);
+  const backingUp = h.c.onWebMessage({ v: 1, type: "backup" });
+  await Promise.resolve();
+
+  await h.c.onWebMessage({ v: 1, type: "restore" });
+  expect(h.notified).toEqual([COPY.backupRunning]);
+
+  await h.c.onWebMessage(pickBackup);
+  expect(h.pickFile).toHaveBeenCalledOnce();
+  h.confirmClear.mockResolvedValueOnce(false);
+  await h.c.onWebMessage({ v: 1, type: "clearSavedFog" });
+  expect(h.confirmClear).toHaveBeenCalledOnce();
+  await h.c.onIncoming({ uri: bSrc, name: "b.zip" });
+  expect((await h.store.pending())?.sha256).toBe(sha(B));
+  expect(h.notified).toEqual([COPY.backupRunning]);
+  gate.resolve({ status: "cancelled" });
+  await backingUp;
+});
+
 it("waits for the flow before the next page message is handled", async () => {
   const h = createHarness();
   const gate = deferred<void>();
