@@ -251,7 +251,7 @@ export function createController(deps: ControllerDeps): Controller {
     },
     backup: () => deps.flows.backup?.(),
     restore: async () => {
-      // Only the call that set the guard may clear it, so a second one must not reach the `finally` below.
+      // Only the call that set `restoring` may clear it, so a second one must not reach the `finally` below.
       if (restoring) {
         deps.notify(COPY.restoreRunning);
         return;

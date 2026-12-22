@@ -950,7 +950,7 @@ it("refuses a second restore as running, not busy, when an import runs beside th
   await running;
 });
 
-it("stays guarded until the reload guard is reset, and lets go when that or the restore rejects", async () => {
+it("refuses a pick until the reload guard's reset ends, and allows it after the reset or the restore rejects", async () => {
   const h = createHarness();
   await h.c.start();
   const reset = deferred<void>();
