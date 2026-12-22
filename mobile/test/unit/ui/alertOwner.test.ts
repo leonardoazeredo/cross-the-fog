@@ -243,6 +243,23 @@ describe("alert owner", () => {
     expect(b).toEqual([true]);
   });
 
+  it.each(["an ended shell raises a result", "another shell asks"])(
+    "settles the live shell's question false when %s",
+    async (event) => {
+      const t = standIn();
+      const gone = t.owner.shell();
+      const live = t.owner.shell();
+      const ends = event === "an ended shell raises a result";
+      if (ends) gone.end();
+      const b = ask(live, "B");
+      if (ends) gone.result("R");
+      else ask(gone, "R");
+      await flush();
+      expect(b).toEqual([false]);
+      expect(t.titles()).toEqual(["B", "R"]);
+    },
+  );
+
   it("leaves the new shell's open question alone when the old shell ends", async () => {
     const t = standIn();
     const old = t.owner.shell();
