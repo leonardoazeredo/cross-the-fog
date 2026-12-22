@@ -38,6 +38,7 @@ import { clearShareCopies, makeReleaseSource, shareExport } from "./platform/nat
 import { copyFromUri } from "./platform/platformModule.js";
 import { replaceDatabase } from "./platform/replaceDatabase.js";
 import { gpxRevision, sha256Hex } from "./platform/sha256.js";
+import { alerts as nativeAlerts } from "./ui/nativeAlerts.js";
 import { PassphraseDialog, type PassphraseRequest } from "./ui/PassphraseDialog.js";
 import type { PassphraseAnswer } from "./ui/passphraseForm.js";
 
@@ -59,24 +60,6 @@ const styles = StyleSheet.create({
   },
   busyText: { color: "#fff", fontSize: 15 },
 });
-
-function confirmAlert(
-  title: string,
-  message: string | undefined,
-  confirmLabel: string,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    Alert.alert(title, message, [
-      { text: COPY.cancel, style: "cancel", onPress: () => resolve(false) },
-      { text: confirmLabel, onPress: () => resolve(true) },
-    ]);
-  });
-}
-
-// An alert with an OK button, not a toast: a restore result is read more than once and a toast cuts off past two lines.
-function alertResult(text: string): void {
-  Alert.alert(text);
-}
 
 function notify(text: string): void {
   if (Platform.OS === "android") {
@@ -103,7 +86,9 @@ function buildController(
   flows: ComposedFlows;
   exportFlow: ExportFlow;
   send: (msg: NativeToWeb) => void;
+  alerts: ReturnType<typeof nativeAlerts.shell>;
 } {
+  const alerts = nativeAlerts.shell();
   const fogDir = new Directory(Paths.document, "fog");
   const fs = createExpoFileStore(fogDir);
   const store = createFogStore(fs, { sha256Hex, now: Date.now });
@@ -122,7 +107,8 @@ function buildController(
   scratch.clear();
   const openBackup = createOpenBackup();
   const backupFlows = createBackupFlows({
-    alert: alertResult,
+    // An alert, not a toast: a restore result is read more than once and a toast cuts off past two lines.
+    alert: alerts.result,
     backup: createBackupFlow({
       withDb: withHistoryDb,
       openBackup,
@@ -132,7 +118,7 @@ function buildController(
       settings,
       askPassphrase: () => askPassphrase("backup"),
       confirmUnencrypted: () =>
-        confirmAlert(COPY.unencryptedTitle, COPY.unencryptedWarning, COPY.unencryptedConfirm),
+        alerts.confirm(COPY.unencryptedTitle, COPY.unencryptedWarning, COPY.unencryptedConfirm),
       saveAs: saveFileAs,
       now: Date.now,
     }),
@@ -144,7 +130,11 @@ function buildController(
       replaceDatabase,
       fogStore: store,
       confirm: () =>
-        confirmAlert(COPY.restoreConfirmTitle, COPY.restoreConfirmMessage, COPY.replaceEverything),
+        alerts.confirm(
+          COPY.restoreConfirmTitle,
+          COPY.restoreConfirmMessage,
+          COPY.replaceEverything,
+        ),
       askPassphrase: () => askPassphrase("restore"),
       settings,
     }),
@@ -184,8 +174,8 @@ function buildController(
       setWebKey((k) => k + 1);
     },
     pickFile: Constants.expoConfig?.extra?.e2e === true ? pickE2eFixture : pickBackupFile,
-    confirmReplace: (name) => confirmAlert(COPY.replaceTitle(name), undefined, COPY.replace),
-    confirmClear: () => confirmAlert(COPY.clearTitle, COPY.clearMessage, COPY.clear),
+    confirmReplace: (name) => alerts.confirm(COPY.replaceTitle(name), undefined, COPY.replace),
+    confirmClear: () => alerts.confirm(COPY.clearTitle, COPY.clearMessage, COPY.clear),
     notify,
     shareExport,
     openExternal: async (url) => {
@@ -202,7 +192,7 @@ function buildController(
     flows,
     ...(__DEV__ ? { devAddActivity: devAddActivity(flows, notify) } : {}),
   });
-  return { controller, flows, exportFlow, send };
+  return { controller, flows, exportFlow, send, alerts };
 }
 
 export function WebShell(): React.JSX.Element {
@@ -232,7 +222,10 @@ export function WebShell(): React.JSX.Element {
         }),
     );
   }
-  const { controller, flows, exportFlow, send } = builtRef.current;
+  const { controller, flows, exportFlow, send, alerts } = builtRef.current;
+
+  // Not useFocusEffect: its cleanup also runs when About opens.
+  useEffect(() => () => alerts.end(), [alerts]);
 
   useEffect(() => {
     void controller.start();
@@ -245,7 +238,7 @@ export function WebShell(): React.JSX.Element {
   useEffect(() => {
     createDatabase().then(
       (h) => {
-        if (h.kind === "keyLost") Alert.alert(COPY.historyKeyLost);
+        if (h.kind === "keyLost") alerts.result(COPY.historyKeyLost);
       },
       (e) => {
         // Log the error name only: SQLite messages can include file paths, and logs must not carry location data.
@@ -253,10 +246,10 @@ export function WebShell(): React.JSX.Element {
           "crossfog: history database did not open",
           e instanceof Error ? e.name : "unknown",
         );
-        Alert.alert(COPY.historyOpenFailed);
+        alerts.result(COPY.historyOpenFailed);
       },
     );
-  }, []);
+  }, [alerts]);
 
   useFocusEffect(
     useCallback(() => {
