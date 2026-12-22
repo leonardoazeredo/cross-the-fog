@@ -23,16 +23,16 @@ interface ShellAlerts {
 interface Raised {
   show: () => void;
   waiting: boolean;
-  // Questions only.
   question?: { shell: ShellAlerts; refuse: () => void };
 }
 
 /**
- * React Native dismisses the open alert when another is shown, and drops one raised while the app is
- * not in front, in neither case answering it. So one owner hands alerts over, one at a time.
+ * Android dismisses the open alert when another is shown, and drops one raised while the app is not in
+ * front. Neither case presses a button (a replaced alert may still report a dismissal). So one owner
+ * hands alerts over, one at a time.
  */
 export function createAlertOwner(deps: AlertDeps): { shell: () => ShellAlerts } {
-  // The last alert asked, open or waiting. Anything reported for an earlier one is ignored.
+  // The last alert raised. Anything reported for an earlier one is ignored.
   let current: Raised | null = null;
 
   function raise(alert: Raised): void {
