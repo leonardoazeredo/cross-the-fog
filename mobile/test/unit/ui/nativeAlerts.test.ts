@@ -85,3 +85,17 @@ it("reads the app's state when the alert is raised, not from a kept flag", async
   setState("active");
   expect(native.alert).toHaveBeenCalledTimes(1);
 });
+
+it("answers a question by the button pressed in the alert it handed over", async () => {
+  const shell = await load();
+  const press = (call: number, text: (button: { text: string; style?: string }) => boolean) =>
+    native.alert.mock.calls[call]?.[2].find(text).onPress();
+
+  const yes = shell.confirm("Q", undefined, "Yes");
+  press(0, (b) => b.text === "Yes");
+  await expect(yes).resolves.toBe(true);
+
+  const no = shell.confirm("Q2", undefined, "Yes");
+  press(1, (b) => b.style === "cancel");
+  await expect(no).resolves.toBe(false);
+});

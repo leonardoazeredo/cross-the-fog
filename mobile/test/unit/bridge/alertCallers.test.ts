@@ -40,3 +40,19 @@ it("WebShell ends its alerts from the cleanup of a once-per-mount effect", () =>
   expect(shell).toMatch(/useEffect\(\(\) => \(\) => alerts\.end\(\), \[alerts\]\);/);
   expect(shell.match(/alerts\.end\b/g)).toHaveLength(1);
 });
+
+// A module-level handle would be ended for good when Android rebuilds the screen.
+it("WebShell takes its alert handle once, inside buildController", () => {
+  const shell = read("src/WebShell.tsx");
+  const take = /nativeAlerts\.shell\(\)/g;
+  expect(shell.match(take)).toHaveLength(1);
+  const body = shell.match(/function buildController\([\s\S]*?\n\} \{\n([\s\S]*?)\n\}\n/)?.[1];
+  expect(body?.match(take)).toHaveLength(1);
+});
+
+it("raises the restore result and the start-up history alerts through the owner", () => {
+  const shell = read("src/WebShell.tsx");
+  expect(shell).toMatch(/\balert: alerts\.result\b/);
+  expect(shell).toMatch(/\balerts\.result\(COPY\.historyKeyLost\)/);
+  expect(shell).toMatch(/\balerts\.result\(COPY\.historyOpenFailed\)/);
+});
