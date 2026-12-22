@@ -55,6 +55,21 @@ it("hands every alert over with onDismiss and never cancelable", async () => {
   expect(native.listeners).toHaveLength(1);
 });
 
+it("hands a question's message over as the alert's message", async () => {
+  const shell = await load();
+  void shell.confirm("Q", "M", "Yes");
+  expect(native.alert.mock.calls[0]?.[1]).toBe("M");
+});
+
+it("hands nothing over on a change to a state other than active", async () => {
+  const shell = await load();
+  native.currentState = "background";
+  shell.result("R");
+  setState("inactive");
+  setState("background");
+  expect(native.alert).not.toHaveBeenCalled();
+});
+
 it("settles an open question false through the onDismiss it handed over", async () => {
   const shell = await load();
   const answer = shell.confirm("Q", undefined, "Yes");

@@ -36,7 +36,7 @@ it("only the owner, the e2e fixture picker and notify's iOS branch reach Alert",
 
 // Not useFocusEffect: its cleanup also runs when About opens, over a shell that stays mounted.
 it("WebShell ends its alerts from the cleanup of a once-per-mount effect", () => {
-  expect(read("src/WebShell.tsx")).toMatch(
-    /useEffect\(\(\) => \(\) => alerts\.end\(\), \[alerts\]\);/,
-  );
+  const shell = read("src/WebShell.tsx");
+  expect(shell).toMatch(/useEffect\(\(\) => \(\) => alerts\.end\(\), \[alerts\]\);/);
+  expect(shell.match(/alerts\.end\b/g)).toHaveLength(1);
 });

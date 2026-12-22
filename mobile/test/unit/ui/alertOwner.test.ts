@@ -91,6 +91,22 @@ describe("alert owner", () => {
     },
   );
 
+  it.each(["dismissal", "button press"])(
+    "still replaces the open question after a late %s of an earlier one",
+    async (report) => {
+      const t = standIn();
+      const shell = t.owner.shell();
+      ask(shell, "A");
+      const b = ask(shell, "B");
+
+      if (report === "dismissal") t.shown[0]?.dismiss();
+      else press(t.shown[0], "Yes");
+      ask(shell, "C");
+      await flush();
+      expect(b).toEqual([false]);
+    },
+  );
+
   it("settles an open question false when it is dismissed", async () => {
     const t = standIn();
     const a = ask(t.owner.shell(), "A");
