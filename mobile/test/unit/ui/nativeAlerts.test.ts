@@ -1,0 +1,72 @@
+import { beforeEach, expect, it, vi } from "vitest";
+
+const native = vi.hoisted(() => ({
+  alert: vi.fn(),
+  currentState: "active",
+  listeners: [] as ((state: string) => void)[],
+}));
+vi.mock("react-native", () => ({
+  Alert: { alert: native.alert },
+  AppState: {
+    get currentState() {
+      return native.currentState;
+    },
+    addEventListener: (_type: string, listener: (state: string) => void) => {
+      native.listeners.push(listener);
+    },
+  },
+}));
+
+// React Native writes currentState before it calls the app's own listeners.
+function setState(state: string): void {
+  native.currentState = state;
+  for (const listener of native.listeners) listener(state);
+}
+
+async function load() {
+  vi.resetModules();
+  const { alerts } = await import("../../../src/ui/nativeAlerts.js");
+  return alerts.shell();
+}
+
+const options = (call: number) => native.alert.mock.calls[call]?.[3];
+
+beforeEach(() => {
+  native.alert.mockReset();
+  native.currentState = "active";
+  native.listeners.length = 0;
+});
+
+it("hands every alert over with onDismiss and never cancelable", async () => {
+  const shell = await load();
+  void shell.confirm("Q", "M", "Yes");
+  shell.result("R");
+  setState("background");
+  void shell.confirm("Q2", undefined, "Yes");
+  setState("active");
+
+  expect(native.alert.mock.calls.map((c) => c[0])).toEqual(["Q", "R", "Q2"]);
+  for (let i = 0; i < 3; i++) {
+    expect(Object.keys(options(i))).toEqual(["onDismiss"]);
+    expect(options(i).onDismiss).toBeTypeOf("function");
+  }
+  // A result keeps the text as its title and React Native's own OK button.
+  expect(native.alert.mock.calls[1]?.slice(0, 3)).toEqual(["R", undefined, undefined]);
+  expect(native.listeners).toHaveLength(1);
+});
+
+it("settles an open question false through the onDismiss it handed over", async () => {
+  const shell = await load();
+  const answer = shell.confirm("Q", undefined, "Yes");
+  options(0).onDismiss();
+  await expect(answer).resolves.toBe(false);
+});
+
+it("reads the app's state when the alert is raised, not from a kept flag", async () => {
+  const shell = await load();
+  native.currentState = "background";
+  shell.result("R");
+  expect(native.alert).not.toHaveBeenCalled();
+  setState("active");
+  expect(native.alert).toHaveBeenCalledTimes(1);
+});
