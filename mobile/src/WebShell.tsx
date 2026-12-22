@@ -224,6 +224,7 @@ export function WebShell(): React.JSX.Element {
   }
   const { controller, flows, exportFlow, send, alerts } = builtRef.current;
 
+  // Not useFocusEffect: its cleanup also runs when About opens.
   useEffect(() => () => alerts.end(), [alerts]);
 
   useEffect(() => {

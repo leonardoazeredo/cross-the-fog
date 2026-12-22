@@ -18,7 +18,7 @@ it("only the owner, the e2e fixture picker and notify's iOS branch reach Alert",
     "src/e2e/fixturePicker.ts",
     "src/ui/nativeAlerts.ts",
   ]);
-  // A namespace import or a require would reach Alert without naming it.
+  // A namespace import or a require could hand Alert on without naming it.
   const wholesale = files.filter((f) =>
     /\*\s*(as\s+\w+\s+)?from\s*["']react-native["']|(require|import)\(\s*["']react-native["']/.test(
       read(f),

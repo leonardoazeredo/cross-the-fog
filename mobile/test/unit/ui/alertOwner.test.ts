@@ -7,7 +7,7 @@ interface Shown {
   dismiss(): void;
 }
 
-// React Native dismisses the open alert on a new one; this stand-in does not, so a test reports each dismissal.
+// React Native dismisses the open alert on a new one; this stand-in does not, so a test that needs the dismissal calls dismiss() itself.
 function standIn() {
   const shown: Shown[] = [];
   let active = true;
@@ -41,7 +41,7 @@ function press(alert: Shown | undefined, label: string): void {
   button.onPress();
 }
 
-/** Every value the question has settled with; empty while it is unsettled. */
+/** Holds the question's answer once it settles; empty until then. */
 function watch(question: Promise<boolean>): boolean[] {
   const settled: boolean[] = [];
   void question.then((v) => settled.push(v));
