@@ -7,7 +7,7 @@ interface Shown {
   dismiss(): void;
 }
 
-// A new alert dismisses no older one here, as React Native would: a test reports every dismissal itself.
+// React Native dismisses the open alert on a new one; this stand-in does not, so a test reports each dismissal.
 function standIn() {
   const shown: Shown[] = [];
   let active = true;

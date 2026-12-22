@@ -12,17 +12,13 @@ const files = ["src", "app"].flatMap((dir) =>
 
 // An alert that bypasses the owner can replace one of its questions, or be lost in the background.
 it("only the owner, the e2e fixture picker and notify's iOS branch reach Alert", () => {
-  const importers = files.filter((f) =>
-    [...read(f).matchAll(/(?:import|export)\s[^;'"]*?\{([^}]*)\}\s*from\s*["']react-native["']/g)]
-      .flatMap((m) => m[1]!.split(","))
-      .some((name) => /^\s*(type\s+)?Alert\b/.test(name)),
-  );
-  expect(importers.sort()).toEqual([
+  // Any mention, so that an alias, a default import or a deep path cannot slip past.
+  expect(files.filter((f) => /\bAlert\b/.test(read(f))).sort()).toEqual([
     "src/WebShell.tsx",
     "src/e2e/fixturePicker.ts",
     "src/ui/nativeAlerts.ts",
   ]);
-  // A namespace import or a require would reach Alert without naming it in an import.
+  // A namespace import or a require would reach Alert without naming it.
   const wholesale = files.filter((f) =>
     /\*\s*(as\s+\w+\s+)?from\s*["']react-native["']|(require|import)\(\s*["']react-native["']/.test(
       read(f),
