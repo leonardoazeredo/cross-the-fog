@@ -1756,6 +1756,20 @@ it.each([
   },
 );
 
+it("sends a reloaded page nothing for a request still reading the store", async () => {
+  const h = await savedThenImportingB();
+  const gate = holdNextRead(h);
+  h.sent.length = 0;
+
+  const streaming = h.c.onWebMessage(needBytesB);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await h.c.onWebMessage({ v: 1, type: "retryReload" });
+  gate.resolve();
+  await streaming;
+
+  expect(chunks(h)).toBe(0);
+});
+
 it("ends the import when an earlier request's stream fails with no reload", async () => {
   const h = await savedThenImportingB();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
