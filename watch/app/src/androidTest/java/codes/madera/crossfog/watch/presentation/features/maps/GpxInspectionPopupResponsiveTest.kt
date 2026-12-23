@@ -2,6 +2,7 @@ package codes.madera.crossfog.watch.presentation.features.maps
 
 import android.content.res.Resources
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
@@ -28,8 +29,9 @@ import codes.madera.crossfog.watch.test.SmallRoundWatch
 import codes.madera.crossfog.watch.test.WearDeviceTestConfig
 import codes.madera.crossfog.watch.test.withWearDeviceConfig
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
-import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,29 +43,18 @@ class GpxInspectionPopupResponsiveTest {
     @get:Rule
     val composeRule = createEmptyComposeRule()
 
-    private lateinit var previousFontScale: String
     private var scenario: ActivityScenario<ComponentActivity>? = null
 
-    @Before
-    fun rememberFontScale() {
-        previousFontScale = shell("settings get system font_scale")
-    }
-
     @After
-    fun restoreFontScale() {
+    fun closeScreen() {
         scenario?.close()
-        if (previousFontScale == "null") {
-            shell("settings delete system font_scale")
-        } else {
-            shell("settings put system font_scale $previousFontScale")
-        }
     }
 
     @Test
     fun smallRoundLargestText_cutsNothingAndKeepsInspectionActionReachable() {
         showPopupA(SmallRoundWatch, LARGEST_FONT_SCALE, isMetric = true)
 
-        assertNoTextIsCut("Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "12.84", "123.45", "1,120", "4h30", "10h30")
+        assertNoTextIsCut(LARGEST_FONT_SCALE, "Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "12.84", "123.45", "1,120", "4h30", "10h30")
         composeRule.onNodeWithText("ETA").assertIsDisplayed()
         composeRule
             .onNodeWithContentDescription("Add second point B")
@@ -79,7 +70,7 @@ class GpxInspectionPopupResponsiveTest {
     fun smallRoundLargestTextInMilesAndFeet_cutsNothing() {
         showPopupA(SmallRoundWatch, LARGEST_FONT_SCALE, isMetric = false)
 
-        assertNoTextIsCut("Dist mi", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "7.98", "76.71", "3,675", "4h30", "10h30")
+        assertNoTextIsCut(LARGEST_FONT_SCALE, "Dist mi", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "7.98", "76.71", "3,675", "4h30", "10h30")
     }
 
     // The square layout uses larger text than the round one.
@@ -87,14 +78,14 @@ class GpxInspectionPopupResponsiveTest {
     fun smallSquareLargestText_cutsNothing() {
         showPopupA(SmallRoundWatch.copy(isRound = false), LARGEST_FONT_SCALE, isMetric = true)
 
-        assertNoTextIsCut("Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "12.84", "123.45", "1,120", "4h30", "10h30")
+        assertNoTextIsCut(LARGEST_FONT_SCALE, "Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "12.84", "123.45", "1,120", "4h30", "10h30")
     }
 
     @Test
     fun smallRoundDefaultText_cutsNothing() {
         showPopupA(SmallRoundWatch, fontScale = 1f, isMetric = true)
 
-        assertNoTextIsCut("Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "12.84", "123.45", "1,120", "4h30", "10h30")
+        assertNoTextIsCut(1f, "Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "12.84", "123.45", "1,120", "4h30", "10h30")
     }
 
     @Test
@@ -113,7 +104,7 @@ class GpxInspectionPopupResponsiveTest {
             )
         }
 
-        assertNoTextIsCut("Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓑ", "Ⓑ→Ⓔ", "12.84", "123.45", "1,120", "10h30")
+        assertNoTextIsCut(LARGEST_FONT_SCALE, "Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓑ", "Ⓑ→Ⓔ", "12.84", "123.45", "1,120", "10h30")
     }
 
     private fun showPopupA(
@@ -148,8 +139,7 @@ class GpxInspectionPopupResponsiveTest {
         fontScale: Float,
         content: @Composable () -> Unit,
     ) {
-        shell("settings put system font_scale $fontScale")
-        composeRule.waitUntil(5_000) { Resources.getSystem().configuration.fontScale == fontScale }
+        setDeviceFontScale(fontScale)
         scenario =
             ActivityScenario.launch(ComponentActivity::class.java).also { launched ->
                 launched.onActivity { activity ->
@@ -163,7 +153,10 @@ class GpxInspectionPopupResponsiveTest {
         composeRule.waitForIdle()
     }
 
-    private fun assertNoTextIsCut(vararg expected: String) {
+    private fun assertNoTextIsCut(
+        fontScale: Float,
+        vararg expected: String,
+    ) {
         val nodes =
             composeRule
                 .onAllNodes(
@@ -181,6 +174,8 @@ class GpxInspectionPopupResponsiveTest {
                     ?.invoke(results)
                 val layout = results.single()
                 val text = layout.layoutInput.text.text
+                // The popup must be what the device's font scale draws, not what an override asked for.
+                assertEquals(text, fontScale, layout.layoutInput.density.fontScale)
                 shown += text
                 val ellipsized = (0 until layout.lineCount).any { layout.isLineEllipsized(it) }
                 val clippedByParent = node.boundsInRoot.width < node.size.width
@@ -191,18 +186,48 @@ class GpxInspectionPopupResponsiveTest {
         assertEquals("missing text", emptyList<String>(), expected.filterNot { it in shown })
     }
 
-    private fun shell(command: String): String =
-        ParcelFileDescriptor
-            .AutoCloseInputStream(
-                InstrumentationRegistry
-                    .getInstrumentation()
-                    .uiAutomation
-                    .executeShellCommand(command),
-            ).bufferedReader()
-            .use { it.readText().trim() }
-
-    private companion object {
+    companion object {
         // The largest font size the watch's display settings offer.
-        const val LARGEST_FONT_SCALE = 1.24f
+        private const val LARGEST_FONT_SCALE = 1.24f
+
+        private lateinit var previousFontScale: String
+
+        @BeforeClass
+        @JvmStatic
+        fun rememberFontScale() {
+            previousFontScale = shell("settings get system font_scale")
+        }
+
+        @AfterClass
+        @JvmStatic
+        fun restoreFontScale() {
+            if (previousFontScale == "null") {
+                shell("settings delete system font_scale")
+            } else {
+                shell("settings put system font_scale $previousFontScale")
+            }
+        }
+
+        // Written only when it differs: the watch's settings sync can put an earlier value back over one
+        // written a few milliseconds after it, as a restore followed by the next test's write would be.
+        private fun setDeviceFontScale(fontScale: Float) {
+            if (Resources.getSystem().configuration.fontScale == fontScale) return
+            shell("settings put system font_scale $fontScale")
+            val deadline = SystemClock.uptimeMillis() + 15_000L
+            while (Resources.getSystem().configuration.fontScale != fontScale) {
+                check(SystemClock.uptimeMillis() < deadline) { "font scale $fontScale was not applied" }
+                SystemClock.sleep(50)
+            }
+        }
+
+        private fun shell(command: String): String =
+            ParcelFileDescriptor
+                .AutoCloseInputStream(
+                    InstrumentationRegistry
+                        .getInstrumentation()
+                        .uiAutomation
+                        .executeShellCommand(command),
+                ).bufferedReader()
+                .use { it.readText().trim() }
     }
 }
