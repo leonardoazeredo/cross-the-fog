@@ -41,7 +41,8 @@ type Deps = { streets: any; streetGraph: () => any; elevation: any; estimates: a
 export function create({ streets, streetGraph, elevation, estimates }: Deps) {
   // points: [{lat, lng}] (at least two);
   // onProgress({done, total, waitUntil?}) hears the street download, if one is needed; stale()
-  // true means a newer request replaced this one, so the download asks for nothing further.
+  // true means a newer request or a grab of the route line replaced this one, so the download asks
+  // for nothing further.
   // -> {coords, stats: {km, seconds, ascent, descent}} or {error: true, why}
   return async function routeWaypoints(points: any, onProgress: any, stale: any) {
     const rects: ReturnType<typeof legRect>[] = [];
