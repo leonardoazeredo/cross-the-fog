@@ -158,7 +158,12 @@ internal class UnqueuedWalks(
         guarded {
             val array = JSONArray()
             entries.values.forEach {
-                array.put(JSONObject().put(FILE, it.fileName).put(SHA256, it.sha256).put(ID, it.activityId).put(ENCODER, it.encoderVersion))
+                val json = JSONObject()
+                json.put(FILE, it.fileName)
+                json.put(SHA256, it.sha256)
+                json.put(ID, it.activityId)
+                json.put(ENCODER, it.encoderVersion)
+                array.put(json)
             }
             writeFileAtomically(dir, WatchLinkNames.UNQUEUED_FILE, array.toString().toByteArray(Charsets.UTF_8), syncDir)
         }

@@ -3,8 +3,8 @@ package codes.madera.crossfog.watch.link
 import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemLedger
 import codes.madera.crossfog.watch.BuildConfig
-import org.junit.Assert.assertEquals
 import org.json.JSONArray
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -48,7 +48,10 @@ class RecordingOutboxHookTest {
 
     private fun blockEntryWrites() = File(linkDir, "${WatchLinkNames.UNQUEUED_FILE}.tmp").mkdirs()
 
-    private fun entryId(): String = JSONArray(File(linkDir, WatchLinkNames.UNQUEUED_FILE).readText()).getJSONObject(0).getString("id")
+    private fun entryId(): String {
+        val entries = JSONArray(File(linkDir, WatchLinkNames.UNQUEUED_FILE).readText())
+        return entries.getJSONObject(0).getString("id")
+    }
 
     /** An outbox that blocks the entries file once a walk has been renamed in, so the walk's removal fails. */
     private fun boxThatBlocksTheRemoval() =
@@ -158,7 +161,8 @@ class RecordingOutboxHookTest {
         walks.retry { link().outbox }
         val offer = outbox.next()!!
         assertEquals("<gpx>a</gpx>", offer.gpx)
-        assertEquals(BuildConfig.VERSION_NAME.trim().ifEmpty { "unknown" }.take(64), offer.encoderVersion)
+        val built = BuildConfig.VERSION_NAME.trim()
+        assertEquals(built.ifEmpty { "unknown" }.take(64), offer.encoderVersion)
         assertEquals(0, walks.waiting { outbox })
     }
 
