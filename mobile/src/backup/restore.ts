@@ -1,12 +1,13 @@
 import { type AttachedBackup, NotADatabaseError, type OpenBackup } from "../db/driver.js";
+import { isSavedCopy } from "../flows/savedCopy.js";
 import { warnClass } from "../flows/warn.js";
-import type { FogStore, SourceFile } from "../fog/store.js";
+import type { CopyMeta, FogStore, SourceFile } from "../fog/store.js";
 import { BLOB_IMPORT, BLOB_SETTINGS, classifyBackupFile, isBackupDatabase } from "./format.js";
 import { parseSettings } from "./settings.js";
 import type { PassphraseAnswer, Scratch } from "./types.js";
 
 /**
- * `fogNotReplaced`: the history is the backup's but the saved fog import could not be swapped.
+ * `fogNotReplaced`: the history is the backup's but the store does not show the saved fog import as swapped.
  * `settingsNotApplied`: everything else is the backup's, but the page never confirmed its settings.
  * `noSpace`: refused before the live database changed; a copy already made is removed.
  */
@@ -74,12 +75,22 @@ export function createRestoreFlow(deps: RestoreDeps): { run(): Promise<RestoreRe
   const { scratch, fogStore } = deps;
 
   // The import is staged as a pending copy before the database is replaced, so a failed replace can discard it.
-  async function stageImport(backup: AttachedBackup, tmpZip: string): Promise<boolean> {
+  async function stageImport(backup: AttachedBackup, tmpZip: string): Promise<CopyMeta | null> {
     const zip = await blob(backup, BLOB_IMPORT);
-    if (zip === null) return false;
+    if (zip === null) return null;
     await scratch.writeBytes(tmpZip, new Uint8Array(zip.bytes));
-    await fogStore.beginImport({ uri: scratch.uri(tmpZip), name: zip.name }, "picker");
-    return true;
+    return fogStore.beginImport({ uri: scratch.uri(tmpZip), name: zip.name }, "picker");
+  }
+
+  // A promote or clear can throw after it has taken effect, so the store is asked what is saved now.
+  async function fogWasSwapped(staged: CopyMeta | null): Promise<boolean> {
+    if (staged !== null) return isSavedCopy(fogStore, staged, "restore");
+    try {
+      return (await fogStore.current()) === null;
+    } catch (e) {
+      warnClass("restore", "could not read the saved fog after a failed clear", e);
+      return false;
+    }
   }
 
   return {
@@ -126,21 +137,26 @@ export function createRestoreFlow(deps: RestoreDeps): { run(): Promise<RestoreRe
         const settingsRow = await blob(backup, BLOB_SETTINGS);
         const settings =
           settingsRow === null ? null : new TextDecoder().decode(new Uint8Array(settingsRow.bytes));
-        let hasImport = false;
+        let staged: CopyMeta | null = null;
         try {
-          hasImport = await stageImport(backup, tmpZip);
+          staged = await stageImport(backup, tmpZip);
           await deps.replaceDatabase(backup);
         } catch (e) {
           await fogStore.discardPending().catch(() => undefined);
           // Only a copy that was staged can have been served to a page.
-          throw hasImport ? new RestoreFailedAfterStagingError(e) : e;
+          throw staged ? new RestoreFailedAfterStagingError(e) : e;
         }
         try {
-          if (hasImport) await fogStore.promotePending();
+          if (staged) await fogStore.promotePending();
           else await fogStore.clear();
-        } catch {
+        } catch (e) {
+          warnClass("restore", "could not replace the saved fog", e);
           // The history is already the backup's; the page must reload even though the fog could not follow.
-          return "fogNotReplaced";
+          if (!(await fogWasSwapped(staged))) return "fogNotReplaced";
+          // A pending.json that stays is served as a pending copy and dropped on the page's verdict.
+          await fogStore.discardPending().catch((e2: unknown) => {
+            warnClass("restore", "could not clear what the fog swap left behind", e2);
+          });
         }
 
         if (settings !== null && parseSettings(settings) !== null) {

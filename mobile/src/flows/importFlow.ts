@@ -2,6 +2,7 @@ import type { WebToNative } from "../bridge/protocol.js";
 import { COPY } from "../copy.js";
 import type { CopyMeta, FogStore, SourceFile } from "../fog/store.js";
 import { acceptIncoming } from "../import/incoming.js";
+import { isSavedCopy } from "./savedCopy.js";
 import { warnClass } from "./warn.js";
 
 type Verdict = Extract<WebToNative, { type: "loaded" }>;
@@ -104,20 +105,6 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       deps.notify(COPY.importFailed);
     }
     await endImport();
-  }
-
-  // `promotePending` writes the new pointer before it removes the old pointer and pending.json, so a failure
-  // in those leaves the new copy as the saved fog. An unreadable store is not an answer: the copy is then treated
-  // as not kept, as before. The savedAt tells it from an older copy of the same file.
-  async function newCopyIsCurrent(staged: CopyMeta | null): Promise<boolean> {
-    if (!staged) return false;
-    try {
-      const current = await store.current();
-      return current?.sha256 === staged.sha256 && current.savedAt === staged.savedAt;
-    } catch (e) {
-      warnClass("import", "could not read the saved fog after a failed promote", e);
-      return false;
-    }
   }
 
   // The import took effect, so it ends as one that did: nothing is dropped from the page and nothing is said.
@@ -301,7 +288,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       } catch (e) {
         if (msg.ok) {
           warnClass("import", "could not keep an import", e);
-          if (await newCopyIsCurrent(staged)) {
+          if (await isSavedCopy(store, staged, "import")) {
             await settleKeptImport();
             return;
           }

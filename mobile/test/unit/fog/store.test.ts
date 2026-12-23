@@ -285,3 +285,27 @@ it("clear only removes pointer files, not other files in storage", async () => {
   expect(fs.files.has("app.db")).toBe(true);
   expect(fs.files.has("current-000001.json")).toBe(false);
 });
+
+it.each(["current-000001.json", "current-000002.json"])(
+  "a clear that cannot remove %s leaves the newest copy saved",
+  async (stuck) => {
+    // An older pointer is left by a promote whose delete of it failed.
+    const { remove, list } = fs;
+    fs.remove = async (name) => {
+      if (name === "current-000001.json") throw new Error("locked");
+      await remove(name);
+    };
+    await save(store, fileA);
+    await expect(save(store, fileB)).rejects.toThrow("locked");
+    // The newest first, the order in which removing as listed leaves the older pointer behind.
+    fs.list = async () => (await list()).sort().reverse();
+    fs.remove = async (name) => {
+      if (name === stuck) throw new Error("locked");
+      await remove(name);
+    };
+
+    await expect(store.clear()).rejects.toThrow("locked");
+
+    expect((await store.current())?.sha256).toBe(sha(B));
+  },
+);
