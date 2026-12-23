@@ -388,6 +388,7 @@ class PhoneLinkOutboxTest {
     closeAs(CloseReason.STORE_FAILED, a)
     assertTrue(file(a).isFile)
     assertEquals(listOf(notice(a)), emitted)
+    restart()
     assertEquals(listOf(b), deliver().offered)
     restart()
     assertEquals(emptyList<String>(), deliver().offered)
