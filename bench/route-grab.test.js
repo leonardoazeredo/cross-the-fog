@@ -8,7 +8,14 @@ require("../app/src/engine.ts");
 require("../app/src/route.js");
 const { RouteTool, L, document } = global;
 
+// a pin that keeps its handlers, so a test can end a drag of it
+L.marker = (ll) => {
+  const m = { ll, handlers: {}, addTo: () => m, setIcon: () => m, setLatLng: (to) => { m.ll = to; return m; }, getLatLng: () => m.ll, on: (ev, fn) => { m.handlers[ev] = fn; return m; } };
+  return m;
+};
 const at = (x) => L.latLng(51, x);
+// what Leaflet does when a dragged pin is let go
+const dragTo = (wp, x) => { wp.marker.ll = at(x); wp.marker.handlers.dragend(); };
 const C = [[13.7, 51], [13.71, 51], [13.72, 51]];
 const stats = { km: 1.4, seconds: 1000, ascent: null, descent: null };
 console.debug = () => {}; // the editor logs a timing per route
@@ -92,6 +99,41 @@ const cases = {
     assert.equal(t.asked.length, 0);
     document.fire("mouseup");
     assert.equal(t.tool.reverse(), true, "allowed again after the release");
+  },
+
+  async "no pin is added during a grab"() {
+    const t = editor();
+    t.touchGrab();
+    t.click(13.73); // swallowed as the grab's own click
+    t.click(13.74);
+    t.tool.add(at(13.75));
+    assert.deepEqual(t.lngs(), [13.7, 13.71, 13.72]);
+    assert.equal(t.asked.length, 0);
+    t.lift(0);
+  },
+
+  async "a pin dragged during a grab keeps its place and is routed with the drop"() {
+    const t = editor();
+    const listed = [];
+    t.tool.onWaypoints = (l) => listed.push(l.map((p) => p.lng));
+    t.touchGrab();
+    dragTo(t.tool.wps[2], 13.73);
+    assert.deepEqual(listed[listed.length - 1], [13.7, 13.71, 13.73]);
+    assert.equal(t.asked.length, 0);
+    t.lift(0);
+    assert.deepEqual(t.asked, [[13.7, 13.71, 13.73]]);
+  },
+
+  async "a drag that ends on a removed pin brings nothing back"() {
+    for (const [remove, left] of [[(t) => t.tool.clear(), []], [(t) => t.tool.setWaypoints([at(13.8), at(13.81)]), [13.8, 13.81]]]) {
+      const t = editor();
+      const old = t.tool.wps[1];
+      remove(t);
+      const asked = t.asked.length;
+      dragTo(old, 13.73);
+      assert.deepEqual(t.lngs(), left);
+      assert.equal(t.asked.length, asked);
+    }
   },
 
   async "Clear during a mouse grab leaves no pins, also after the release and its click"() {
