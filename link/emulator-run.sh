@@ -94,11 +94,12 @@ finish() {
   rm -rf "$TMP"
   exit $status
 }
-# build <folder> <task>...: Gradle, heard only when it fails.
+# build <folder> <task>...: Gradle, heard only when it fails. Its file watcher can miss an edit made just before, and this
+# would then pass on the old code.
 build() {
   local folder=$1
   shift
-  (cd "$folder" && bounded 1800 ./gradlew -q --max-workers=2 "$@") >"$TMP/build" 2>&1 || { tail -40 "$TMP/build"; return 1; }
+  (cd "$folder" && bounded 1800 ./gradlew -q --no-watch-fs --max-workers=2 "$@") >"$TMP/build" 2>&1 || { tail -40 "$TMP/build"; return 1; }
 }
 
 trap finish EXIT
@@ -125,19 +126,27 @@ WATCH_PORT=$((20000 + RANDOM % 5000)) PHONE_PORT=$((25000 + RANDOM % 5000))
 WATCH_FORWARD=$(watch forward tcp:0 "tcp:$WATCH_PORT") || die "the forward to the watch"
 PHONE_FORWARD=$(phone forward tcp:0 "tcp:$PHONE_PORT") || die "the forward to the phone"
 
+# Fails as soon as a half has ended without passing: the other would only wait for it.
+check_halves() {
+  local half pid failed=""
+  for half in phone watch; do
+    [[ $half == phone ]] && pid=$PHONE_PID || pid=$WATCH_PID
+    kill -0 "$pid" 2>/dev/null || passed "$TMP/$half" || failed+=" the $half half: $(why "$TMP/$half")."
+  done
+  [[ -z $failed ]] || die "${failed# }"
+}
+
 # await_file <phone|watch> <name> <what it says>: `adb forward` takes a connection even when nothing listens, so each half
 # says by a file that it does.
 await_file() {
-  local half=$1 until=$((SECONDS + 45)) pid
+  local half=$1 until=$((SECONDS + 45))
   while :; do
     if [[ $half == phone ]]; then
       phone shell run-as "$PHONE_PKG" ls "$DIR/$2" >/dev/null 2>&1 && return
-      pid=$PHONE_PID
     else
       watch shell run-as "$WATCH_PKG" ls "$DIR/$2" >/dev/null 2>&1 && return
-      pid=$WATCH_PID
     fi
-    kill -0 "$pid" 2>/dev/null || die "the $half half ended before $3: $(why "$TMP/$half")"
+    check_halves
     ((SECONDS < until)) || die "the $half half did not say in 45 s that $3"
     sleep 0.3
   done
@@ -155,15 +164,17 @@ await_file phone waiting-for-qr "it waits for the QR"
 say "pairing: handing the QR to the phone"
 # Under another name until it is whole.
 watch exec-out run-as "$WATCH_PKG" cat "$DIR/qr" |
-  phone shell -T "run-as $PHONE_PKG sh -c 'cat >$DIR/qr.part && mv $DIR/qr.part $DIR/qr'" >/dev/null 2>&1 || die "handing over the QR"
+  phone shell -T "run-as $PHONE_PKG sh -c 'cat >$DIR/qr.part && mv $DIR/qr.part $DIR/qr'" >/dev/null 2>&1
+# A hand-over that failed shows in the halves, which say more than its exit status.
 await_file phone listening "it listens"
 
 say "a normal session: telling the watch to dial"
-watch shell run-as "$WATCH_PKG" touch "$DIR/dial" || die "telling the watch to dial"
-wait "$PHONE_PID"
-wait "$WATCH_PID"
-failed=""
-for half in phone watch; do passed "$TMP/$half" || failed+=" the $half half: $(why "$TMP/$half")."; done
-[[ -z $failed ]] || die "$failed"
+watch shell run-as "$WATCH_PKG" touch "$DIR/dial" 2>/dev/null
+# Ends by itself: `instrument` gives neither half more than its seconds.
+while kill -0 "$PHONE_PID" 2>/dev/null || kill -0 "$WATCH_PID" 2>/dev/null; do
+  check_halves
+  sleep 0.3
+done
+check_halves
 PASSED=1
 say "passed: paired, and carried a route and a walk"
