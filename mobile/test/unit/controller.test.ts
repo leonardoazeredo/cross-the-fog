@@ -1587,6 +1587,43 @@ it("lets a running restore keep its copy, whatever the page says of its tiles", 
   expect((await h.store.current())?.sha256).toBe(sha(B));
 });
 
+const reasonLine = ["crossfog: controller the page could not load the saved fog", "checksum"];
+const badVerdict = (fingerprint: string): WebToNative => ({
+  v: 1,
+  type: "loaded",
+  fingerprint,
+  ok: false,
+  reason: "checksum",
+});
+
+it("logs why the page could not load a saved copy, and nothing for one that loaded", async () => {
+  const h = createHarness();
+  await saveToStore(h.store, aSrc, "a.zip");
+  await h.c.start();
+  await h.c.onWebMessage(ready);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+  await h.c.onWebMessage({ v: 1, type: "loaded", fingerprint: sha(A), ok: true, tiles: 1 });
+  expect(warn).not.toHaveBeenCalled();
+  await h.c.onWebMessage(badVerdict(sha(A)));
+
+  expect(warn.mock.calls).toEqual([reasonLine]);
+  warn.mockRestore();
+});
+
+it("logs the reason before the pending copy is looked up", async () => {
+  const h = await savedThenImportingB();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  h.fs.readText = async () => {
+    throw new Error("path detail");
+  };
+
+  await h.c.onWebMessage(badVerdict(sha(B)));
+
+  expect(warn.mock.calls[0]).toEqual(reasonLine);
+  warn.mockRestore();
+});
+
 it("ends the import when the copy cannot be sent to the page", async () => {
   const h = await savedThenImportingB();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

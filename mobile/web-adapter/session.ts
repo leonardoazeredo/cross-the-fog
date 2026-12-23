@@ -53,7 +53,6 @@ export function createSession(deps: SessionDeps): { onMessage(msg: NativeToWeb):
   let active: ActiveCopy | null = null;
 
   function answer(copy: Copy, outcome: LoadOutcome | { ok: false; reason: "checksum" }): void {
-    if (copy.answered) return;
     copy.answered = true;
     const head = { v: 1, type: "loaded", fingerprint: copy.fingerprint } as const;
     if (!outcome.ok) {

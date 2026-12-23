@@ -185,6 +185,10 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   async function handleLoaded(msg: Extract<WebToNative, { type: "loaded" }>): Promise<void> {
+    // Several reasons are worded alike for the user. Before the pending copy is looked up, so a saved copy that
+    // fails is logged too; the reason is one of the bridge's fixed set.
+    if (!msg.ok)
+      console.warn("crossfog: controller the page could not load the saved fog", msg.reason);
     try {
       const pending = await store.pending();
       if (!pending || pending.sha256 !== msg.fingerprint) {

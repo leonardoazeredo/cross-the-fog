@@ -647,6 +647,32 @@ describe("a failure on the way ends the import with one verdict", () => {
     classOnly();
   });
 
+  it("keeps the newer copy when an older one's load throws late", async () => {
+    let throwLate: (e: Error) => void = () => {};
+    const load = vi
+      .fn<SessionDeps["load"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            throwLate = reject;
+          }),
+      )
+      .mockResolvedValue({ ok: true, tiles: 2 });
+    const s = session({ load });
+    await s.onMessage(reload());
+    const first = s.onMessage(lastChunk());
+    await vi.waitFor(() => expect(load).toHaveBeenCalled());
+    await s.onMessage(reload());
+    throwLate(boom());
+    await first;
+    await s.onMessage(lastChunk());
+
+    expect(verdicts()).toEqual([
+      failed("unknown"),
+      { v: 1, type: "loaded", fingerprint: fp, ok: true, tiles: 2 },
+    ]);
+  });
+
   it.each(["pending", "current"] as const)(
     "sends no second verdict for a throw after a good one (%s)",
     async (role) => {
