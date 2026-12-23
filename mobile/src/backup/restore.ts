@@ -153,7 +153,7 @@ export function createRestoreFlow(deps: RestoreDeps): { run(): Promise<RestoreRe
           warnClass("restore", "could not replace the saved fog", e);
           // The history is already the backup's; the page must reload even though the fog could not follow.
           if (!(await fogWasSwapped(staged))) return "fogNotReplaced";
-          // A pending.json that stays is served once more, as the same copy, and dropped on that verdict.
+          // A pending.json that stays is served as a pending copy and dropped on the page's verdict.
           await fogStore.discardPending().catch((e2: unknown) => {
             warnClass("restore", "could not clear what the fog swap left behind", e2);
           });
