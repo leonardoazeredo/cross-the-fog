@@ -137,8 +137,45 @@ class WatchOutboxTest {
         box.delete(ID_A)
         File(dir, "$ID_A.json").delete()
         assertNull(box.next())
-        box.add(gpx(2), "v", newId = ids(ID_A))
+        // Another instance writes the file, so only the check in next() can have forgotten the id.
+        outbox().add(gpx(2), "v", newId = ids(ID_A))
         assertEquals(ID_A, box.next()!!.activityId)
+    }
+
+    @Test
+    fun aNewCopyUnderTheIdOfAConfirmedWalkIsOfferedAndKept() {
+        var fails = true
+        val box = outbox(deleteFile = { !fails && it.delete() })
+        box.add(gpx(1), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        fails = false
+        box.add(gpx(2), "v", newId = ids(ID_A))
+        assertEquals("<gpx>walk 2</gpx>", box.next()?.gpx)
+        assertTrue(box.holds(ID_A))
+    }
+
+    @Test
+    fun aNewCopyIsKeptAlsoWhenTheFolderSyncAfterItsRenameFails() {
+        var fails = true
+        var syncFails = false
+        val box = outbox(syncDir = { if (syncFails) throw IOException() }, deleteFile = { !fails && it.delete() })
+        box.add(gpx(1), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        fails = false
+        syncFails = true
+        assertThrows(IOException::class.java) { box.add(gpx(2), "v", newId = ids(ID_A)) }
+        assertEquals("<gpx>walk 2</gpx>", box.next()?.gpx)
+        assertTrue(box.holds(ID_A))
+    }
+
+    @Test
+    fun anAddThatFailsLeavesTheConfirmedCopyUnoffered() {
+        val box = outbox(deleteFile = { false })
+        box.add(gpx(1), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        File(dir, "$ID_A.json.tmp").mkdir()
+        assertThrows(IOException::class.java) { box.add(gpx(2), "v", newId = ids(ID_A)) }
+        assertNull(box.next())
     }
 
     @Test

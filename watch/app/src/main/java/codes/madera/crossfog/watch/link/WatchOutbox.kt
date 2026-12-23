@@ -17,8 +17,9 @@ import java.util.UUID
  * failing and [WatchLinkEvents] moves it to `aside/`, where it stays readable and is never deleted.
  *
  * A confirmed walk whose file will not go has left the queue all the same: offered again it would go out
- * for ever in one session, ahead of the walks behind it. That is remembered in memory only, so after a
- * restart it is offered once more, and one the user has since deleted on the phone comes back there.
+ * for ever in one session, ahead of the walks behind it. That is remembered in memory only, until the
+ * file goes or [add] replaces it, so after a restart it is offered once more, and one the user has since
+ * deleted on the phone comes back there.
  */
 internal class WatchOutbox(
     private val dir: File,
@@ -45,7 +46,9 @@ internal class WatchOutbox(
     ): String {
         val id = newId()
         val offer = ActivityOffer(id, routeId, encoderVersion, String(gpx, Charsets.UTF_8))
-        writeFileAtomically(dir, "$id$SUFFIX", Messages.encode(offer), syncDir)
+        // A remembered delete would remove the new copy unsent. Forgotten only once that copy is in place, so
+        // a failed add leaves the old one unoffered, and before the folder sync, which can throw after it.
+        writeFileAtomically(dir, "$id$SUFFIX", Messages.encode(offer), syncDir) { undeleted -= id }
         return id
     }
 
@@ -70,7 +73,7 @@ internal class WatchOutbox(
         ledger.confirmed(activityId)
     }
 
-    // Only the delete itself or a file certainly gone ends the memory of it: a listing that fails reads as empty.
+    // Here only the delete itself or a file certainly gone ends the memory of it: a listing that fails reads as empty.
     private fun deleteConfirmed(activityId: String) {
         val file = File(dir, "$activityId$SUFFIX")
         val deleted =
