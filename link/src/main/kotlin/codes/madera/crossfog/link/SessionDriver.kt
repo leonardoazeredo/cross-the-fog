@@ -33,6 +33,7 @@ import kotlin.concurrent.withLock
  *   call (`{}`) both wait out [LinkConfig.closeTimeoutMs] every time.
  * @param closeStreams closes both streams and makes a read or write blocked in them return, as closing a
  *   socket does. The end waits for that, so one that hangs holds back [onEnd], though never a caller of [close].
+ * @param clock the one [makeSession] gives its session, whose deadlines are read against it.
  * @param log gets a thread's role and the class of what was thrown, nothing else.
  */
 class SessionDriver(

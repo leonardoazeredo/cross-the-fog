@@ -8,10 +8,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 
 /** [SessionDriver] over real loopback sockets, with real TLS. */
 class SessionDriverTest {
+  // For a call that must return at once and does not: every other wait has its own bound.
+  @get:Rule
+  val limit: Timeout = Timeout.seconds(4 * WAIT_S)
+
   @After
   fun noThreadIsLeft() = DriverEnd.noDriverThreads()
 
@@ -264,6 +270,22 @@ class SessionDriverTest {
       p.watch.socket.shutdownOutput()
       assertEquals(CloseReason.TLS_TRUNCATED, p.phone.end())
       assertEquals(listOf("link session: IllegalStateException"), p.phone.logged.toList())
+      p.watch.end()
+    }
+  }
+
+  @Test
+  fun aReadThatThrowsIsTheEndOfTheStream() {
+    val p = DriverPair()
+    p.start().use {
+      p.awaitReady()
+      p.phone.awaitBlockedRead()
+      p.watch.awaitBlockedRead()
+      // a close that drops the connection instead of ending it: the phone's read gets a reset
+      p.watch.socket.setSoLinger(true, 0)
+      p.watch.socket.close()
+      assertEquals(CloseReason.TLS_TRUNCATED, p.phone.end())
+      assertEquals("link reader: SocketException", p.phone.logged.first())
       p.watch.end()
     }
   }
