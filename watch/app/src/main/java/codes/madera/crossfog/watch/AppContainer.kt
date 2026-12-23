@@ -161,7 +161,12 @@ class AppContainer(
                 syncManager = syncManager,
                 elevationProvider = RecordingElevationProvider(applicationContext),
                 draftStore = TraceRecordingDraftStore(applicationContext),
-                onRecordingSaved = recordingOutboxHook::onSaved,
+                onRecordingSaved = { fileName, gpx, sha256 ->
+                    recordingOutboxHook.onSaved(fileName, gpx, sha256).also {
+                        // Launched, so the save waits for no other walk; this one may have freed the space they need.
+                        coroutineScope.launch { retryUnqueuedWalks() }
+                    }
+                },
                 runtimeDependencies =
                     RecordingRuntimeDependencies(
                         applicationContext = applicationContext,
@@ -173,6 +178,9 @@ class AppContainer(
         startRecordingLocationBridge(viewModel)
         viewModel
     }
+
+    /** Off the main thread only: it reads and copies each waiting walk. */
+    internal fun retryUnqueuedWalks() = unqueuedWalks.retry { watchLink.outbox }
 
     private fun startRecordingLocationBridge(traceRecordingViewModel: TraceRecordingViewModel) {
         recordingHealthRuntime.bind(traceRecordingViewModel, settingsRepository, coroutineScope)
