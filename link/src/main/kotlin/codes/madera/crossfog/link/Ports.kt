@@ -67,7 +67,7 @@ interface WatchRouteStore {
 
 /** The watch's queue of recorded activities for the phone. */
 interface ActivityOutbox {
-  /** The activity to send next, or null. One passed to [delete] is not offered again, even while it cannot be removed. */
+  /** The activity to send next, or null. One whose [delete] returned is not offered again, even while it cannot be removed. */
   fun next(): ActivityOffer?
 
   /**
