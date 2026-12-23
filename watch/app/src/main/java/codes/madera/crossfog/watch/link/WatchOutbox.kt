@@ -23,8 +23,9 @@ internal class WatchOutbox(
     private val asideDir get() = File(dir, WatchLinkNames.ASIDE_DIR)
 
     /**
-     * Queues a recording under a new id and returns it. A new id per save is what keeps a recording that
-     * is saved twice from becoming one walk on the phone and a second one on top of it.
+     * Queues a recording under the id [newId] gives and returns it. A new id per save is what keeps a
+     * recording that is saved twice from becoming one walk on the phone and a second one on top of it;
+     * a later try of the same save passes the same id, which the phone then takes once.
      */
     @Synchronized
     fun add(
@@ -72,6 +73,11 @@ internal class WatchOutbox(
         ledger.forget(activityId)
     }
 
+    /** Whether this id is queued or set aside, which is what tells a failed [add] from one that got through. */
+    @Synchronized
+    fun holds(activityId: String): Boolean =
+        ID_PATTERN.matches(activityId) && (File(dir, "$activityId$SUFFIX").isFile || File(asideDir, "$activityId$SUFFIX").isFile)
+
     @Synchronized
     fun queuedCount(): Int = queuedIds().size
 
@@ -97,8 +103,8 @@ internal class WatchOutbox(
             null
         }
 
-    private companion object {
-        const val SUFFIX = ".json"
+    internal companion object {
+        private const val SUFFIX = ".json"
         val ID_PATTERN = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
     }
 }

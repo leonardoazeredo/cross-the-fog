@@ -57,19 +57,27 @@ internal fun createWatchLink(
     )
 }
 
+/** The entries of the walks not in the outbox yet, kept beside the link's files and built without the link. */
+internal fun createUnqueuedWalks(
+    context: Context,
+    gpxRepository: GpxRepositoryImpl,
+): UnqueuedWalks =
+    UnqueuedWalks(
+        dir = { context.getDir(WatchLinkNames.LINK_DIR, Context.MODE_PRIVATE) },
+        syncDir = ::fsyncDirectory,
+        read = { name -> bytesIfPresent(File(runBlocking { gpxRepository.absolutePathForFileName(name) })) },
+        log = { errorClass -> Log.w(TAG, "a waiting walk: $errorClass") },
+    )
+
 /**
  * The hook the recorder calls once a walk is saved. It resolves the link inside its own guard, so
  * building the link for the first time cannot fail the save either. Only the class of a failure is
  * logged: a message could carry a place name.
  */
 internal fun createRecordingHook(
+    walks: UnqueuedWalks,
     log: (String) -> Unit = { errorClass -> Log.w(TAG, "could not queue the recording: $errorClass") },
     link: () -> WatchLink,
-): RecordingOutboxHook =
-    RecordingOutboxHook(
-        add = { gpx, version -> link().outbox.add(gpx, version) },
-        encoderVersion = BuildConfig.VERSION_NAME,
-        log = log,
-    )
+): RecordingOutboxHook = RecordingOutboxHook(walks, { link().outbox }, BuildConfig.VERSION_NAME, log)
 
 private const val TAG = "WatchLink"
