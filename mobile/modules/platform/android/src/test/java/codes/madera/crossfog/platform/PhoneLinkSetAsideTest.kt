@@ -297,6 +297,7 @@ class PhoneLinkSetAsideTest {
     blockCountWrites()
     repeat(2) { assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) } }
     assertEquals("<gpx>$a</gpx>", queuedGpx())
+    assertEquals("still given up", emptyList<String>(), session().offered)
     unblockCountWrites()
     queue(a, 1, "<gpx>edited</gpx>")
     restart()

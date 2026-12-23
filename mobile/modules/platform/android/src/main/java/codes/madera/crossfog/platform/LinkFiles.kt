@@ -93,12 +93,20 @@ internal class SetAsideCounts(private val dir: File, private val syncDir: (File)
     saveIfPossible()
   }
 
-  /** Drops [id]'s count, and throws unless no count for it can come back after a restart. */
+  /**
+   * Drops [id]'s count, and throws unless no count for it can come back after a restart. A throw leaves the
+   * count in memory, so a queue that failed does not have the old copy offered again.
+   */
   fun clear(id: String) {
     // `counts` first: loading it is what fills `inFile` and `unread`.
     if (id !in counts && id !in inFile && !unread) return
-    counts.remove(id)
-    save()
+    val count = counts.remove(id)
+    try {
+      save()
+    } catch (e: Exception) {
+      if (count != null) counts[id] = count
+      throw e
+    }
   }
 
   fun keepOnly(ids: Collection<String>) {
