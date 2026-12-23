@@ -225,13 +225,19 @@
   }
   $("folder").addEventListener("change", (e) => loadFromInput(e.target.files));
 
+  // by the reason unzip.ts puts on the errors it throws on purpose; any other error says nothing about the file
+  const ZIP_REFUSALS = { unzip: "Couldn't open that .zip. Is it a Fog of World backup?", corrupt: "That .zip is damaged." };
   async function loadFromZip(file) {
     if (!file) return;
     setLoad("Reading .zip…");
     importStats.corrupt = 0; // before the unzip, so a failed one leaves no count of an earlier load behind
     let entries;
     try { entries = FogZip.unzip(await file.arrayBuffer()); }
-    catch (e) { setLoad("Couldn't open that .zip. Is it a Fog of World backup?"); return; }
+    catch (e) {
+      const kind = (e && e.name) || typeof e;
+      console.warn("zip not opened:", kind);
+      setLoad((e && ZIP_REFUSALS[e.reason]) || "Couldn't open that .zip.");
+      return; }
     const t = ImportMessages.tally();
     let i = 0;
     for (const ent of entries) {
