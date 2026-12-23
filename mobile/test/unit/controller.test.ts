@@ -1756,10 +1756,10 @@ it.each([
   },
 );
 
-it("sends a reloaded page nothing for a request still reading the store", async () => {
+it("does not read the copy for a request its page was reloaded out of", async () => {
   const h = await savedThenImportingB();
   const gate = holdNextRead(h);
-  h.sent.length = 0;
+  const read = vi.spyOn(h.fs, "readBytes");
 
   const streaming = h.c.onWebMessage(needBytesB);
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1767,7 +1767,7 @@ it("sends a reloaded page nothing for a request still reading the store", async 
   gate.resolve();
   await streaming;
 
-  expect(chunks(h)).toBe(0);
+  expect(read).not.toHaveBeenCalled();
 });
 
 it("ends the import when an earlier request's stream fails with no reload", async () => {
