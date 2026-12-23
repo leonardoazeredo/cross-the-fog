@@ -18,12 +18,11 @@ class LinkSettingsRowTest {
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private fun draw(waitingWalks: Int) {
-        compose.setContent {
-            GlanceMapTheme {
-                LinkSettingsContent(LinkRowValues(WatchLinkStatus(paired = false, asideWalks = 0), waitingWalks))
-            }
-        }
+    private fun draw(
+        waitingWalks: Int,
+        status: WatchLinkStatus? = WatchLinkStatus(paired = false, asideWalks = 0),
+    ) {
+        compose.setContent { GlanceMapTheme { LinkSettingsContent(LinkRowValues(status, waitingWalks)) } }
     }
 
     private fun waitingLine(count: Int) = context.getString(R.string.settings_link_walks_not_ready, count)
@@ -31,6 +30,13 @@ class LinkSettingsRowTest {
     @Test
     fun oneWaitingWalkIsShown() {
         draw(waitingWalks = 1)
+        compose.onNodeWithText(waitingLine(1)).assertIsDisplayed()
+    }
+
+    @Test
+    fun theCountIsShownWhenTheLinkDoesNotBuild() {
+        draw(waitingWalks = 1, status = null)
+        compose.onNodeWithText(context.getString(R.string.settings_link)).assertIsDisplayed()
         compose.onNodeWithText(waitingLine(1)).assertIsDisplayed()
     }
 

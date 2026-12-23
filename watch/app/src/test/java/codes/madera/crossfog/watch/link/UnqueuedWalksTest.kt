@@ -23,7 +23,7 @@ class UnqueuedWalksTest {
 
     private fun gpxBytes(name: String): ByteArray? = File(gpxDir, name).takeIf { it.isFile }?.readBytes()
 
-    private fun walks(read: (String) -> ByteArray? = ::gpxBytes) = UnqueuedWalks(linkDir, {}, read) { logs += it }
+    private fun walks(read: (String) -> ByteArray? = ::gpxBytes) = UnqueuedWalks({ linkDir }, {}, read) { logs += it }
 
     private fun outbox(syncDir: (File) -> Unit = {}) = WatchOutbox(outboxDir, ItemLedger(MemoryLedger(), ItemKind.ACTIVITY), syncDir)
 

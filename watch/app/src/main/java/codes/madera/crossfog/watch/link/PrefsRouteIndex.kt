@@ -63,7 +63,7 @@ internal fun createUnqueuedWalks(
     gpxRepository: GpxRepositoryImpl,
 ): UnqueuedWalks =
     UnqueuedWalks(
-        dir = context.getDir(WatchLinkNames.LINK_DIR, Context.MODE_PRIVATE),
+        dir = { context.getDir(WatchLinkNames.LINK_DIR, Context.MODE_PRIVATE) },
         syncDir = ::fsyncDirectory,
         read = { name ->
             val file = File(runBlocking { gpxRepository.absolutePathForFileName(name) })

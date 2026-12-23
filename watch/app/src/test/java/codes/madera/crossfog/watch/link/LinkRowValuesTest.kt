@@ -11,7 +11,7 @@ class LinkRowValuesTest {
 
     @Test
     fun theCountIsReadWithALinkThatDoesNotBuild() {
-        val walks = UnqueuedWalks(tmp.root, {}, { null }, {})
+        val walks = UnqueuedWalks({ tmp.root }, {}, { null }, {})
         walks.put(UnqueuedWalk("a.gpx", sha256Hex(byteArrayOf(1)), ID_A, "v"))
         val link = { throw IllegalStateException("no preferences") }
         val values = readLinkRow(status = link, waitingWalks = { walks.waiting(link) })

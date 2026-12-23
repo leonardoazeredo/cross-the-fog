@@ -24,10 +24,11 @@ internal fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SH
  * because a save, a rename, a delete and the app's start all call it, and only error classes are logged
  * (a file name can hold a place name). Where both locks are taken, this one comes before the outbox's.
  *
- * [read] gives a GPX file's bytes, or null when the file is gone.
+ * [dir] is asked for at each use, inside the guard: the folder failing to open is one of those reasons
+ * too. [read] gives a GPX file's bytes, or null when the file is gone.
  */
 internal class UnqueuedWalks(
-    private val dir: File,
+    private val dir: () -> File,
     private val syncDir: (File) -> Unit,
     private val read: (fileName: String) -> ByteArray?,
     private val log: (String) -> Unit,
@@ -137,7 +138,7 @@ internal class UnqueuedWalks(
     private fun load(): MutableMap<String, UnqueuedWalk> {
         val walks = mutableMapOf<String, UnqueuedWalk>()
         guarded {
-            val file = File(dir, WatchLinkNames.UNQUEUED_FILE)
+            val file = File(dir(), WatchLinkNames.UNQUEUED_FILE)
             if (!file.isFile) return@guarded
             val array = JSONArray(file.readText(Charsets.UTF_8))
             val parsed = (0 until array.length()).map { parse(array.getJSONObject(it)) }
@@ -165,7 +166,7 @@ internal class UnqueuedWalks(
                 json.put(ENCODER, it.encoderVersion)
                 array.put(json)
             }
-            writeFileAtomically(dir, WatchLinkNames.UNQUEUED_FILE, array.toString().toByteArray(Charsets.UTF_8), syncDir)
+            writeFileAtomically(dir(), WatchLinkNames.UNQUEUED_FILE, array.toString().toByteArray(Charsets.UTF_8), syncDir)
         }
 
     companion object {

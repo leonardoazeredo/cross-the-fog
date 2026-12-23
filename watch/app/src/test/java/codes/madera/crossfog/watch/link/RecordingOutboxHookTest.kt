@@ -27,7 +27,7 @@ class RecordingOutboxHookTest {
 
     private fun gpxBytes(name: String): ByteArray? = File(tmp.root, "gpx/$name").takeIf { it.isFile }?.readBytes()
 
-    private fun walks() = UnqueuedWalks(linkDir, {}, ::gpxBytes) { logs += it }
+    private fun walks() = UnqueuedWalks({ linkDir }, {}, ::gpxBytes) { logs += it }
 
     private fun hook(
         outbox: () -> WatchOutbox,
@@ -182,6 +182,19 @@ class RecordingOutboxHookTest {
         outboxDir.writeText("in the way")
         val box = box()
         val walks = walks()
+        assertFalse(hook({ box }, walks).save())
+        assertEquals(1, walks.waiting { box })
+        outboxDir.delete()
+        walks.retry { box }
+        assertEquals("<gpx>a</gpx>", box.next()!!.gpx)
+        assertEquals(0, walks.waiting { box })
+    }
+
+    @Test
+    fun aLinkFolderThatDoesNotOpenStillLeavesTheWalkCountedAndRetried() {
+        outboxDir.writeText("in the way")
+        val walks = UnqueuedWalks({ throw IOException("no folder") }, {}, ::gpxBytes) { logs += it }
+        val box = box()
         assertFalse(hook({ box }, walks).save())
         assertEquals(1, walks.waiting { box })
         outboxDir.delete()
