@@ -30,30 +30,38 @@ export function installFakeUpstream(win: Window, doc: Document): void {
     .parseTileId;
 
   const fogMap = new FogParser.FogMap();
-  // main.js publishes the damaged-tile count of the latest import here; the loader hook reads it
-  const importStats = { corrupt: 0 };
+  // main.js publishes the damaged-tile count of the latest import here, and what stopped it; the loader hook reads both
+  const importStats = { corrupt: 0, failed: "" };
   winAny.CrossfogPage = { lastImport: importStats };
+  const importFailure = (e: unknown) => (e instanceof RangeError ? "memory" : "unknown");
+  const pako = winAny.pako as { inflate(data: Uint8Array): Uint8Array };
 
   doc.getElementById("zip")?.addEventListener("change", async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
     importStats.corrupt = 0;
-    const buf = await file.arrayBuffer();
+    importStats.failed = "";
     let entries: Array<{ name: string; data: Uint8Array | null }>;
     try {
-      entries = FogZip.unzip(buf);
-    } catch {
+      entries = FogZip.unzip(await file.arrayBuffer());
+    } catch (e) {
+      importStats.failed = importFailure(e);
       return;
     }
     const tally = ImportMessages.tally();
-    for (const ent of entries) {
-      const base = ent.name.split(/[\\/]/).pop() ?? "";
-      ImportMessages.decode(tally, base, ent.data, {
-        fogMap,
-        inflate: fflate.unzlibSync,
-        parseTileId,
-        tileName: (winAny.FogWriter as { tileName(id: number): string }).tileName,
-      });
+    try {
+      for (const ent of entries) {
+        const base = ent.name.split(/[\\/]/).pop() ?? "";
+        ImportMessages.decode(tally, base, ent.data, {
+          fogMap,
+          inflate: (bytes: Uint8Array) => pako.inflate(bytes),
+          parseTileId,
+          tileName: (winAny.FogWriter as { tileName(id: number): string }).tileName,
+        });
+      }
+    } catch (e) {
+      importStats.failed = importFailure(e);
+      return;
     }
     importStats.corrupt = tally.corrupt;
   });
