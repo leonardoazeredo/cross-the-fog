@@ -123,14 +123,27 @@ describe("import flow verdicts", () => {
     expect(remounts()).toBe(before + 1);
   });
 
-  it("words a copy whose tiles were all damaged as damaged, not as not a backup", async () => {
+  it.each([
+    ["unzip", COPY.notABackup],
+    ["noTiles", COPY.notABackup],
+    // tiles that were there but unreadable are not "not a backup"
+    ["corrupt", COPY.damagedBackup],
+    // nothing was learnt about the file, so the person is not sent looking for another one
+    ["checksum", COPY.importFailed],
+    ["memory", COPY.importFailed],
+    ["unknown", COPY.importFailed],
+  ] as const)("words a %s verdict", async (reason, text) => {
     const { flow, queued } = setup({});
     await flow.pick();
 
-    await flow.loaded({ ...LOADED_BAD, reason: "corrupt" });
+    await flow.loaded({ ...LOADED_BAD, reason });
 
-    expect(queued).toEqual([COPY.damagedBackup]);
+    expect(queued).toEqual([text]);
+  });
+
+  it("keeps a wrong file, a damaged one and a failed open worded apart", () => {
     expect(COPY.damagedBackup).not.toBe(COPY.notABackup);
+    expect(COPY.importFailed).not.toBe(COPY.notABackup);
   });
 });
 

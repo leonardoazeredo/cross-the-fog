@@ -4,6 +4,20 @@ import type { CopyMeta, FogStore, SourceFile } from "../fog/store.js";
 import { acceptIncoming } from "../import/incoming.js";
 import { warnClass } from "./warn.js";
 
+type Verdict = Extract<WebToNative, { type: "loaded" }>;
+
+// Keyed by the bridge's reasons, so a new one does not compile until it is worded. Only a file the page
+// read and found wanting is blamed; a transfer, memory or timeout failure says nothing about the file.
+const LOAD_FAILURE_COPY: Record<Extract<Verdict, { ok: false }>["reason"], string> = {
+  unzip: COPY.notABackup,
+  noTiles: COPY.notABackup,
+  // tiles that were there but unreadable are not "not a backup": the person would look for another file
+  corrupt: COPY.damagedBackup,
+  checksum: COPY.importFailed,
+  memory: COPY.importFailed,
+  unknown: COPY.importFailed,
+};
+
 /** `notify`, `queueNotice` and `setBusy` must not throw: the import's own failure handling calls them. */
 export interface ImportFlowDeps {
   store: FogStore;
@@ -302,8 +316,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       }
       await endImport();
       if (msg.ok) return;
-      // tiles that were there but unreadable are not "not a backup": the person would look for another file
-      const why = msg.reason === "corrupt" ? COPY.damagedBackup : COPY.notABackup;
+      const why = LOAD_FAILURE_COPY[msg.reason];
       try {
         await deps.remount();
         deps.queueNotice(why);
