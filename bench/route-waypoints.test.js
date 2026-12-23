@@ -132,7 +132,7 @@ function setup(over) {
     const logged = [];
     const orig = console.warn;
     console.warn = (...a) => logged.push(a);
-    const cause = Object.assign(new TypeError("no answer for tile 273:1020"), { reason: "offline" });
+    const cause = Object.assign(new TypeError("no answer for a requested tile"), { reason: "offline" });
     const { route } = setup({ streets: { ensureRects: async () => { throw global.StreetIndex.downloadError(1, 2, cause); } } });
     const r = await route([pt(0, 0), pt(1000, 0)]);
     console.warn = orig;
