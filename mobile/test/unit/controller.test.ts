@@ -1493,6 +1493,56 @@ it("serves a pending.json left beside the same saved fog, then drops it on the p
   warn.mockRestore();
 });
 
+it("puts the page back on the saved fog after an import with damaged tiles", async () => {
+  const h = await savedThenImportingB();
+
+  await h.c.onWebMessage({ ...loadedB, corrupt: 1 });
+  h.sent.length = 0;
+  await h.c.onWebMessage(ready);
+
+  expect(h.remounts.count).toBe(2);
+  expect(h.sent.find((m) => m.type === "reload")).toMatchObject({
+    role: "current",
+    fingerprint: sha(A),
+  });
+  expect(noNotice(h)).toEqual([{ v: 1, type: "notice", text: COPY.damagedTiles(1) }]);
+});
+
+it("leaves a saved copy that loads with damaged tiles as it is", async () => {
+  const h = createHarness();
+  await saveToStore(h.store, aSrc, "a.zip");
+  await h.c.start();
+  await h.c.onWebMessage(ready);
+  const mounts = h.remounts.count;
+
+  await h.c.onWebMessage({ ...loadedB, fingerprint: sha(A), corrupt: 2 });
+
+  expect((await h.store.current())?.sha256).toBe(sha(A));
+  expect(h.remounts.count).toBe(mounts);
+  expect(h.notified).toEqual([]);
+});
+
+it("lets a running restore keep its copy, whatever the page says of its tiles", async () => {
+  const h = createHarness();
+  await saveToStore(h.store, aSrc, "a.zip");
+  await h.c.start();
+  const gate = deferred<boolean>();
+  h.flows.restore.mockImplementation(async () => {
+    await h.store.beginImport({ uri: bSrc, name: "b.zip" }, "picker");
+    await gate.promise;
+    await h.store.promotePending();
+    return true;
+  });
+  const restoring = h.c.onWebMessage({ v: 1, type: "restore" });
+  await vi.waitFor(async () => expect(await h.store.pending()).not.toBeNull());
+  await h.c.onWebMessage(ready);
+  await h.c.onWebMessage({ ...loadedB, corrupt: 2 });
+  gate.resolve(true);
+  await restoring;
+
+  expect((await h.store.current())?.sha256).toBe(sha(B));
+});
+
 // The flow that words a restore's outcome and decides the reload (`createBackupFlows`) over the real store; the
 // restore's own steps are scripted and the backup half is a stub.
 function realRestoreFlow(h: Harness, run: () => Promise<"restored">) {

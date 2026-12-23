@@ -119,6 +119,8 @@ export const WEB_TO_NATIVE_MESSAGES = {
       fingerprint,
       ok: z.literal(true),
       tiles: z.number().int().min(1),
+      // tile files that could not be read beside the ones that loaded; left out when there is none
+      corrupt: z.number().int().min(1).optional(),
     }),
     z.object({
       v: z.literal(1),

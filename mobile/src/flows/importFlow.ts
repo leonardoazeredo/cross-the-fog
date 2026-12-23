@@ -107,6 +107,16 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     await endImport();
   }
 
+  // Asked before a copy with damaged tiles replaces anything. A store that cannot answer may hold a saved copy.
+  async function mayHaveSavedCopy(): Promise<boolean> {
+    try {
+      return (await store.current()) !== null;
+    } catch (e) {
+      warnClass("import", "could not ask for the saved fog", e);
+      return true;
+    }
+  }
+
   // The import took effect, so it ends as one that did: nothing is dropped from the page and nothing is said.
   // pending.json and the zips no pointer keeps are cleared if they can be. An old pointer a failed promote left is
   // removed by the next start's recover (the highest pointer is the current one meanwhile), which also drops a
@@ -278,15 +288,19 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         }
         return;
       }
+      // A copy with tiles that could not be read would drop their fog from the saved one, so it only stands where
+      // nothing is saved.
+      const damaged = msg.ok ? (msg.corrupt ?? 0) : 0;
+      const keep = msg.ok && !(damaged > 0 && (await mayHaveSavedCopy()));
       // What the copy is before the promote, to tell afterwards whether the saved fog became it.
       let staged: CopyMeta | null = null;
       try {
-        if (msg.ok) {
+        if (keep) {
           staged = await store.pending();
           await store.promotePending();
         } else await store.discardPending();
       } catch (e) {
-        if (msg.ok) {
+        if (keep) {
           warnClass("import", "could not keep an import", e);
           if (await isSavedCopy(store, staged, "import")) {
             await settleKeptImport();
@@ -302,8 +316,8 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         return;
       }
       await endImport();
-      if (msg.ok) return;
-      const why = LOAD_FAILURE_COPY[msg.reason];
+      if (keep) return;
+      const why = msg.ok ? COPY.damagedTiles(damaged) : LOAD_FAILURE_COPY[msg.reason];
       try {
         await deps.remount();
         deps.queueNotice(why);

@@ -1,5 +1,5 @@
 // corrupt: tile files were present but none could be decoded, or the archive's structure is broken. On success, corrupt counts the tile files that were
-// damaged beside the ones that decoded; it stays on this side of the bridge, since the page already tells the person.
+// damaged beside the ones that decoded, which the phone app needs to keep such a copy from replacing the saved one.
 export type LoadOutcome =
   | { ok: true; tiles: number; corrupt?: number }
   | { ok: false; reason: "unzip" | "noTiles" | "corrupt" | "memory" | "unknown" };

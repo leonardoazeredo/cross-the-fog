@@ -2,6 +2,8 @@ export const COPY = {
   zipOnly: "Cross the Fog can only import .zip backups.",
   notABackup: "That file isn't a Fog of World backup. Your saved fog is unchanged.",
   importFailed: "That backup couldn't be opened. Your saved fog is unchanged.",
+  damagedTiles: (n: number) =>
+    `That backup is damaged: ${n} of its fog tiles couldn't be read. Your saved fog is unchanged.`,
   damagedBackup:
     "That backup is damaged: none of its fog tiles could be read. Your saved fog is unchanged.",
   importing: "Importing your fog…",
