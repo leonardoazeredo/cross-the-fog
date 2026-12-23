@@ -160,9 +160,18 @@ it("reports memory when the inflater throws a RangeError", async () => {
   expect(await load(bytes)).toEqual({ ok: false, reason: "memory" });
 });
 
-it("still loads the other tiles when an entry's data runs past the end", async () => {
+it("still loads when an entry claims more data than the file holds", async () => {
   const bytes = patched((dv, central) => dv.setUint32(central + 20, PAST_END, true));
   expect(await load(bytes)).toEqual({ ok: true, tiles: 2 });
+});
+
+it("counts an entry whose data starts past the end as damaged and loads the other", async () => {
+  // The longest extra field in the second tile's local header puts its data past the end.
+  const bytes = patched((dv, central) => {
+    const second = central + 46 + dv.getUint16(central + 28, true);
+    dv.setUint16(dv.getUint32(second + 42, true) + 28, 0xffff, true);
+  });
+  expect(await load(bytes)).toEqual({ ok: true, tiles: 1, corrupt: 1 });
 });
 
 it("still returns the entries when the directory claims more than it holds", async () => {
