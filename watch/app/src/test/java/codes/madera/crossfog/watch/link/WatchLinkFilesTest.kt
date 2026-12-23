@@ -89,6 +89,7 @@ class WatchLinkFilesTest {
         assertEquals("link", WatchLinkNames.LINK_DIR)
         assertEquals("pin.v1", WatchLinkNames.PIN_FILE)
         assertEquals("ledger.v1", WatchLinkNames.LEDGER_FILE)
+        assertEquals("unqueued.v1", WatchLinkNames.UNQUEUED_FILE)
         assertEquals("crossfog.link.watch.v1", WatchLinkNames.IDENTITY_ALIAS)
         assertEquals("link_routes", WatchLinkNames.ROUTES_PREFS)
         assertEquals("route-", WatchLinkNames.ROUTE_FILE_PREFIX)
