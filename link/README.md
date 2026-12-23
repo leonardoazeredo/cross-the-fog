@@ -125,7 +125,7 @@ On Android (phone emulator, API 36) `KeystoreIdentityTest` and `KeystoreSessionT
 
 `ItemLedger` keeps a queue moving past an item that fails every session, with ids and counts only (bounded, persisted through a `LedgerStore`):
 
-- A definite local failure of an own item (`STORE_FAILED`, `UNSENDABLE_ITEM`) three times with no confirmation between gives `SetAside`: the app takes the item out of the queue without deleting it and tells the user.
+- A definite local failure of an own item (`STORE_FAILED`, `UNSENDABLE_ITEM`) three times with no confirmation between gives `SetAside`: the app takes the item out of the queue without deleting it and tells the user. Where the move itself fails, the phone stops offering the route at once and tells the user.
 - An unconfirmed end with an own item in flight (timeout, closed peer, cut frame, truncated TLS: all things a weak radio does) three times with no confirmation between gives `Demoted`: `prefer(queued)` offers every other item first. The item is still retried and nothing is parked; a confirmation (`confirmed`) resets it.
 
 The apps' queues call `prefer` with the queued ids in order and offer the id it returns.
