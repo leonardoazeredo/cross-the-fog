@@ -86,11 +86,15 @@ internal class OutboxRoutes(
       while (remaining.isNotEmpty()) {
         val id = ledger.prefer(remaining) ?: break
         remaining.remove(id)
-        // An item that can never be opened must not hold up the routes behind it; the page removes
-        // such files through discardUnreadableRoutes.
+        // A route that cannot be opened, or whose file cannot be read now, must not hold up the routes behind it; the
+        // page removes through discardUnreadableRoutes those still unreadable when it loads. Any other failure is
+        // the key's, which hits every route alike, so it goes up and closes the session.
         val offer = try {
           store.read(id)?.let { Frames.parseRouteOffer(it) }
         } catch (e: UnreadableItemException) {
+          null
+        } catch (e: IOException) {
+          log("queued route not read: ${e.javaClass.simpleName}")
           null
         } catch (e: FrameException) {
           null

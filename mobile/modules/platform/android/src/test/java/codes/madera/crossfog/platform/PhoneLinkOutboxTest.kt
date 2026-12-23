@@ -41,6 +41,7 @@ class PhoneLinkOutboxTest {
   private val emitted = mutableListOf<Pair<String, Map<String, Any?>>>()
   private val logged = mutableListOf<String>()
   private var syncFails = false
+  private var outboxKey = key
   /** Routes whose queued file cannot be deleted. */
   private val undeletable = mutableSetOf<String>()
   private var linkSyncFails = false
@@ -60,7 +61,7 @@ class PhoneLinkOutboxTest {
 
   private fun newOutbox() = StagingStore(
     outboxDir,
-    key,
+    outboxKey,
     StoreKind.OUTBOX,
     syncDir = { if (syncFails) throw IOException("sync") },
     delete = { it.name.removeSuffix(".bin") !in undeletable && it.delete() },
@@ -382,6 +383,44 @@ class PhoneLinkOutboxTest {
     assertEquals("the watch was told it is stored", emptyList<String>(), walks)
     assertTrue(File(tmp.root, "staging/$b.bin").isFile)
     assertLogged("queued routes not listed: IOException")
+  }
+
+  @Test
+  fun aRouteWhoseFileCannotBeReadDoesNotHoldUpTheOneBehindIt() {
+    queue(a, 1)
+    queue(b, 2)
+    check(file(a).setReadable(false))
+    try {
+      val s = deliver()
+      assertEquals(listOf(b), s.offered)
+      assertEquals(emptyList<CloseReason>(), s.closes)
+      assertEquals("no notice", listOf(saved(b)), emitted)
+      assertLogged("queued route not read: FileNotFoundException")
+    } finally {
+      file(a).setReadable(true)
+    }
+    assertEquals(listOf(a), deliver().offered)
+    assertEquals(listOf(saved(b), saved(a)), emitted)
+  }
+
+  @Test
+  fun aKeyErrorClosesTheSessionAndMovesNoCount() {
+    queue(a, 1)
+    queue(b, 2)
+    blockTheMove()
+    repeat(2) { assertFails(session()) }
+    val counts = File(tmp.root, "link/set-aside.v1").readText()
+    val ledger = ledgerText()
+    outboxKey = SecretKeySpec(ByteArray(5), "AES")
+    restart()
+    repeat(3) {
+      val s = session()
+      assertEquals(emptyList<String>(), s.offered)
+      assertEquals(listOf(CloseReason.STORE_FAILED), s.closes)
+    }
+    assertEquals(counts, File(tmp.root, "link/set-aside.v1").readText())
+    assertEquals(ledger, ledgerText())
+    assertEquals(emptyList<Any>(), emitted)
   }
 
   @Test
