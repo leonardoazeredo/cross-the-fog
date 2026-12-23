@@ -3,11 +3,11 @@ package codes.madera.crossfog.link
 /**
  * One end of a link, driven by its caller: the caller owns the stream and the threads and calls
  * [open], [onBytes], [onClosed], [tick] and [wake] one at a time (from one thread or under one
- * lock), so nothing in `link/` starts a thread or sleeps. [onBytes] takes whatever the stream read,
+ * lock), so an endpoint starts no thread and never sleeps; [SessionDriver] is the caller that has the
+ * threads, and the only thing in `link/` that does. [onBytes] takes whatever the stream read,
  * in pieces of any size; [tick] is called when [nextDeadline] has passed on the injected clock;
- * [wake] says an item was queued while the link was idle. This is what both apps can do: the phone
- * runs it on its socket's executor, the watch from its own loop, and a TLS engine (which wraps and
- * unwraps without threads) feeds it the same way.
+ * [wake] says an item was queued while the link was idle. A TLS engine (which wraps and unwraps without
+ * threads) feeds it the same way.
  *
  * A session is one stream. Whatever goes wrong (a refusal of an item is not one, unless the app cannot set the item aside), the endpoint closes the
  * stream, reports one [CloseReason] and does nothing more; the caller makes a new stream and a new endpoint, which
@@ -108,7 +108,10 @@ abstract class Endpoint(
     return true
   }
 
-  /** The wait for the confirmation of what was just written starts when the write returned, so a slow write is not the peer's delay. */
+  /**
+   * Starts the wait for the confirmation of what was just written. [ByteStream.write] only queues, so this wait
+   * covers the whole transfer as well as the peer's answer, and [LinkConfig.confirmTimeoutMs] must allow for both.
+   */
   protected fun armConfirm() {
     confirmDeadline = clock.nowMillis() + config.confirmTimeoutMs
   }

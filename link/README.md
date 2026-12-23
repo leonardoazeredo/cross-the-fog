@@ -24,15 +24,15 @@ Version 1, in `codes.madera.crossfog.link`:
 
 ## Endpoints
 
-`PhoneEndpoint` and `WatchEndpoint` (over the shared `Endpoint`) are the two ends of one session on one stream. They are state machines the caller drives, with no thread, no sleep and no clock of their own:
+`PhoneEndpoint` and `WatchEndpoint` (over the shared `Endpoint`) are the two ends of one session on one stream. They are state machines the caller drives, with no thread, no sleep and no clock of their own (`SessionDriver`, below, is the caller that has the threads):
 
-- The caller owns the stream and the threads, and calls `open()`, `onBytes(bytes, offset, length)`, `onClosed()`, `tick()` (when `nextDeadline()` has passed on the injected `Clock`) and `wake()` (an item was queued) one at a time, from one thread or under one lock. Nothing in `link/` blocks, so the phone can run it on a socket's executor, the watch from its own loop, and a TLS engine (which wraps and unwraps without threads) can feed it the same way.
+- The caller owns the stream and the threads, and calls `open()`, `onBytes(bytes, offset, length)`, `onClosed()`, `tick()` (when `nextDeadline()` has passed on the injected `Clock`) and `wake()` (an item was queued) one at a time, from one thread or under one lock. Nothing in an endpoint blocks, and a TLS engine (which wraps and unwraps without threads) feeds it the same way.
 - Outside `link/` are only the interfaces in `Ports.kt`: `ByteStream`, `Clock`, `PhoneRouteStore`, `ActivitySink`, `WatchRouteStore`, `ActivityOutbox`, `LinkEvents`. The stores hold only what is queued and what is delivered; what is in flight lives in the endpoint, so a lost session needs no recovery. The caller makes a new stream and endpoint, the stores still say what is queued, and a resend is answered by the peer with the confirmation and no second write (the stores say `ALREADY_HELD` for the same activity id, or the same route id and revision).
 - One item per direction is outstanding at a time (stop and wait). `Framing.Decoder` cuts frames from bytes of any chunking.
 - Nothing is sent before the peer's hello has agreed a version. Both ends send their hello when the link opens, so a peer with no common version has already been answered with ours when the endpoint closes.
-- `ByteStream.write` must not wait for the peer to read (queue the bytes for a writer the caller drains beside its reads), or two ends writing a large item at once could both block with no way to read or tick; the confirmation wait then includes the transfer, so size `LinkConfig.confirmTimeoutMs` for the slowest link.
+- `ByteStream.write` must not wait for the peer to read (queue the bytes for a writer the caller drains beside its reads), or two ends writing a large item at once could both block with no way to read or tick. The confirmation wait therefore covers the whole transfer: at the default `LinkConfig.confirmTimeoutMs` of 60 s a 16 MiB item needs about 280 kB/s, and on a slower link it would time out every time, so each radio slice sets `confirmTimeoutMs` for its own speed.
 - `LinkEvents.closed(reason, itemId)` names the item a failing store or an unframeable item was about when it closed the session. That item is first in the queue next session, so a caller that sees the same id fail every time sets it aside (stores queue through `Items`, which already refuses an item whose wire form is over the cap).
-- Anything unexpected ends the session with one `CloseReason` and leaves the stores as they were: nothing is confirmed that was not stored, and a confirmation is never acted on that does not match what is outstanding. On a timeout the endpoint closes rather than resends on the same stream, because its own resend would earn a second, legitimate confirmation. The confirmation wait starts when the write returns, and a `ping` does not extend it.
+- Anything unexpected ends the session with one `CloseReason` and leaves the stores as they were: nothing is confirmed that was not stored, and a confirmation is never acted on that does not match what is outstanding. On a timeout the endpoint closes rather than resends on the same stream, because its own resend would earn a second, legitimate confirmation. The confirmation wait starts when the write returns, which is when the item is queued and not when it is sent, and a `ping` does not extend it.
 
 ### Both ends
 
@@ -90,6 +90,18 @@ Version 1, in `codes.madera.crossfog.link`:
 
 An endpoint keeps one id (and for a route a revision) of what it has offered, never the item. A send reads the item from the store, and `Messages.encode` builds the JSON text and its UTF-8 bytes from it; the length goes out as its own 4-byte write rather than joined to the body (`Framing.prefix`), so there is no third copy of the body. A receive holds one array of the frame's size while it arrives (`Framing.Decoder` allocates as bytes come, doubling, so while it grows it also holds the array it replaces) and then `Messages.parse` makes what it makes (the decoded text, the parsed fields). An item of 16 MiB is therefore held in several copies at the peak, as before; nothing in the endpoints adds one, and shrinking them is #478.
 
+Under a `SessionDriver` a send adds one more: the encrypted records wait in its queue until the writer has sent them, so a whole item (and about 22 bytes for each 16 KiB record) can be held there, beside the body it was made from while TLS encrypts it and alone after that. Stop and wait keeps it to one item; confirmations are the only other thing queued. A receive adds one 16 KiB chunk, since the reader hands over one at a time and waits.
+
+## Running a session
+
+`SessionDriver` runs one `SecureSession` over an `InputStream` and an `OutputStream` (a TCP or an RFCOMM socket's) and is the only thing in `link/` with threads: one that makes every call into the session, one that reads and one that writes. The app gives it the streams, how to end the output and how to close both, the clock, the `LinkConfig` and a function that makes the session from a `ByteStream`; it calls `start()`, then `wake()` and `close()` from any thread, also from inside a store or a `LinkEvents` callback, since neither waits.
+
+- **Two ends.** `closedWith` says the session is over; `onEnd` says the driver is, once its queue is sent, the peer's end of stream is read, both streams are closed and its threads are done. On pairing the difference matters: the phone stores its pin only when the watch's last message arrives.
+- **After the session** the driver sends what is queued, ends its output, and reads and discards until the peer ends its own, all within `closeTimeoutMs` (10 s). Closing a TCP socket with unread input drops what was just sent. A transport that cannot end its output alone makes both ends wait out that limit every time.
+- **Silence.** When the session has no wait of its own running (`nextDeadline()` is null) and no byte has arrived for `silenceTimeoutMs` (60 s), the driver closes it with `LOCAL`: a peer that vanished halfway through sending an item would hold it for ever. An idle session ends the same way; the next trigger opens a new one.
+- **A send that fails** ends the session once the reader has taken what had already arrived (a confirmation may be in it); a write after it throws.
+- **A throw** out of the session, a store or a callback, an `OutOfMemoryError` too, is logged by its class and ends the session and the driver. Uncaught on Android it would end the process, and the watch's may be recording a walk.
+
 ## TLS and pairing
 
 Every byte of a session is inside mutually authenticated TLS 1.3, on the platform's TLS (`SSLEngine`); `link/` writes no cryptography, only `MessageDigest`, `Mac`, `SecureRandom` and `MessageDigest.isEqual`.
@@ -119,7 +131,7 @@ On Android (phone emulator, API 36) `KeystoreIdentityTest` and `KeystoreSessionT
 
 ## Sessions and failing items
 
-`Sessions` builds the four sessions (`pairingWatch`, `pairingPhone`, `normalPhone`, `normalWatch`): TLS and the endpoint above it as one `SecureSession` an app drives with `onBytes`, `onTransportClosed`, `tick`, `nextDeadline` and `wake`. The endpoint is created only once the handshake is done and TLS 1.3 is confirmed; a session that ends sooner reports its TLS reason through `closedWith` and never `ready`. Each call makes a new trust manager and engine.
+`Sessions` builds the four sessions (`pairingWatch`, `pairingPhone`, `normalPhone`, `normalWatch`): TLS and the endpoint above it as one `SecureSession` that a `SessionDriver` drives with `onBytes`, `onTransportClosed`, `tick`, `nextDeadline` and `wake`. The endpoint is created only once the handshake is done and TLS 1.3 is confirmed; a session that ends sooner reports its TLS reason through `closedWith` and never `ready`. Each call makes a new trust manager and engine.
 
 `LinkEvents.closedWith(CloseInfo)` is what an endpoint calls when it stops; `closed(reason, itemId)` remains and is what its default forwards to. `CloseInfo.failed` is the item a store threw on or that could not be framed (it may be the peer's); `CloseInfo.inFlight` is this end's own item that was offered and not confirmed, whatever ended the session.
 
