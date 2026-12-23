@@ -30,6 +30,11 @@ export function unzip(buffer: ArrayBuffer, opts: UnzipOptions): ZipEntry[] {
   const u8 = new Uint8Array(buffer);
   const n = buffer.byteLength;
   if (n < 22) throw new Error("Not a zip file");
+  // Every offset comes from the file. A DataView read past the end throws a RangeError, which the phone app
+  // takes for a lack of memory, so a damaged archive is refused here with an ordinary Error.
+  const need = (offset: number, length: number): void => {
+    if (offset + length > n) throw new Error("Damaged zip file");
+  };
 
   // Find the End Of Central Directory record (scan back over the max comment length).
   let eocd = -1;
@@ -51,7 +56,9 @@ export function unzip(buffer: ArrayBuffer, opts: UnzipOptions): ZipEntry[] {
     const loc = eocd - 20;
     if (loc >= 0 && dv.getUint32(loc, true) === SIG_LOC64) {
       const z64 = Number(dv.getBigUint64(loc + 8, true));
+      need(z64, 4);
       if (dv.getUint32(z64, true) === SIG_EOCD64) {
+        need(z64, 56);
         cdCount = Number(dv.getBigUint64(z64 + 32, true));
         cdOffset = Number(dv.getBigUint64(z64 + 48, true));
       }
@@ -61,7 +68,9 @@ export function unzip(buffer: ArrayBuffer, opts: UnzipOptions): ZipEntry[] {
   const files: ZipEntry[] = [];
   let p = cdOffset;
   for (let e = 0; e < cdCount; e++) {
+    need(p, 4);
     if (dv.getUint32(p, true) !== SIG_CDIR) break;
+    need(p, 46);
     const method = dv.getUint16(p + 10, true);
     let compSize = dv.getUint32(p + 20, true);
     let uncompSize = dv.getUint32(p + 24, true);
@@ -76,19 +85,23 @@ export function unzip(buffer: ArrayBuffer, opts: UnzipOptions): ZipEntry[] {
       let ep = p + 46 + nameLen;
       const eend = ep + extraLen;
       while (ep + 4 <= eend) {
+        need(ep, 4);
         const tag = dv.getUint16(ep, true),
           sz = dv.getUint16(ep + 2, true);
         if (tag === 0x0001) {
           let fp = ep + 4;
           if (uncompSize === 0xffffffff) {
+            need(fp, 8);
             uncompSize = Number(dv.getBigUint64(fp, true));
             fp += 8;
           }
           if (compSize === 0xffffffff) {
+            need(fp, 8);
             compSize = Number(dv.getBigUint64(fp, true));
             fp += 8;
           }
           if (localOffset === 0xffffffff) {
+            need(fp, 8);
             localOffset = Number(dv.getBigUint64(fp, true));
             fp += 8;
           }
@@ -103,7 +116,9 @@ export function unzip(buffer: ArrayBuffer, opts: UnzipOptions): ZipEntry[] {
 
     // The central directory doesn't give the data offset directly, so read the local
     // header (whose name/extra lengths may differ) to find where the bytes start.
+    need(localOffset, 4);
     if (dv.getUint32(localOffset, true) !== SIG_LOCAL) continue;
+    need(localOffset, 30);
     const lNameLen = dv.getUint16(localOffset + 26, true);
     const lExtraLen = dv.getUint16(localOffset + 28, true);
     const dataStart = localOffset + 30 + lNameLen + lExtraLen;
