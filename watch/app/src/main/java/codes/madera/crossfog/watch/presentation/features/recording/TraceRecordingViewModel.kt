@@ -2019,7 +2019,8 @@ class TraceRecordingViewModel(
         finishAndSaveRecordingNow(titleOverride)
     }
 
-    // The finalization order matters; the steps taken out into RecordingSaveSteps.kt run in that order.
+    // The order of finalization matters, so it stays in one function to be read from top to bottom; only
+    // what follows the write is in RecordingSaveSteps.kt, where a test can make each step fail.
     @Suppress("LongMethod", "CyclomaticComplexMethod")
     private fun finishAndSaveRecordingNow(titleOverride: String? = null) {
         val activeState = _uiState.value
