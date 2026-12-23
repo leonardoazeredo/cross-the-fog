@@ -82,6 +82,13 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     }
   }
 
+  // For a notice about a dropped copy, once the page is reloaded. A queued notice waits for the next `ready`; a
+  // waiting share is taken before that and reloads the page again, so the notice would land on the share's page.
+  function tellAfterRemount(text: string): void {
+    if (pendingShare) deps.notify(text);
+    else deps.queueNotice(text);
+  }
+
   // A promote that failed without saving the new fog leaves the copy pending and the page showing it, and the next
   // start's recover would drop it and tell the user a second time. So the copy goes now and the previous fog comes back, with one notice.
   async function dropUnkeptCopy(): Promise<void> {
@@ -99,7 +106,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     // long as that share's question is open and the share's own remount is followed by a second one.
     try {
       await deps.remount();
-      deps.queueNotice(COPY.importFailed);
+      tellAfterRemount(COPY.importFailed);
     } catch (e) {
       warnClass("import", "could not reload after an import it could not keep", e);
       deps.notify(COPY.importFailed);
@@ -319,12 +326,12 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         await endImport();
         return;
       }
-      // The page is back on the saved fog, and told why, before a queued share is taken: its question would
-      // otherwise sit over the dropped copy, and the notice would land on the share's page.
+      // The page goes back to the saved fog before a queued share is taken, or the share's question would sit over
+      // the dropped copy. With a share waiting the person is told by toast, at once (`tellAfterRemount`).
       const why = msg.ok ? COPY.damagedTiles(damaged) : LOAD_FAILURE_COPY[msg.reason];
       try {
         await deps.remount();
-        deps.queueNotice(why);
+        tellAfterRemount(why);
       } catch (e) {
         warnClass("import", "could not reload after a bad import", e);
         deps.notify(why);

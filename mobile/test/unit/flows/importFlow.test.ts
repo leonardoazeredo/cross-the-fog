@@ -1312,4 +1312,22 @@ describe("a backup with damaged tiles, over the real fog store", () => {
     expect(h.queued).toHaveLength(1);
     onlyNamesLogged();
   });
+
+  it("keeps the saved copy, and says so once, when the damaged one cannot be dropped", async () => {
+    const h = await damagedImport(true);
+    const { remove } = h.fs;
+    h.fs.remove = async (name) => {
+      if (name === "pending.json") throw new Error("disk at /data/user/0");
+      return remove(name);
+    };
+
+    await h.verdict(1);
+
+    expect((await h.store.current())?.name).toBe("saved.zip");
+    expect(h.notified).toEqual([COPY.importFailed]);
+    expect(h.queued).toEqual([]);
+    expect(h.remounts()).toBe(h.before);
+    expect(h.busy.at(-1)).toBe(false);
+    onlyNamesLogged();
+  });
 });

@@ -16,6 +16,7 @@ const SIG_EOCD64 = 0x06064b50;
 const SIG_LOC64 = 0x07064b50;
 const SIG_CDIR = 0x02014b50;
 const SIG_LOCAL = 0x04034b50;
+const SIG_DIGITAL_SIGNATURE = 0x05054b50;
 const decoder = new TextDecoder("utf-8");
 
 export interface ZipEntry {
@@ -87,7 +88,14 @@ export function unzip(buffer: ArrayBuffer, opts: UnzipOptions): ZipEntry[] {
   // Entries are read past the count too: a 16-bit count can wrap, and the rest must not be left out.
   for (let e = 0; ; e++) {
     if (e >= cdCount) {
-      if (p + 4 > n || dv.getUint32(p, true) !== SIG_CDIR) break;
+      const sig = p + 4 <= n ? dv.getUint32(p, true) : null;
+      if (sig !== SIG_CDIR) {
+        // Once an entry past the count has been read the count is known to be low, so the directory has to end as
+        // one does. At the count itself nothing after it is looked at.
+        const ends = sig === SIG_EOCD || sig === SIG_EOCD64 || sig === SIG_DIGITAL_SIGNATURE;
+        if (e > cdCount && !ends) throw damaged();
+        break;
+      }
     } else {
       need(p, 4);
       const sig = dv.getUint32(p, true);
