@@ -1543,6 +1543,39 @@ it("lets a running restore keep its copy, whatever the page says of its tiles", 
   expect((await h.store.current())?.sha256).toBe(sha(B));
 });
 
+it("ends the import when the copy cannot be sent to the page", async () => {
+  const h = await savedThenImportingB();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  h.fs.readBytes = async () => {
+    throw new Error("path detail");
+  };
+
+  await h.c.onWebMessage({ v: 1, type: "needBytes", fingerprint: sha(B) });
+
+  expect(h.busy.at(-1)).toBe(false);
+  expect(h.notified).toEqual([COPY.importFailed]);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain("path detail");
+  warn.mockRestore();
+});
+
+it("leaves the import alone when a stream a reload stopped fails", async () => {
+  const h = await savedThenImportingB();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const gate = deferred<Uint8Array>();
+  h.fs.readBytes = () => gate.promise;
+
+  const streaming = h.c.onWebMessage({ v: 1, type: "needBytes", fingerprint: sha(B) });
+  await vi.waitFor(() => expect(h.busy).toEqual([true]));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await h.c.onWebMessage({ v: 1, type: "retryReload" });
+  gate.reject(new Error("path detail"));
+  await streaming;
+
+  expect(h.busy.at(-1)).toBe(true);
+  expect(h.notified).toEqual([]);
+  warn.mockRestore();
+});
+
 // The flow that words a restore's outcome and decides the reload (`createBackupFlows`) over the real store; the
 // restore's own steps are scripted and the backup half is a stub.
 function realRestoreFlow(h: Harness, run: () => Promise<"restored">) {

@@ -8,6 +8,8 @@ export interface OutcomeHooks {
   // arm(): arms the hook for one load cycle and returns a promise that
   // settles when unzip completes or timeoutMs elapses.
   arm(): Promise<LoadOutcome>;
+  /** Drops the armed cycle, so its timeout cannot end a later one. */
+  disarm(): void;
 }
 
 export type AssignFiles = (input: HTMLInputElement, file: File) => void;
@@ -112,21 +114,27 @@ export function installOutcomeHooks(win: Window, timeoutMs = 30_000): OutcomeHoo
     s(outcome);
   }
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
   return {
     arm(): Promise<LoadOutcome> {
       armed = true;
       return new Promise<LoadOutcome>((resolve) => {
-        settle = resolve;
-        const timer = setTimeout(() => {
+        timer = setTimeout(() => {
           // a file the page could not read never reaches unzip, so only this timeout ends its load
           doSettle({ ok: false, reason: failedImport(win) ?? "unknown" });
         }, timeoutMs);
-        const origSettle = settle;
+        const mine = timer;
         settle = (outcome) => {
-          clearTimeout(timer);
-          origSettle(outcome);
+          clearTimeout(mine);
+          resolve(outcome);
         };
       });
+    },
+    disarm(): void {
+      armed = false;
+      settle = null;
+      clearTimeout(timer);
     },
   };
 }
@@ -141,10 +149,15 @@ export function loadCopy(
   },
 ): Promise<LoadOutcome> {
   const p = deps.hooks.arm();
-  deps.assignFiles(
-    deps.zipInput,
-    new File([bytes as Uint8Array<ArrayBuffer>], name, { type: "application/zip" }),
-  );
-  deps.zipInput.dispatchEvent(new Event("change", { bubbles: true }));
+  try {
+    deps.assignFiles(
+      deps.zipInput,
+      new File([bytes as Uint8Array<ArrayBuffer>], name, { type: "application/zip" }),
+    );
+    deps.zipInput.dispatchEvent(new Event("change", { bubbles: true }));
+  } catch (e) {
+    deps.hooks.disarm();
+    throw e;
+  }
   return p;
 }

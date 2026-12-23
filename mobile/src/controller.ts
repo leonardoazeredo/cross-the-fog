@@ -168,14 +168,20 @@ export function createController(deps: ControllerDeps): Controller {
     if (!meta) return;
     const abort = new AbortController();
     activeAbort = abort;
-    await streamCopy({
-      fs,
-      zipName: zipName(meta),
-      fingerprint,
-      send: deps.send,
-      chunkBytes: deps.chunkBytes,
-      signal: abort.signal,
-    });
+    try {
+      await streamCopy({
+        fs,
+        zipName: zipName(meta),
+        fingerprint,
+        send: deps.send,
+        chunkBytes: deps.chunkBytes,
+        signal: abort.signal,
+      });
+    } catch (e) {
+      // A stopped stream belongs to a page that was reloaded: the import is now the new page's to end.
+      if (abort.signal.aborted) warnClass("controller", "a stopped stream failed", e);
+      else await storeReadFailed("could not send the saved fog to the page", e);
+    }
   }
 
   async function handleLoaded(msg: Extract<WebToNative, { type: "loaded" }>): Promise<void> {

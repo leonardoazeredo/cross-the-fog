@@ -310,3 +310,28 @@ it("takes no other value of failed for a failure", async () => {
   });
   expect(await load(standardBackup())).toEqual({ ok: true, tiles: 2 });
 });
+
+it("leaves no timer behind a hand-over that threw, to end the next load", async () => {
+  vi.useFakeTimers();
+  const thrown: AssignFiles = () => {
+    throw new Error("no DataTransfer");
+  };
+  expect(() =>
+    loadCopy(standardBackup(), "fog.zip", { zipInput, hooks, assignFiles: thrown }),
+  ).toThrow("no DataTransfer");
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  // an input nothing listens to: the load ends only by its own timeout
+  let outcome: LoadOutcome | null = null;
+  void loadCopy(standardBackup(), "fog.zip", {
+    zipInput: document.createElement("input"),
+    hooks,
+    assignFiles,
+  }).then((o) => {
+    outcome = o;
+  });
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(outcome).toBeNull();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(outcome).toEqual({ ok: false, reason: "unknown" });
+});
