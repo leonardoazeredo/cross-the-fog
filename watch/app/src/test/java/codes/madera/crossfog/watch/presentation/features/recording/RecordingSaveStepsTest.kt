@@ -21,6 +21,7 @@ class RecordingSaveStepsTest {
     private suspend fun save(
         write: () -> String? = { "sha" },
         queue: () -> Boolean = { true },
+        afterQueue: () -> Unit = {},
         findPath: () -> String = { PATH },
         readBack: () -> String = { "points=2" },
         showOnMap: suspend () -> Unit = {},
@@ -31,7 +32,10 @@ class RecordingSaveStepsTest {
                 done += "queue"
                 queue()
             },
-            afterQueue = { done += "timing" },
+            afterQueue = {
+                done += "timing"
+                afterQueue()
+            },
             findPath = { findPath().also { done += "path" } },
             readBack = { readBack().also { done += "check" } },
             showOnMap = {
@@ -71,6 +75,14 @@ class RecordingSaveStepsTest {
         runTest {
             assertFalse(save(queue = { throw Boom() }))
             assertEquals(listOf("write", "queue", "timing", "path", "check", "map"), done)
+        }
+
+    @Test
+    fun aThrowFromTheTimingStepLeavesTheWalkSavedAndQueued() =
+        runTest {
+            assertTrue(save(afterQueue = { throw Boom() }))
+            assertEquals(listOf("write", "queue", "timing", "path", "check", "map"), done)
+            assertEquals(listOf("event=save_timing_failure error=Boom", "event=saved_gpx_verified points=2"), logs)
         }
 
     @Test
