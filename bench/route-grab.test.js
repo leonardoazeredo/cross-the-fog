@@ -186,8 +186,7 @@ const cases = {
       const t = editor([13.7, 13.71, 13.72]);
       t.tool.setFixedRoute(t.tool.wps.map((w) => w.latlng), C, stats);
       t.answer = async () => ({ error: true });
-      t.tool.reverse();
-      t.tool.reverse(); // the pins are back in order; the second answer is the one that lands
+      t.tool._recalc(); // what a dragged pin does: the pins keep their place on the old route
       await tick();
       return t;
     };
