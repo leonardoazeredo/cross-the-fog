@@ -1387,6 +1387,7 @@
     <string name="recording_rec_paused">"REC en pausa"</string>
     <string name="recording_rec_recovered">"REC recuperado"</string>
     <string name="recording_rec_saved">"REC guardado"</string>
+    <string name="recording_rec_saved_not_queued">"REC guardado. Aún no está listo para el teléfono"</string>
     <string name="recording_recheck">"Comprobar de nuevo"</string>
     <string name="recording_record_anyway">"Grabar igualmente"</string>
     <string name="recording_recording_save_failed">"No se pudo guardar la grabación"</string>
@@ -2004,4 +2005,5 @@
     <string name="settings_link_not_paired">"No vinculado"</string>
     <string name="settings_link_paired">"Vinculado"</string>
     <string name="settings_link_walks_not_sent">"Recorridos sin enviar: %1$d"</string>
+    <string name="settings_link_walks_not_ready">"Recorridos no listos para el teléfono: %1$d"</string>
 </resources>

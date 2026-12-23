@@ -1387,6 +1387,7 @@
     <string name="recording_rec_paused">"REC in pausa"</string>
     <string name="recording_rec_recovered">"REC recuperata"</string>
     <string name="recording_rec_saved">"REC salvato"</string>
+    <string name="recording_rec_saved_not_queued">"REC salvato. Non ancora pronto per il telefono"</string>
     <string name="recording_recheck">"Ricontrolla"</string>
     <string name="recording_record_anyway">"Registra comunque"</string>
     <string name="recording_recording_save_failed">"Salvataggio registrazione non riuscito"</string>
@@ -2004,4 +2005,5 @@
     <string name="settings_link_not_paired">"Non associato"</string>
     <string name="settings_link_paired">"Associato"</string>
     <string name="settings_link_walks_not_sent">"Percorsi non inviati: %1$d"</string>
+    <string name="settings_link_walks_not_ready">"Percorsi non pronti per il telefono: %1$d"</string>
 </resources>

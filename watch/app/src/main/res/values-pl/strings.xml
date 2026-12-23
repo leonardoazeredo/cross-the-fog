@@ -1438,6 +1438,7 @@
     <string name="recording_rec_paused">"REC wstrzymana"</string>
     <string name="recording_rec_recovered">"REC odzyskana"</string>
     <string name="recording_rec_saved">"REC zapisana"</string>
+    <string name="recording_rec_saved_not_queued">"REC zapisana. Jeszcze niegotowa dla telefonu"</string>
     <string name="recording_recheck">"Sprawdź ponownie"</string>
     <string name="recording_record_anyway">"Rejestruj mimo to"</string>
     <string name="recording_recording_save_failed">"Błąd zapisu rejestracji"</string>
@@ -2059,4 +2060,5 @@
     <string name="settings_link_not_paired">"Niesparowano"</string>
     <string name="settings_link_paired">"Sparowano"</string>
     <string name="settings_link_walks_not_sent">"Niewysłane trasy: %1$d"</string>
+    <string name="settings_link_walks_not_ready">"Trasy niegotowe dla telefonu: %1$d"</string>
 </resources>
