@@ -1,0 +1,161 @@
+{
+	"version": 1,
+	"baseline": "git",
+	"checks": [
+		{
+			"name": "biome",
+			"command": [
+				"sh",
+				"-c",
+				"r=$PWD; for f do case $f in /*) ;; *) f=$r/$f ;; esac; set -- \"$@\" \"$f\"; shift; done; cd mobile && exec node_modules/.bin/biome check --reporter=sarif --no-errors-on-unmatched \"$@\"",
+				"biome"
+			],
+			"files": ["mobile/**/*.{ts,tsx,js,mjs,cjs,json}", "app/src/*.ts"],
+			"output": { "format": "sarif" }
+		},
+		{
+			"name": "types",
+			"command": ["mobile/node_modules/.bin/tsc", "--noEmit", "--pretty", "false", "-p", "mobile"],
+			"files": [
+				"mobile/**/*.{ts,tsx}",
+				"app/src/**/*.ts",
+				"mobile/tsconfig.json"
+			],
+			"scope": "project",
+			"on": ["commit", "turn"],
+			"output": {
+				"format": "lines",
+				"pattern": "^(?<file>.+?)\\((?<line>\\d+),\\d+\\): (?<level>error|warning) (?<rule>TS\\d+): (?<message>.+)$",
+				"level": "error"
+			}
+		},
+		{
+			"name": "types-web-adapter",
+			"command": [
+				"mobile/node_modules/.bin/tsc",
+				"--noEmit",
+				"--pretty",
+				"false",
+				"-p",
+				"mobile/web-adapter"
+			],
+			"files": [
+				"mobile/web-adapter/**",
+				"mobile/src/bridge/**/*.ts",
+				"app/src/**/*.ts"
+			],
+			"scope": "project",
+			"on": ["commit", "turn"],
+			"output": {
+				"format": "lines",
+				"pattern": "^(?<file>.+?)\\((?<line>\\d+),\\d+\\): (?<level>error|warning) (?<rule>TS\\d+): (?<message>.+)$",
+				"level": "error"
+			}
+		},
+		{
+			"name": "types-adapter-tests",
+			"command": [
+				"mobile/node_modules/.bin/tsc",
+				"--noEmit",
+				"--pretty",
+				"false",
+				"-p",
+				"mobile/test/adapter"
+			],
+			"files": [
+				"mobile/test/adapter/**",
+				"mobile/test/fixtures/**/*.ts",
+				"mobile/web-adapter/**",
+				"mobile/src/bridge/**/*.ts",
+				"app/src/**/*.ts"
+			],
+			"scope": "project",
+			"on": ["commit", "turn"],
+			"output": {
+				"format": "lines",
+				"pattern": "^(?<file>.+?)\\((?<line>\\d+),\\d+\\): (?<level>error|warning) (?<rule>TS\\d+): (?<message>.+)$",
+				"level": "error"
+			}
+		},
+		{
+			"name": "knip",
+			"command": [
+				"sh",
+				"-c",
+				"mobile/node_modules/.bin/knip --directory mobile --reporter sarif | sed 's#\"uri\":\"#\"uri\":\"mobile/#g'"
+			],
+			"files": [
+				"mobile/**/*.{ts,tsx,js,mjs,cjs}",
+				"mobile/package.json",
+				"mobile/knip.json"
+			],
+			"scope": "project",
+			"on": ["commit", "turn"],
+			"output": { "format": "sarif" }
+		},
+		{
+			"name": "detekt",
+			"command": [
+				"sh",
+				"-c",
+				"case $PWD in */mnm-base-*) git init -q && git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=mnm -c user.email=mnm@localhost commit -q --allow-empty -m base ;; esac; exec watch/gradlew -p watch :app:detekt -q"
+			],
+			"files": [
+				"watch/app/**/*.{kt,kts}",
+				"watch/app/detekt-baseline.xml",
+				"watch/detekt.yml"
+			],
+			"scope": "project",
+			"on": ["commit", "turn"],
+			"timeoutMs": 180000,
+			"output": {
+				"format": "lines",
+				"pattern": "^(?<file>.+?\\.kts?):(?<line>\\d+):\\d+: (?<message>.+) \\[(?<rule>\\w+)\\]$",
+				"level": "error"
+			}
+		},
+		{
+			"name": "unit-tests",
+			"command": [
+				"sh",
+				"-c",
+				"cd mobile && exec node_modules/.bin/vitest run --project unit --project adapter --reporter=github-actions"
+			],
+			"files": ["mobile/**", "app/**", "link/**"],
+			"scope": "project",
+			"on": ["suite"],
+			"timeoutMs": 300000,
+			"output": {
+				"format": "lines",
+				"pattern": "^::error file=(?<file>[^,]+),title=(?<message>[^,]*),line=(?<line>\\d+),column=\\d+::",
+				"level": "error"
+			}
+		},
+		{
+			"name": "bench-tests",
+			"command": ["mobile/node_modules/.bin/tsx", "mobile/scripts/bench-test.ts"],
+			"files": ["bench/**", "app/**"],
+			"scope": "project",
+			"on": ["suite"],
+			"timeoutMs": 300000,
+			"output": {
+				"format": "lines",
+				"pattern": "^\\s+(?<message>at [^(]*?)\\(?(?:file://)?(?<file>/[^\\s():]+/(?:bench|app|mobile)/[^\\s():]+):(?<line>\\d+):\\d+\\)?$",
+				"level": "error"
+			}
+		},
+		{
+			"name": "watch-tests",
+			"command": ["mobile/node_modules/.bin/tsx", "mobile/scripts/android-test.ts", "watch"],
+			"files": ["watch/**", "link/**"],
+			"scope": "project",
+			"on": ["suite"],
+			"timeoutMs": 900000,
+			"output": {
+				"format": "lines",
+				"pattern": "^e: file://(?<file>[^:]+):(?<line>\\d+):\\d+:? (?<message>.+)$|^\\s+(?<message>\\S.*?) at (?<file>[\\w.-]+\\.kt):(?<line>\\d+)$",
+				"level": "error"
+			}
+		}
+	]
+}
