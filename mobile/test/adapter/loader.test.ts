@@ -132,11 +132,11 @@ it.each([
     (dv: DataView, _c: number, eocd: number) => dv.setUint32(eocd + 16, PAST_END, true),
   ],
   ["local header", (dv: DataView, c: number) => dv.setUint32(c + 42, PAST_END, true)],
-])("reports unzip, not memory, for a %s offset past the end", async (_what, change) =>
-  expect(await load(patched(change))).toEqual({ ok: false, reason: "unzip" }),
+])("reports corrupt, not memory, for a %s offset past the end", async (_what, change) =>
+  expect(await load(patched(change))).toEqual({ ok: false, reason: "corrupt" }),
 );
 
-it("reports unzip, not memory, for a ZIP64 record offset past the end", async () => {
+it("reports corrupt, not memory, for a ZIP64 record offset past the end", async () => {
   const good = standardBackup();
   const eocd = good.length - 22;
   // A ZIP64 locator goes just before the EOCD, whose saturated count sends the reader to it.
@@ -147,7 +147,7 @@ it("reports unzip, not memory, for a ZIP64 record offset past the end", async ()
   dv.setUint32(eocd, 0x07064b50, true);
   dv.setBigUint64(eocd + 8, BigInt(PAST_END), true);
   dv.setUint16(eocd + 20 + 10, 0xffff, true);
-  expect(await load(bytes)).toEqual({ ok: false, reason: "unzip" });
+  expect(await load(bytes)).toEqual({ ok: false, reason: "corrupt" });
 });
 
 it("reports memory when the inflater throws a RangeError", async () => {
@@ -177,4 +177,73 @@ it("counts an entry whose data starts past the end as damaged and loads the othe
 it("still returns the entries when the directory claims more than it holds", async () => {
   const bytes = patched((dv, _c, eocd) => dv.setUint16(eocd + 10, 1000, true));
   expect(await load(bytes)).toEqual({ ok: true, tiles: 2 });
+});
+
+// The second directory entry of the standard backup.
+const second = (dv: DataView, central: number) => central + 46 + dv.getUint16(central + 28, true);
+
+it.each([
+  ["the second directory entry", (dv: DataView, c: number) => dv.setUint32(second(dv, c), 0, true)],
+  [
+    "a local header",
+    (dv: DataView, c: number) => dv.setUint32(dv.getUint32(second(dv, c) + 42, true), 0, true),
+  ],
+])("refuses the whole backup for a wrong signature in %s", async (_what, change) =>
+  expect(await load(patched(change))).toEqual({ ok: false, reason: "corrupt" }),
+);
+
+it("loads every entry when the directory claims fewer than it holds", async () => {
+  const bytes = patched((dv, _c, eocd) => dv.setUint16(eocd + 10, 1, true));
+  expect(await load(bytes)).toEqual({ ok: true, tiles: 2 });
+});
+
+const pakoOf = () =>
+  (window as unknown as { pako: { inflateRaw(data: Uint8Array): Uint8Array | undefined } }).pako;
+
+// The first entry's data: after its local header, which has no extra field.
+const firstData = (dv: DataView, central: number) =>
+  dv.getUint32(central + 42, true) + 30 + dv.getUint16(central + 28, true);
+
+it.each([
+  ["an unknown method", 99, undefined],
+  ["a damaged deflate stream", 8, undefined],
+  ["a stream cut short", 8, () => undefined],
+])("counts a tile with %s and loads the other", async (_what, method, inflateRaw) => {
+  if (inflateRaw) pakoOf().inflateRaw = inflateRaw;
+  const bytes = patched((dv, central) => {
+    dv.setUint16(central + 10, method, true);
+    // 0x07 opens a final block of the reserved type, which the inflater throws on
+    if (method === 8) dv.setUint8(firstData(dv, central), 0x07);
+  });
+  expect(await load(bytes)).toEqual({ ok: true, tiles: 1, corrupt: 1 });
+});
+
+it("counts nothing for an unreadable file that is no tile", async () => {
+  // the directory entry after the two tiles is the first extra, a plain file
+  const bytes = patched((dv, central) => {
+    const third = second(dv, second(dv, central));
+    dv.setUint16(third + 10, 99, true);
+  });
+  expect(await load(bytes)).toEqual({ ok: true, tiles: 2 });
+});
+
+it("reports unknown, not a wrong file, for a fault of our own, and logs its class only", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  pakoOf().inflateRaw = () => {
+    throw new ReferenceError("Sync/secret-name is not defined");
+  };
+  const bytes = patched((dv, central) => dv.setUint16(central + 10, 8, true));
+  expect(await load(bytes)).toEqual({ ok: false, reason: "unknown" });
+  expect(warn.mock.calls).toEqual([["crossfog: zip not opened", "ReferenceError"]]);
+  warn.mockRestore();
+});
+
+it("does not forward a reason unzip.ts does not give", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  (window as unknown as { FogZip: { unzip(): never } }).FogZip.unzip = () => {
+    throw Object.assign(new Error("x"), { reason: "bad-id" });
+  };
+  hooks = installOutcomeHooks(window);
+  expect(await load(standardBackup())).toEqual({ ok: false, reason: "unknown" });
+  vi.restoreAllMocks();
 });

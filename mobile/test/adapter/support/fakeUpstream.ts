@@ -19,12 +19,12 @@ export function installFakeUpstream(win: Window, doc: Document): void {
     FogMap: new () => { addTile(name: string, data: Uint8Array): boolean };
   };
   const FogZip = winAny.FogZip as {
-    unzip(buf: ArrayBuffer): Array<{ name: string; data: Uint8Array }>;
+    unzip(buf: ArrayBuffer): Array<{ name: string; data: Uint8Array | null }>;
   };
 
   const ImportMessages = winAny.ImportMessages as {
     tally(): { added: number; corrupt: number };
-    decode(t: unknown, name: string, bytes: Uint8Array, env: unknown): void;
+    decode(t: unknown, name: string, bytes: Uint8Array | null, env: unknown): void;
   };
   const parseTileId = (FogParser as unknown as { parseTileId(name: string): number | null })
     .parseTileId;
@@ -39,7 +39,7 @@ export function installFakeUpstream(win: Window, doc: Document): void {
     if (!file) return;
     importStats.corrupt = 0;
     const buf = await file.arrayBuffer();
-    let entries: Array<{ name: string; data: Uint8Array }>;
+    let entries: Array<{ name: string; data: Uint8Array | null }>;
     try {
       entries = FogZip.unzip(buf);
     } catch {

@@ -91,6 +91,14 @@ const env = () => ({ fogMap: new FogParser.FogMap(), inflate: (b) => zlib.inflat
   assert.deepEqual([...t.classes], ["string"]);
 }
 
+{ // an entry the unzip could not unpack is damage when it is a tile's file, and nothing when it is not
+  const t = ImportMessages.tally(), e = env();
+  ImportMessages.decode(t, nameOf(1), null, e);
+  ImportMessages.decode(t, "Settings.plist", null, e);
+  assert.equal(t.corrupt, 1);
+  assert.equal(t.added, 0);
+}
+
 // ---- the page's loaders, lifted out of main.js
 const src = fs.readFileSync(path.join(__dirname, "..", "app", "src", "main.js"), "utf8");
 function fnText(name) {
@@ -117,7 +125,10 @@ function loaders(files, unzip) {
   assert.ok(warnLine, "main.js declares warnDamaged");
   const envLine = src.match(/^ {2}const decodeEnv = .*$/m); // the one that ships, run against the scope's pako and map
   assert.ok(envLine, "main.js declares decodeEnv");
+  const refusals = src.match(/^ {2}const ZIP_REFUSALS = .*$/m);
+  assert.ok(refusals, "main.js declares ZIP_REFUSALS");
   const make = new Function(...names, `
+    ${refusals[0]}
     ${envLine[0]}
     ${warnLine[0]}
     ${fnText("finishLoad")}
@@ -206,12 +217,31 @@ const last = (r) => r.shown[r.shown.length - 1];
     await r.api.loadFromZip(zipFile);
     assert.equal(last(r), "2 tiles loaded ✓");
   }
-  { // an unzip that fails clears the count a previous load left
-    const r = loaders([], () => { throw new Error("bad zip"); });
-    r.importStats.corrupt = 99;
+  { // a .zip that is not opened: only one that is no zip is called a wrong file, and the class alone is logged
+    const marked = (reason) => () => { throw Object.assign(new Error("detail of " + nameOf(1)), { reason }); };
+    for (const [unzip, text, kind] of [
+      [marked("unzip"), "Couldn't open that .zip. Is it a Fog of World backup?", "Error"],
+      [marked("corrupt"), "That .zip is damaged.", "Error"],
+      [marked("bad-id"), "Couldn't open that .zip.", "Error"],
+      [() => { throw new TypeError(nameOf(1)); }, "Couldn't open that .zip.", "TypeError"],
+      [() => { throw nameOf(1); }, "Couldn't open that .zip.", "string"],
+    ]) {
+      const r = loaders([], unzip);
+      r.importStats.corrupt = 99; // a count a previous load left
+      await r.api.loadFromZip(zipFile);
+      assert.equal(r.importStats.corrupt, 0);
+      assert.equal(last(r), text);
+      assert.deepEqual(r.warns, [["zip not opened:", kind]]);
+    }
+    const r = loaders([]);
+    await r.api.loadFromZip({ arrayBuffer: async () => { throw new TypeError("gone"); } });
+    assert.equal(last(r), "Couldn't open that .zip.", "a file that cannot be read is not called a wrong one");
+  }
+  { // an entry the unzip could not unpack is counted beside the good ones
+    const r = loaders([], () => [{ name: "Sync/" + good[0], data: goodBytes(good[0]) }, { name: "Sync/" + nameOf(1), data: null }]);
     await r.api.loadFromZip(zipFile);
-    assert.equal(r.importStats.corrupt, 0);
-    assert.match(last(r), /^Couldn't open that \.zip/);
+    assert.equal(last(r), "1 tiles loaded ✓, but 1 tile could not be read (damaged files).");
+    assert.equal(r.importStats.corrupt, 1);
   }
   { // folder only: a file that could not be read beside damaged ones
     const unreadable = { name: "cloud-only", arrayBuffer: async () => { throw new Error("not downloaded"); } };

@@ -1,5 +1,5 @@
-// corrupt: tile files were present but none could be decoded. On success, corrupt counts the tile files that were
-// damaged beside the ones that decoded; it stays on this side of the bridge, since the page already tells the person.
+// corrupt: tile files were present but none could be decoded, or the archive's structure is broken. On success, corrupt counts the tile files that were
+// damaged beside the ones that decoded, which the phone app needs to keep such a copy from replacing the saved one.
 export type LoadOutcome =
   | { ok: true; tiles: number; corrupt?: number }
   | { ok: false; reason: "unzip" | "noTiles" | "corrupt" | "memory" | "unknown" };
@@ -24,6 +24,14 @@ export const assignFilesWithDataTransfer: AssignFiles = (input, file) => {
 function damagedTiles(win: Window): number {
   const n: unknown = win.CrossfogPage?.lastImport?.corrupt;
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+// Only the two reasons unzip.ts puts on its own errors are passed on: any other error is not the file's fault, and a
+// value outside the bridge's enum would have the message dropped, leaving the import waiting.
+function unzipFailure(e: unknown): "memory" | "unzip" | "corrupt" | "unknown" {
+  if (e instanceof RangeError) return "memory";
+  const reason = (e as { reason?: unknown } | null | undefined)?.reason;
+  return reason === "unzip" || reason === "corrupt" ? reason : "unknown";
 }
 
 // installOutcomeHooks monkey-patches the app's FogZip.unzip and
@@ -73,9 +81,8 @@ export function installOutcomeHooks(win: Window, timeoutMs = 30_000): OutcomeHoo
     try {
       entries = origUnzip(buf);
     } catch (e) {
-      doSettle(
-        e instanceof RangeError ? { ok: false, reason: "memory" } : { ok: false, reason: "unzip" },
-      );
+      console.warn("crossfog: zip not opened", e instanceof Error ? e.name : typeof e);
+      doSettle({ ok: false, reason: unzipFailure(e) });
       throw e;
     }
     setTimeout(() => {

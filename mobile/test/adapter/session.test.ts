@@ -474,3 +474,26 @@ it("does not confirm settings it could not apply", async () => {
   await sess.onMessage({ v: 1, type: "applySettings", json: "{}" });
   expect(sent).toEqual([]);
 });
+
+it.each([
+  ["pending", 2, false],
+  ["pending", undefined, true],
+  // a saved copy that loads with damaged tiles is the saved fog still
+  ["current", 2, true],
+] as const)("a %s copy with %s damaged tiles is cached: %s", async (role, corrupt, cached) => {
+  cache = makeCache(new Map([["other", new Uint8Array([9])]]));
+  const session = makeSession([{ ok: true, tiles: 1, ...(corrupt && { corrupt }) }]);
+  await session.onMessage({ v: 1, type: "reload", fingerprint: fp, name, savedAt, size, role });
+  for (const m of chunkMessages(bytes, fp)) await session.onMessage(m);
+
+  expect(sent.at(-1)).toEqual({
+    v: 1,
+    type: "loaded",
+    fingerprint: fp,
+    ok: true,
+    tiles: 1,
+    ...(corrupt && { corrupt }),
+  });
+  expect((await cache.get(fp)) !== null).toBe(cached);
+  expect((await cache.get("other")) !== null).toBe(!cached);
+});

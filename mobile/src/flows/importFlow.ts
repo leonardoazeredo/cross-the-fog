@@ -82,6 +82,13 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     }
   }
 
+  // For a notice about a dropped copy, once the page is reloaded. A queued notice waits for the next `ready`; a
+  // waiting share is taken before that and reloads the page again, so the notice would land on the share's page.
+  function tellAfterRemount(text: string): void {
+    if (pendingShare) deps.notify(text);
+    else deps.queueNotice(text);
+  }
+
   // A promote that failed without saving the new fog leaves the copy pending and the page showing it, and the next
   // start's recover would drop it and tell the user a second time. So the copy goes now and the previous fog comes back, with one notice.
   async function dropUnkeptCopy(): Promise<void> {
@@ -99,12 +106,22 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     // long as that share's question is open and the share's own remount is followed by a second one.
     try {
       await deps.remount();
-      deps.queueNotice(COPY.importFailed);
+      tellAfterRemount(COPY.importFailed);
     } catch (e) {
       warnClass("import", "could not reload after an import it could not keep", e);
       deps.notify(COPY.importFailed);
     }
     await endImport();
+  }
+
+  // Asked before a copy with damaged tiles replaces anything. A store that cannot answer may hold a saved copy.
+  async function mayHaveSavedCopy(): Promise<boolean> {
+    try {
+      return (await store.current()) !== null;
+    } catch (e) {
+      warnClass("import", "could not ask for the saved fog", e);
+      return true;
+    }
   }
 
   // The import took effect, so it ends as one that did: nothing is dropped from the page and nothing is said.
@@ -278,15 +295,19 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         }
         return;
       }
+      // A copy with tiles that could not be read would drop their fog from the saved one, so it only stands where
+      // nothing is saved.
+      const damaged = msg.ok ? (msg.corrupt ?? 0) : 0;
+      const keep = msg.ok && !(damaged > 0 && (await mayHaveSavedCopy()));
       // What the copy is before the promote, to tell afterwards whether the saved fog became it.
       let staged: CopyMeta | null = null;
       try {
-        if (msg.ok) {
+        if (keep) {
           staged = await store.pending();
           await store.promotePending();
         } else await store.discardPending();
       } catch (e) {
-        if (msg.ok) {
+        if (keep) {
           warnClass("import", "could not keep an import", e);
           if (await isSavedCopy(store, staged, "import")) {
             await settleKeptImport();
@@ -301,16 +322,21 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         await endImport();
         return;
       }
-      await endImport();
-      if (msg.ok) return;
-      const why = LOAD_FAILURE_COPY[msg.reason];
+      if (keep) {
+        await endImport();
+        return;
+      }
+      // The page goes back to the saved fog before a queued share is taken, or the share's question would sit over
+      // the dropped copy. With a share waiting the person is told by toast, at once (`tellAfterRemount`).
+      const why = msg.ok ? COPY.damagedTiles(damaged) : LOAD_FAILURE_COPY[msg.reason];
       try {
         await deps.remount();
-        deps.queueNotice(why);
+        tellAfterRemount(why);
       } catch (e) {
         warnClass("import", "could not reload after a bad import", e);
         deps.notify(why);
       }
+      await endImport();
     },
 
     async fail() {
