@@ -151,6 +151,14 @@ export function createController(deps: ControllerDeps): Controller {
 
   async function handleNeedBytes(fingerprint: string): Promise<void> {
     if (fingerprint !== activeFingerprint) return;
+    // One per page, made before the store is read: a remount at any point then stops every request of that page.
+    activeAbort ??= new AbortController();
+    const abort = activeAbort;
+    // After a reload the import is the new page's to end.
+    const failed = async (what: string, e: unknown): Promise<void> => {
+      if (abort.signal.aborted) warnClass("controller", what, e);
+      else await storeReadFailed(what, e);
+    };
     let meta: CopyMeta | null;
     try {
       const current = await store.current();
@@ -162,12 +170,10 @@ export function createController(deps: ControllerDeps): Controller {
             ? current
             : null;
     } catch (e) {
-      await storeReadFailed("could not read the saved fog for the page", e);
+      await failed("could not read the saved fog for the page", e);
       return;
     }
-    if (!meta) return;
-    const abort = new AbortController();
-    activeAbort = abort;
+    if (!meta || abort.signal.aborted) return;
     try {
       await streamCopy({
         fs,
@@ -178,9 +184,7 @@ export function createController(deps: ControllerDeps): Controller {
         signal: abort.signal,
       });
     } catch (e) {
-      // A stopped stream belongs to a page that was reloaded: the import is now the new page's to end.
-      if (abort.signal.aborted) warnClass("controller", "a stopped stream failed", e);
-      else await storeReadFailed("could not send the saved fog to the page", e);
+      await failed("could not send the saved fog to the page", e);
     }
   }
 
