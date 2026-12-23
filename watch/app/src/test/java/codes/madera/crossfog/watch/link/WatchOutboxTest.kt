@@ -57,6 +57,17 @@ class WatchOutboxTest {
     }
 
     @Test
+    fun itHoldsAWalkThatIsQueuedOrSetAsideAndNoOther() {
+        val box = outbox()
+        box.add(gpx(), "v", newId = ids(ID_A))
+        assertTrue(box.holds(ID_A))
+        box.setAside(ID_A)
+        assertTrue(box.holds(ID_A))
+        assertEquals(false, box.holds(ID_B))
+        assertEquals(false, box.holds("../outbox/$ID_A"))
+    }
+
+    @Test
     fun theOldestWalkIsOfferedFirst() {
         val box = outbox()
         box.add(gpx(1), "v", newId = ids(ID_A))
