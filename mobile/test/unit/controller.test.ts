@@ -1468,6 +1468,31 @@ it("a verdict on the copy a running restore staged leaves it for the restore to 
   expect((await h.store.current())?.sha256).toBe(sha(B));
 });
 
+// What a restore leaves when its promote saved the fog and pending.json could not be removed, twice.
+it("serves a pending.json left beside the same saved fog, then drops it on the page's verdict", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const h = createHarness();
+  await h.c.start();
+  await h.store.beginImport({ uri: bSrc, name: "b.zip" }, "picker");
+  const remove = h.fs.remove.bind(h.fs);
+  failRemovingPending(h);
+  await expect(h.store.promotePending()).rejects.toThrow();
+  h.fs.remove = remove;
+  h.sent.length = 0;
+  const mounts = h.remounts.count;
+
+  await h.c.onWebMessage(ready);
+  expect(h.sent.at(-1)).toMatchObject({ type: "reload", role: "pending", fingerprint: sha(B) });
+  await h.c.onWebMessage(loadedB);
+  expect(h.remounts.count).toBe(mounts + 1);
+  await h.c.onWebMessage(ready);
+
+  expect(h.sent.at(-1)).toMatchObject({ type: "reload", role: "current", fingerprint: sha(B) });
+  expect(await h.store.pending()).toBeNull();
+  expect(noNotice(h)).toEqual([]);
+  warn.mockRestore();
+});
+
 // The flow that words a restore's outcome and decides the reload (`createBackupFlows`) over the real store; the
 // restore's own steps are scripted and the backup half is a stub.
 function realRestoreFlow(h: Harness, run: () => Promise<"restored">) {

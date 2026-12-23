@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { copyFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,9 +13,11 @@ import {
 } from "../../../src/backup/restore.js";
 import type { PassphraseAnswer } from "../../../src/backup/types.js";
 import { SCHEMA_VERSION } from "../../../src/db/schema.js";
+import { createFogStore } from "../../../src/fog/store.js";
 import { createActivityStore } from "../../../src/history/activityStore.js";
 import { createRouteStore } from "../../../src/history/routeStore.js";
 import { createHarness, type Harness, ZIP_BYTES } from "../../support/backupHarness.js";
+import { createMemoryFileStore } from "../../support/memoryFileStore.js";
 import {
   copyNodeBackup,
   createNodeSqliteDriver,
@@ -470,4 +473,159 @@ describe("restore flow", () => {
     });
     expect(await r.run()).toBe("restored");
   });
+});
+
+// The harness's fog store gives every copy one hash and one time, so it cannot tell the backup's copy from
+// the one before; these tests use a store that can, and fail single file operations underneath it.
+describe("restore flow when swapping the saved fog fails", () => {
+  const OLD_URI = "file:///picked/old.zip";
+  const OLD_BYTES = new Uint8Array([80, 75, 3, 4, 9, 9]);
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => warn.mockRestore());
+
+  async function savedFog() {
+    target.sources[OLD_URI] = OLD_BYTES;
+    const fs = createMemoryFileStore({ sources: target.sources });
+    let clock = 0;
+    const fogStore = createFogStore(fs, {
+      sha256Hex: async (b) => createHash("sha256").update(b).digest("hex"),
+      now: () => ++clock,
+    });
+    await fogStore.beginImport({ uri: OLD_URI, name: "old.zip" }, "picker");
+    await fogStore.promotePending();
+    return { fs, fogStore };
+  }
+  type Fs = Awaited<ReturnType<typeof savedFog>>["fs"];
+  const throwing = () => new TypeError("path detail");
+
+  // Armed by the new pointer: `beginImport` removes pending.json too, and that one has to work.
+  function failRemoveAfterNewPointer(fs: Fs, fails: (name: string) => boolean): void {
+    const { createText, remove } = fs;
+    let written = false;
+    fs.createText = async (name, text) => {
+      await createText(name, text);
+      if (name.startsWith("current-")) written = true;
+    };
+    fs.remove = async (name) => {
+      if (written && fails(name)) throw throwing();
+      await remove(name);
+    };
+  }
+
+  function failRemove(fs: Fs, fails: (name: string) => boolean): void {
+    const { remove } = fs;
+    fs.remove = async (name) => {
+      if (fails(name)) throw throwing();
+      await remove(name);
+    };
+  }
+
+  // The store cannot be listed once `broken` says so.
+  function failListAfter(fs: Fs, broken: () => boolean): void {
+    const { list } = fs;
+    fs.list = async () => {
+      if (broken()) throw throwing();
+      return list();
+    };
+  }
+
+  const noImportBackup = async () => {
+    await source.fogStore.clear();
+    backupFile = await makeBackup({ kind: "passphrase", passphrase: PASS });
+  };
+
+  function loggedByClassOnly(): void {
+    expect(warn).toHaveBeenCalledWith(
+      "crossfog: restore could not replace the saved fog",
+      "TypeError",
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("path detail");
+  }
+
+  it.each([
+    ["the old pointer", (name: string) => name === "current-000001.json", false],
+    ["pending.json", (name: string) => name === "pending.json", true],
+    ["a zip in the clean-up", (name: string) => name.endsWith(".zip"), false],
+  ])(
+    "is done when removing %s fails after the new pointer is written",
+    async (_w, fails, stays) => {
+      const { fs, fogStore } = await savedFog();
+      failRemoveAfterNewPointer(fs, fails);
+      const r = restore({ fogStore });
+
+      expect(await r.run()).toBe("restored");
+
+      expect((await fogStore.current())?.name).toBe("Sync.zip");
+      expect((await fogStore.pending()) !== null).toBe(stays);
+      expect(r.apply).toHaveBeenCalledWith(SETTINGS);
+      loggedByClassOnly();
+    },
+  );
+
+  it("is done when the backup holds no import and only the clean-up in clear fails", async () => {
+    await noImportBackup();
+    const { fs, fogStore } = await savedFog();
+    failRemove(fs, (name) => name.endsWith(".zip"));
+    const r = restore({ fogStore });
+
+    expect(await r.run()).toBe("restored");
+
+    expect(await fogStore.current()).toBeNull();
+    expect(r.apply).toHaveBeenCalledWith(SETTINGS);
+    loggedByClassOnly();
+  });
+
+  it("says the fog was not replaced when the new pointer is never written", async () => {
+    const { fs, fogStore } = await savedFog();
+    const { createText } = fs;
+    fs.createText = async (name, text) => {
+      if (name.startsWith("current-")) throw throwing();
+      await createText(name, text);
+    };
+    const r = restore({ fogStore });
+
+    expect(await r.run()).toBe("fogNotReplaced");
+
+    expect((await fogStore.current())?.name).toBe("old.zip");
+    expect((await fogStore.pending())?.name).toBe("Sync.zip");
+    expect(r.apply).not.toHaveBeenCalled();
+    loggedByClassOnly();
+  });
+
+  it("says the fog was not replaced when clear cannot remove the pointer", async () => {
+    await noImportBackup();
+    const { fs, fogStore } = await savedFog();
+    failRemove(fs, (name) => name.startsWith("current-"));
+
+    expect(await restore({ fogStore }).run()).toBe("fogNotReplaced");
+
+    expect((await fogStore.current())?.name).toBe("old.zip");
+    loggedByClassOnly();
+  });
+
+  it.each([
+    ["promote", true],
+    ["clear", false],
+  ])(
+    "says the fog was not replaced when the store cannot be read after a failed %s",
+    async (_w, holdsImport) => {
+      if (!holdsImport) await noImportBackup();
+      const { fs, fogStore } = await savedFog();
+      let broken = false;
+      const breakStore = (name: string) => {
+        if (!name.endsWith(".zip")) return false;
+        broken = true;
+        return true;
+      };
+      if (holdsImport) failRemoveAfterNewPointer(fs, breakStore);
+      else failRemove(fs, breakStore);
+      failListAfter(fs, () => broken);
+
+      expect(await restore({ fogStore }).run()).toBe("fogNotReplaced");
+    },
+  );
 });
