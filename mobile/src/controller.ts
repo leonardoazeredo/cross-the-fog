@@ -71,15 +71,15 @@ export function createController(deps: ControllerDeps): Controller {
     }
   }
 
+  // Also forgets the copy, so a `needBytes` that arrives afterwards starts nothing.
   function stopPageRequests(): void {
     activeAbort?.abort();
     activeAbort = null;
+    activeFingerprint = null;
   }
 
   async function doRemount(): Promise<void> {
     stopPageRequests();
-    // Until the new page's `ready` names a copy, a late `needBytes` is the old page's.
-    activeFingerprint = null;
     pageReady = false;
     deps.remount();
   }
@@ -197,6 +197,9 @@ export function createController(deps: ControllerDeps): Controller {
     // fails is logged too; the reason is one of the bridge's fixed set.
     if (!msg.ok)
       console.warn("crossfog: controller the page could not load the saved fog", msg.reason);
+    // The page has its verdict, so a stream still sending to it has nothing left to fail. Before the store is read:
+    // a throw from it meanwhile would end the import a second time.
+    if (msg.fingerprint === activeFingerprint) stopPageRequests();
     try {
       const pending = await store.pending();
       if (!pending || pending.sha256 !== msg.fingerprint) {

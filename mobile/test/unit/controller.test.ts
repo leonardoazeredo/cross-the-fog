@@ -1866,6 +1866,102 @@ it("sends nothing for a late request of the page that was reloaded", async () =>
   expect(chunks(h)).toBe(0);
 });
 
+// The verdict is held on its first `pending` read or `discardPending`, and the stream fails meanwhile.
+it.each([
+  ["the discard", "discardPending", false],
+  ["the discard, with a share queued", "discardPending", true],
+  ["the read before it", "pending", false],
+  ["the read before it, with a share queued", "pending", true],
+] as const)(
+  "says once that an import failed when its stream fails during %s",
+  async (_w, held, queued) => {
+    const h = queued ? await importingWithShareQueued(true) : await savedThenImportingB();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const stream = deferred<Uint8Array>();
+    const readBytes = h.fs.readBytes.bind(h.fs);
+    h.fs.readBytes = () => {
+      h.fs.readBytes = readBytes;
+      return stream.promise;
+    };
+    const streaming = h.c.onWebMessage(needBytesB);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const gate = deferred<void>();
+    const real = h.store[held].bind(h.store);
+    vi.spyOn(h.store, held).mockImplementationOnce((async () => {
+      await gate.promise;
+      return real();
+    }) as never);
+    const verdict = h.c.onWebMessage({
+      v: 1,
+      type: "loaded",
+      fingerprint: sha(B),
+      ok: false,
+      reason: "noTiles",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    stream.reject(new Error("path detail"));
+    await streaming;
+    gate.resolve();
+    await verdict;
+    h.sent.length = 0;
+
+    if (queued) {
+      await saidOnceAndNotOnTheSharesPage(h, COPY.notABackup);
+    } else {
+      await h.c.onWebMessage(ready);
+      expect(h.notified).toEqual([]);
+      expect(h.sent.filter((m) => m.type === "notice")).toHaveLength(1);
+    }
+    warn.mockRestore();
+  },
+);
+
+it("says once that an import failed when the dead page asks for the copy as it is cleaned up", async () => {
+  const h = await savedThenImportingB();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  h.fs.readBytes = async () => {
+    throw new Error("path detail");
+  };
+  const gate = deferred<void>();
+  const pending = h.store.pending.bind(h.store);
+  vi.spyOn(h.store, "pending").mockImplementationOnce(async () => {
+    await gate.promise;
+    return pending();
+  });
+  const gone = h.c.onProcessGone();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await h.c.onWebMessage(needBytesB);
+  gate.resolve();
+  await gone;
+  h.sent.length = 0;
+  await h.c.onWebMessage(ready);
+
+  expect(h.notified).toEqual([]);
+  expect(h.sent.filter((m) => m.type === "notice")).toHaveLength(1);
+  warn.mockRestore();
+});
+
+it("clears the reload guard when the page could not load the saved copy", async () => {
+  const h = createHarness();
+  await saveToStore(h.store, aSrc, "a.zip");
+  await h.c.start();
+  await h.c.onWebMessage(ready);
+  expect(h.fs.files.has("restoring.json")).toBe(true);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+  await h.c.onWebMessage({
+    v: 1,
+    type: "loaded",
+    fingerprint: sha(A),
+    ok: false,
+    reason: "unzip",
+  });
+
+  expect(h.fs.files.has("restoring.json")).toBe(false);
+  warn.mockRestore();
+});
+
 // The flow that words a restore's outcome and decides the reload (`createBackupFlows`) over the real store; the
 // restore's own steps are scripted and the backup half is a stub.
 function realRestoreFlow(h: Harness, run: () => Promise<"restored">) {

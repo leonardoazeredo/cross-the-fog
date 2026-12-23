@@ -342,3 +342,23 @@ it("leaves no timer behind a hand-over that threw, to end the next load", async 
   await vi.advanceTimersByTimeAsync(10_000);
   expect(outcome).toEqual({ ok: false, reason: "unknown" });
 });
+
+it("leaves no timer behind a finished load, to end a later one", async () => {
+  vi.useFakeTimers();
+  const first = load(standardBackup());
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await first).toMatchObject({ ok: true });
+
+  let outcome: LoadOutcome | null = null;
+  void loadCopy(standardBackup(), "fog.zip", {
+    zipInput: document.createElement("input"),
+    hooks,
+    assignFiles,
+  }).then((o) => {
+    outcome = o;
+  });
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(outcome).toBeNull();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(outcome).toEqual({ ok: false, reason: "unknown" });
+});
