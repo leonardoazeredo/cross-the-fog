@@ -3,6 +3,7 @@ package codes.madera.crossfog.watch.link
 import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemLedger
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -215,9 +216,21 @@ class UnqueuedWalksTest {
         walks().put(walk("a.gpx", save("a.gpx", "a"), ID_A))
         val box = outbox()
         box.add("a".toByteArray(), "1.4.2", newId = { ID_A })
-        walks().retry { box }
+        // Reading the file would mean the walk is about to be added again.
+        walks(read = { throw AssertionError("read") }).retry { box }
         assertEquals("[]", entriesFile.readText())
         assertEquals(1, box.queuedCount())
+    }
+
+    @Test
+    fun aGpxThatCannotBeLookedAtIsNotAGoneOne() {
+        val gpx = save("a.gpx", "a")
+        val file = File(gpxDir, "a.gpx")
+        assertArrayEquals(gpx, bytesIfPresent(file))
+        assertNull(bytesIfPresent(File(gpxDir, "b.gpx")))
+        assertTrue(gpxDir.setExecutable(false))
+        assertThrows(IOException::class.java) { bytesIfPresent(file) }
+        gpxDir.setExecutable(true)
     }
 
     @Test

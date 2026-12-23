@@ -65,10 +65,7 @@ internal fun createUnqueuedWalks(
     UnqueuedWalks(
         dir = { context.getDir(WatchLinkNames.LINK_DIR, Context.MODE_PRIVATE) },
         syncDir = ::fsyncDirectory,
-        read = { name ->
-            val file = File(runBlocking { gpxRepository.absolutePathForFileName(name) })
-            if (file.isFile) file.readBytes() else null
-        },
+        read = { name -> bytesIfPresent(File(runBlocking { gpxRepository.absolutePathForFileName(name) })) },
         log = { errorClass -> Log.w(TAG, "a waiting walk: $errorClass") },
     )
 

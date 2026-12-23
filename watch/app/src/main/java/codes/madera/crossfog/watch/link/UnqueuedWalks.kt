@@ -36,6 +36,14 @@ internal data class WaitingWalks(
 
 internal fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+/** The file's bytes, or null only when there is no such file: a failure to find out throws. */
+internal fun bytesIfPresent(file: File): ByteArray? =
+    try {
+        Files.readAllBytes(file.toPath())
+    } catch (e: NoSuchFileException) {
+        null
+    }
+
 /**
  * The walks still to be put in the outbox, one per GPX file name. They are kept apart from [WatchLink],
  * since a link that cannot be built is one of the reasons a walk ends up here. The copy in memory is the
@@ -224,13 +232,8 @@ internal class UnqueuedWalks(
     private fun readFile(): MutableMap<String, UnqueuedWalk>? {
         var walks: MutableMap<String, UnqueuedWalk>? = null
         guarded {
-            val text =
-                try {
-                    String(Files.readAllBytes(File(dir(), WatchLinkNames.UNQUEUED_FILE).toPath()), Charsets.UTF_8)
-                } catch (e: NoSuchFileException) {
-                    null
-                }
-            walks = if (text == null) mutableMapOf() else parseFile(text)
+            val bytes = bytesIfPresent(File(dir(), WatchLinkNames.UNQUEUED_FILE))
+            walks = if (bytes == null) mutableMapOf() else parseFile(String(bytes, Charsets.UTF_8))
         }
         return walks
     }
