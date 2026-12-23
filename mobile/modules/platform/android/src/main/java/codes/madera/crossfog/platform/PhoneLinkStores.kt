@@ -61,7 +61,9 @@ internal class OutboxRoutes(
     synchronized(store) {
       retryDeletes()
       val queued = store.listOldestFirst()
-      setAsides.keepOnly(queued)
+      // An empty listing may be a failed one, and forgetting on it would offer given-up routes again. A count
+      // left over in a queue that is really empty goes when its route is queued.
+      if (queued.isNotEmpty()) setAsides.keepOnly(queued)
       val remaining = queued.filterTo(mutableListOf()) { it !in undeleted && setAsides.of(it) < GIVEN_UP }
       while (remaining.isNotEmpty()) {
         val id = ledger.prefer(remaining) ?: break
@@ -145,7 +147,7 @@ internal class OutboxRoutes(
         store.setAside(id)
       } catch (e: Exception) {
         logFailedSetAside(e)
-        if (id in store.list()) {
+        if (store.holds(id)) {
           setAsides.set(id, GIVEN_UP)
           return@synchronized Unoffered(revision)
         }
@@ -180,8 +182,8 @@ internal class OutboxRoutes(
         store.setAside(id)
       } catch (e: Exception) {
         logFailedSetAside(e)
-        // The listing says whether the route left, since a read may be what failed.
-        if (id in store.list()) {
+        // Asked of the file, since a read may be what failed, and what fails one can fail a listing too.
+        if (store.holds(id)) {
           val failures = setAsides.of(id) + 1
           setAsides.set(id, failures)
           if (failures < GIVEN_UP) throw e

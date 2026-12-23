@@ -51,6 +51,13 @@ class StagingStore(
   @Synchronized
   fun list(): List<String> = stagedIds(dir)
 
+  /** Whether the item is listed, asked of its own file: a listing that fails reads as empty. */
+  @Synchronized
+  fun holds(id: String): Boolean {
+    requireId(id)
+    return File(dir, "$id$BIN").exists()
+  }
+
   /** The same ids, least recently written first (an item staged again counts as new); ties by id. */
   @Synchronized
   fun listOldestFirst(): List<String> =

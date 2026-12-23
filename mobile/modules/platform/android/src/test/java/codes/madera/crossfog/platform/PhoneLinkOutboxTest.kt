@@ -23,6 +23,7 @@ import java.io.File
 import java.io.IOException
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -89,6 +90,17 @@ class PhoneLinkOutboxTest {
     aside.deleteRecursively()
     outboxDir.mkdirs()
     aside.writeText("x")
+  }
+
+  /** A folder that cannot be read still opens and renames the files in it, so only the listing fails. */
+  private fun <T> whileTheListingFails(block: () -> T): T {
+    check(outboxDir.setReadable(false))
+    try {
+      assertNull("the listing must fail", outboxDir.listFiles())
+      return block()
+    } finally {
+      outboxDir.setReadable(true)
+    }
   }
 
   private class Pipe : ByteStream {
@@ -253,6 +265,33 @@ class PhoneLinkOutboxTest {
   }
 
   @Test
+  fun aFailedSetAsideIsStillCountedWhenTheListingFailsToo() {
+    queue(a, 1)
+    blockTheMove()
+    val refusal = Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, Revision.of("<gpx>$a</gpx>"))
+    whileTheListingFails {
+      repeat(2) { assertThrows(IOException::class.java) { link.events.itemRefused(refusal) } }
+      assertEquals(emptyList<Any>(), emitted)
+      link.events.itemRefused(refusal)
+    }
+    assertEquals(listOf(notice(a)), setAsides())
+    assertEquals(emptyList<String>(), session().offered)
+    assertEquals(listOf(notice(a)), setAsides())
+  }
+
+  @Test
+  fun aListingThatFailsForgetsNoGivenUpRoute() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(3) { session() }
+    whileTheListingFails { assertNull(link.routes.nextQueued()) }
+    assertEquals(emptyList<String>(), session().offered)
+    restart()
+    assertEquals(emptyList<String>(), session().offered)
+    assertEquals(listOf(notice(a)), setAsides())
+  }
+
+  @Test
   fun aReadThatKeepsFailingIsGivenUpWithTheRefusedRevision() {
     // a directory where the file belongs: listed as queued, and every read of it fails
     File(outboxDir, "$a.bin").mkdirs()
@@ -395,6 +434,16 @@ class PhoneLinkOutboxTest {
     assertEquals(listOf(notice(a), saved(b)), emitted)
     assertTrue(file(a).isFile)
     assertLogged("route set-aside failed: IOException")
+  }
+
+  @Test
+  fun aRouteTheLedgerCannotMoveIsGivenUpWhenTheListingFailsToo() {
+    queue(a, 1)
+    blockTheMove()
+    whileTheListingFails { closeAs(CloseReason.STORE_FAILED, a) }
+    assertEquals(listOf(notice(a)), emitted)
+    assertEquals(emptyList<String>(), deliver().offered)
+    assertEquals(listOf(notice(a)), emitted)
   }
 
   @Test
