@@ -78,6 +78,14 @@ class RecordingSaveStepsTest {
         }
 
     @Test
+    fun aQueueStepThatAnswersNoLeavesTheWalkSavedAndNotQueued() =
+        runTest {
+            assertFalse(save(queue = { false }))
+            assertEquals(listOf("write", "queue", "timing", "path", "check", "map"), done)
+            assertEquals(listOf("event=saved_gpx_verified points=2"), logs)
+        }
+
+    @Test
     fun aThrowFromTheTimingStepLeavesTheWalkSavedAndQueued() =
         runTest {
             assertTrue(save(afterQueue = { throw Boom() }))
