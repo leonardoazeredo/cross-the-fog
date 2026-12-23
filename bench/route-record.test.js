@@ -127,11 +127,13 @@ const tick = () => new Promise((r) => setImmediate(r));
   tool.setFixedRoute(pins, C, stats);
   const before = tool.revision;
   assert.equal(tool.hasRoute(), true);
-  tool._grabLine(L.latLng(51.001, 13.705), null, false);
+  tool._grabLine(L.latLng(51.001, 13.705), null, null);
   assert.equal(tool.stats, null, "grabbing the line clears the stats of the old pins");
   assert.equal(tool.hasRoute(), false);
   assert.equal(tool.routeRecord(), null);
   assert.ok(tool.revision > before);
+  tool.clear(); // ends the grab, whose listener would outlive this case on the shared document
+  global.document.fire("mouseup");
 }
 
 // no crypto: the route still draws, it just cannot be sent

@@ -171,6 +171,18 @@ const cases = {
     }
   },
 
+  async "a grab that was released is not ended again"() {
+    for (const grab of ["mouseGrab", "touchGrab"]) {
+      const t = editor();
+      t[grab]();
+      t.lift(0);
+      document.fire("mouseup");
+      t.tool.clear();
+      assert.equal(t.enabled, 1);
+      assert.equal(t.listeners(), 0);
+    }
+  },
+
   async "with a Reverse still unanswered, a grab between the first two pins makes the second"() {
     const t = editor([13.7, 13.71, 13.72]);
     t.tool.setFixedRoute(t.tool.wps.map((w) => w.latlng), C, stats);
