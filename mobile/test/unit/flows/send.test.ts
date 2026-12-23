@@ -384,11 +384,14 @@ describe("send", () => {
         type: "routeStatus",
         routeId: r.id,
         state: "failed",
-        why: COPY.routeNotSent,
+        why: COPY.routeSetAside,
         revision: await revisionOf(r.gpx),
       },
     ]);
     valid(sent);
+    expect(COPY.routeSetAside).toBe(
+      "The route couldn't be sent to the watch. It's still on this phone.",
+    );
     // set aside is not sent: the stored record stays unsent
     expect((await routes.get(r.id))?.sentAt).toBeUndefined();
   });
@@ -403,7 +406,7 @@ describe("send", () => {
     await flush();
 
     expect(sent).toEqual([
-      { v: 1, type: "routeStatus", routeId: r.id, state: "failed", why: COPY.routeNotSent },
+      { v: 1, type: "routeStatus", routeId: r.id, state: "failed", why: COPY.routeSetAside },
     ]);
     valid(sent);
   });

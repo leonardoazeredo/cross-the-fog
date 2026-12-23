@@ -12,7 +12,7 @@ interface LedgerStore {
 
 /** What the app does about an item the ledger has given up on or pushed back. */
 sealed interface LedgerAction {
-  /** Take the item out of the queue (never delete it) and tell the user: after [ItemLedger]'s threshold of definite local failures with no confirmation between, or at once when the peer refused it ([ItemLedger.onRefused]). */
+  /** Take the item out of the queue, or only stop offering it when that fails (never delete it), and tell the user: after [ItemLedger]'s threshold of definite local failures with no confirmation between, or at once when the peer refused it ([ItemLedger.onRefused]). */
   data class SetAside(val item: ItemRef) : LedgerAction
 
   /** The item ended [ItemLedger]'s threshold times or more unconfirmed, with no confirmation between: [ItemLedger.prefer] now offers it after the others. */

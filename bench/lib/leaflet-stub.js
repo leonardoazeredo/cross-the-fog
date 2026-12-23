@@ -16,7 +16,7 @@ function Bounds(a, b) { this.pts = [a, b]; }
 Bounds.prototype.extend = function (p) { this.pts.push(p); return this; };
 
 const noopLayer = () => {
-  const l = { addTo: () => l, setStyle: () => l, setLatLngs: () => l, setIcon: () => l, on: () => l, getElement: () => null };
+  const l = { addTo: () => l, setStyle: () => l, setLatLngs: () => l, setLatLng: () => l, setIcon: () => l, on: () => l, getElement: () => null };
   return l;
 };
 
@@ -26,8 +26,29 @@ global.L = {
   polyline: noopLayer,
   marker: noopLayer,
   divIcon: () => ({}),
-  DomEvent: { stop: () => {}, on: () => {} }
+  DomEvent: { stop: () => {}, on: () => {}, preventDefault: () => {} },
+  LineUtil: {
+    pointToSegmentDistance: (p, a, b) => {
+      const dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+      const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+      return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+    }
+  }
 };
+
+// listeners by type, so a test can fire them and count the ones left
+function eventTarget() {
+  const on = new Map();
+  const of = (type) => on.get(type) || on.set(type, new Map()).get(type);
+  return {
+    addEventListener: (type, fn, o) => { if (!of(type).has(fn)) of(type).set(fn, !!(o && o.once)); },
+    removeEventListener: (type, fn) => { of(type).delete(fn); },
+    fire: (type, ev) => { for (const [fn, once] of [...of(type)]) { if (once) of(type).delete(fn); fn(ev || {}); } },
+    count: (type) => of(type).size
+  };
+}
+global.eventTarget = eventTarget;
+global.document = eventTarget();
 
 global.fakeMap = () => ({
   on: () => {}, off: () => {}, addLayer: () => {}, removeLayer: () => {},

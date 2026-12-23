@@ -12,7 +12,8 @@ import javax.crypto.SecretKey
  * Encrypted files that survive while JS is not running: one `<id>.bin` per item, AES-GCM under [key]
  * with the store's [kind] and the id as AAD (so a file renamed to another id, or moved to the other
  * store, fails to authenticate). Nothing here touches
- * Android APIs, so it runs in JVM tests; the directory sync is injected for that reason.
+ * Android APIs, so it runs in JVM tests; the directory sync is injected for that reason, and the delete
+ * of [release] so a test can make it alone fail.
  *
  * One instance per directory: [Synchronized] only serializes callers of the same instance.
  */
@@ -22,10 +23,15 @@ class StagingStore(
   private val kind: StoreKind,
   private val syncDir: (File) -> Unit,
   private val beforeRename: (String) -> Unit = {},
+  private val delete: (File) -> Boolean = File::delete,
 ) {
-  /** Durable on return: the file and its directory entry are synced, so the watch may delete its copy. */
+  /**
+   * Durable on return: the file and its directory entry are synced, so the watch may delete its copy.
+   * [renamed] runs once the new bytes have replaced the old, so a caller of a call that throws can tell
+   * which copy is stored without reading it, which an unusable key would not allow.
+   */
   @Synchronized
-  fun stage(id: String, bytes: ByteArray) {
+  fun stage(id: String, bytes: ByteArray, renamed: () -> Unit = {}) {
     requireId(id)
     if (!dir.isDirectory) {
       if (!dir.mkdirs()) throw IOException("cannot create the staging directory")
@@ -43,11 +49,19 @@ class StagingStore(
     }
     beforeRename(id)
     if (!tmp.renameTo(File(dir, "$id.bin"))) throw IOException("cannot rename the staged file")
+    renamed()
     syncDir(dir)
   }
 
   @Synchronized
   fun list(): List<String> = stagedIds(dir)
+
+  /** Whether the item is listed, asked of its own file: a listing that fails reads as empty. */
+  @Synchronized
+  fun holds(id: String): Boolean {
+    requireId(id)
+    return File(dir, "$id$BIN").exists()
+  }
 
   /** The same ids, least recently written first (an item staged again counts as new); ties by id. */
   @Synchronized
@@ -111,7 +125,7 @@ class StagingStore(
     for (name in listOf("$id$BIN", "$id.tmp")) {
       val file = File(dir, name)
       // delete() cannot tell a missing file from one it failed to remove.
-      if (!file.delete() && file.exists()) throw IOException("cannot delete a staged file")
+      if (!delete(file) && file.exists()) throw IOException("cannot delete a staged file")
     }
   }
 

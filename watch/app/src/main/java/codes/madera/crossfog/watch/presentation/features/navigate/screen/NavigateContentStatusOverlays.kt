@@ -46,7 +46,6 @@ internal fun RecordingStatusMessageChip(
         lineHeight = 15.sp,
         fontWeight = FontWeight.SemiBold,
         textAlign = TextAlign.Center,
-        maxLines = 1,
     )
 }
 

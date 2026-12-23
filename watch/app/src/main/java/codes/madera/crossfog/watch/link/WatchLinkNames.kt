@@ -7,6 +7,7 @@ internal object WatchLinkNames {
     const val LINK_DIR = "link"
     const val PIN_FILE = "pin.v1"
     const val LEDGER_FILE = "ledger.v1"
+    const val UNQUEUED_FILE = "unqueued.v1"
     const val IDENTITY_ALIAS = "crossfog.link.watch.v1"
     const val ROUTES_PREFS = "link_routes"
     const val ROUTE_FILE_PREFIX = "route-"

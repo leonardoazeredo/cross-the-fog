@@ -15,4 +15,5 @@ internal object StoredNames {
   const val LINK_DIR = "link"
   const val LINK_PIN_FILE = "pin.v1"
   const val LINK_LEDGER_FILE = "ledger.v1"
+  const val LINK_SET_ASIDE_FILE = "set-aside.v1"
 }

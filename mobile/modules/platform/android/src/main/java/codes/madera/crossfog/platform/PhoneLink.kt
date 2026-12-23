@@ -8,7 +8,9 @@ import java.io.File
  * The phone's half of the link over its stores, built once per process: what the page asks of it
  * ([state]), the route queue and the activity sink a transport session will use ([routes], [sink]),
  * and the session's close and refusal handler ([events]). [emit] carries a named event to the page; an event holds
- * only ids, a revision or the two link-status flags, never a scanned code, a key or a pin.
+ * only ids, a revision or the two link-status flags, never a scanned code, a key or a pin. `routeSetAside` says
+ * a route will not be offered to the watch until the page queues it again: it was moved aside, or could not be
+ * and stays in the outbox.
  */
 internal class PhoneLink(
   staging: StagingStore,
@@ -16,6 +18,7 @@ internal class PhoneLink(
   linkDir: File,
   syncDir: (File) -> Unit,
   identityPresent: () -> Boolean,
+  log: (String) -> Unit,
   emit: (name: String, payload: Map<String, Any?>) -> Unit,
 ) {
   private val ledger = ItemLedger(FileLedgerStore(linkDir, syncDir), ItemKind.ROUTE)
@@ -24,7 +27,7 @@ internal class PhoneLink(
     emit("linkStatus", mapOf("paired" to status.paired, "reachable" to status.reachable))
   })
 
-  val routes = OutboxRoutes(outbox, ledger) { id, revision ->
+  val routes = OutboxRoutes(outbox, ledger, SetAsideCounts(linkDir, syncDir), log) { id, revision ->
     emit("routeSaved", mapOf("routeId" to id, "revision" to revision))
   }
 

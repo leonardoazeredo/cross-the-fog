@@ -58,7 +58,7 @@ Version 1, in `codes.madera.crossfog.link`:
 |---|---|---|---|
 | Idle | ready, `wake()`, or a route delivered; queue empty | Idle | none |
 | Idle | the same, a route queued | Offered | read it from the store, write `routeOffer`, start the wait |
-| Idle | the same, and the first queued is the route refused in this session (same id and revision) | Idle | none: nothing behind it is sent until the app sets it aside |
+| Idle | the same, and the first queued is the route refused in this session (same id and revision) | Idle | none: nothing behind it is sent until the app sets it aside or stops offering it |
 | Offered | `routeSaved` with the offered id and revision | Idle | `markDelivered(id, revision)` (compare and mark in the store); send the next route |
 | Offered | the same, and `markDelivered` throws | Closed `STORE_FAILED` | the route stays queued |
 | Idle, Offered | `routeSaved` for another id or revision, a second one, or one with nothing offered | Closed `UNEXPECTED_MESSAGE` | the store is not touched |
@@ -125,7 +125,7 @@ On Android (phone emulator, API 36) `KeystoreIdentityTest` and `KeystoreSessionT
 
 `ItemLedger` keeps a queue moving past an item that fails every session, with ids and counts only (bounded, persisted through a `LedgerStore`):
 
-- A definite local failure of an own item (`STORE_FAILED`, `UNSENDABLE_ITEM`) three times with no confirmation between gives `SetAside`: the app takes the item out of the queue without deleting it and tells the user.
+- A definite local failure of an own item (`STORE_FAILED`, `UNSENDABLE_ITEM`) three times with no confirmation between gives `SetAside`: the app takes the item out of the queue without deleting it and tells the user. Where the move itself fails, the phone stops offering the route at once and tells the user.
 - An unconfirmed end with an own item in flight (timeout, closed peer, cut frame, truncated TLS: all things a weak radio does) three times with no confirmation between gives `Demoted`: `prefer(queued)` offers every other item first. The item is still retried and nothing is parked; a confirmation (`confirmed`) resets it.
 
 The apps' queues call `prefer` with the queued ids in order and offer the id it returns.
@@ -136,8 +136,8 @@ The apps' queues call `prefer` with the queued ids in order and offer the id it 
 
 - A store or sink signals it by throwing `ItemRefusedException(reason)`. Any other throw is a failure of the store (disk, key, I/O): nothing is sent, the session closes with `STORE_FAILED` and the item is kept and retried, as before. A receiver that is merely broken must never make the sender give an item up.
 - The receiver writes `itemRefused` instead of `routeSaved` / `activityStored` and the session stays open, so the other direction's item in flight is not cut.
-- The sender takes it only in a ready session, for its own kind and the id outstanding; anything else is `UNEXPECTED_MESSAGE`. It ends the wait for a confirmation, calls `LinkEvents.itemRefused(Refusal)` (the item, the reason and, for a route, the revision that was offered) and sends the next item. The app answers with `ItemLedger.onRefused(item)`, which is `SetAside` at once with no count, and takes the item out of its queue without deleting it; a route only if the queued copy still has `Refusal.revision`. The endpoint does not offer the same id and revision again in the same session whatever the app did. If the app's call throws (it could not set the item aside), the session closes `STORE_FAILED` naming the item, which stays queued and is offered again next session.
-- What still ends in `STORE_FAILED` every session: an item the receiver cannot store for a reason it cannot call content, and an app that cannot set a refused item aside. That stays keep-and-retry (the owner's decision on #430: the watch keeps the walk), and demotion helps only when something else is queued behind it in the same direction.
+- The sender takes it only in a ready session, for its own kind and the id outstanding; anything else is `UNEXPECTED_MESSAGE`. It ends the wait for a confirmation, calls `LinkEvents.itemRefused(Refusal)` (the item, the reason and, for a route, the revision that was offered) and sends the next item. The app answers with `ItemLedger.onRefused(item)`, which is `SetAside` at once with no count, and takes the item out of its queue without deleting it; a route only if the queued copy still has `Refusal.revision`. The endpoint does not offer the same id and revision again in the same session whatever the app did. If the app's call throws (it could not set the item aside), the session closes `STORE_FAILED` naming the item, which stays queued and is offered again next session. An app may stop offering a refused item it cannot set aside, so that the items behind it go out: the phone does so for a route after three failed tries, and its call does not throw on the third.
+- What still ends in `STORE_FAILED` every session: an item the receiver cannot store for a reason it cannot call content, and an app that cannot set a refused item aside and goes on offering it (the phone stops after three failed tries, so the routes behind it go out). That stays keep-and-retry (the owner's decision on #430: the watch keeps the walk), and demotion helps only when something else is queued behind it in the same direction.
 
 ## JSON
 
