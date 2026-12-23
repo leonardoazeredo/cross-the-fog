@@ -189,26 +189,6 @@ class PhoneLinkStoresTest {
   }
 
   @Test
-  fun aFailedReleaseIsAnErrorAndReportsAndConfirmsNothing() {
-    val l = ledger()
-    val r = routes(ledger = l)
-    r.queue(a, routeJson(a))
-    r.queue(b, routeJson(b))
-    File(outboxDir, "$a.bin").setLastModified(1_000_000)
-    File(outboxDir, "$b.bin").setLastModified(2_000_000)
-    repeat(3) { l.onClosed(unconfirmed(a)) }
-    val route = outboxStore().read(a)!!.let { Frames.parseRouteOffer(it) }
-    // the file reads fine, but the release then cannot delete the temporary name: a directory with content
-    File(outboxDir, "$a.tmp").mkdir()
-    File(outboxDir, "$a.tmp/x").writeText("x")
-    val countsBefore = ledgerStore.text
-    assertThrows(java.io.IOException::class.java) { r.markDelivered(a, route.revision) }
-    assertTrue(saved.isEmpty())
-    // a delivery that did not finish resets nothing: a keeps its counts
-    assertEquals(countsBefore, ledgerStore.text)
-  }
-
-  @Test
   fun aRouteThatCannotBeOpenedWhenItIsConfirmedIsNotMarkedDeliveredAndDoesNotThrow() {
     val r = routes()
     r.queue(a, routeJson(a))
@@ -314,13 +294,13 @@ class PhoneLinkStoresTest {
     // reading the file fails with an I/O error, not a parse error
     File(outboxDir, "$a.bin").delete()
     File(outboxDir, "$a.bin").mkdir()
-    assertNull(r.setAside(a))
+    assertNull(r.setAside(a).revision)
     assertTrue(File(outboxDir, "aside/$a.bin").exists())
   }
 
   @Test
   fun settingAsideARouteThatIsGoneIsNotAnError() {
-    assertNull(routes().setAside(a))
+    assertNull(routes().setAside(a).revision)
   }
 
   @Test
@@ -328,14 +308,14 @@ class PhoneLinkStoresTest {
     val r = routes()
     r.queue(a, routeJson(a))
     val revision = r.nextQueued()!!.revision
-    assertEquals(revision, r.setAside(a))
+    assertEquals(revision, r.setAside(a).revision)
   }
 
   @Test
   fun settingAsideARouteThatCannotBeOpenedStillMovesItAndReturnsNoRevision() {
     val r = routes()
     outboxStore().stage(a, "not json".toByteArray())
-    assertNull(r.setAside(a))
+    assertNull(r.setAside(a).revision)
     assertEquals(emptyList<String>(), outboxStore().list())
     assertTrue(File(outboxDir, "aside/$a.bin").isFile)
   }

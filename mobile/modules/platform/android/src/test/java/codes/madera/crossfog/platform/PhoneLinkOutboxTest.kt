@@ -30,19 +30,23 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-/** The phone's link over its real stores, against a real watch endpoint that refuses some routes. */
-class PhoneLinkSetAsideTest {
+/** The phone's link over its real stores, against a real watch endpoint. */
+class PhoneLinkOutboxTest {
   @get:Rule val tmp = TemporaryFolder()
 
   private val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
   private val a = "0b6b7a6e-4a53-4d6e-9a53-1f3f1d3a0001"
   private val b = "0b6b7a6e-4a53-4d6e-9a53-1f3f1d3a0002"
   private val emitted = mutableListOf<Pair<String, Map<String, Any?>>>()
+  private val logged = mutableListOf<String>()
   private var syncFails = false
+  /** Routes whose queued file cannot be deleted. */
+  private val undeletable = mutableSetOf<String>()
   private val outboxDir get() = File(tmp.root, "outbox")
   private val aside get() = File(outboxDir, "aside")
 
   private var stores = StagingStores()
+  private lateinit var outbox: StagingStore
   private lateinit var link: PhoneLink
 
   @Before
@@ -50,15 +54,21 @@ class PhoneLinkSetAsideTest {
     link = newLink()
   }
 
-  private fun outbox() = stores.forDir(outboxDir, StoreKind.OUTBOX, { key }) { if (syncFails) throw IOException("sync") }
+  private fun newOutbox() = StagingStore(
+    outboxDir,
+    key,
+    StoreKind.OUTBOX,
+    syncDir = { if (syncFails) throw IOException("sync") },
+    delete = { it.name.removeSuffix(".bin") !in undeletable && it.delete() },
+  )
 
   private fun newLink() = PhoneLink(
     staging = stores.forDir(File(tmp.root, "staging"), StoreKind.STAGING, { key }, {}),
-    outbox = outbox(),
+    outbox = newOutbox().also { outbox = it },
     linkDir = File(tmp.root, "link"),
     syncDir = {},
     identityPresent = { true },
-    log = {},
+    log = { logged += it },
   ) { name, payload -> emitted += name to payload }
 
   private fun restart() {
@@ -199,7 +209,7 @@ class PhoneLinkSetAsideTest {
     assertEquals(emptyList<CloseReason>(), session().closes)
     assertEquals(listOf(notice(a)), setAsides())
     // Staged through the store: queue() would clear the count this test checks.
-    outbox().stage(a, routeJson(a, "<gpx>$a</gpx>"))
+    outbox.stage(a, routeJson(a, "<gpx>$a</gpx>"))
     blockTheMove()
     repeat(2) { assertFails(session()) }
     assertEquals(listOf(notice(a)), setAsides())
@@ -250,5 +260,182 @@ class PhoneLinkSetAsideTest {
     repeat(2) { runCatching { link.events.itemRefused(refusal) } }
     link.events.itemRefused(refusal)
     assertEquals(listOf(notice(a, "<gpx/>")), setAsides())
+  }
+
+  // ---- a confirmed route that cannot be deleted
+
+  private fun saved(id: String, gpx: String = "<gpx>$id</gpx>") =
+    "routeSaved" to mapOf<String, Any?>("routeId" to id, "revision" to Revision.of(gpx))
+
+  private fun deliver() = session(refuse = emptySet())
+
+  private fun file(id: String) = File(outboxDir, "$id.bin")
+
+  private fun ledgerText() = File(tmp.root, "link/ledger.v1").readText()
+
+  private fun closeAs(reason: CloseReason, id: String) = repeat(3) {
+    val item = ItemRef(ItemKind.ROUTE, id)
+    link.events.closedWith(CloseInfo(reason, item.takeIf { reason == CloseReason.STORE_FAILED }, item))
+  }
+
+  private fun assertLogged(line: String) {
+    assertTrue("logged $logged", logged.isNotEmpty())
+    assertEquals(setOf(line), logged.toSet())
+  }
+
+  @Test
+  fun aConfirmedRouteThatCannotBeDeletedIsDeliveredAndTheNextGoesOutInTheSameSession() {
+    queue(a, 1)
+    queue(b, 2)
+    closeAs(CloseReason.TIMEOUT, a)
+    closeAs(CloseReason.TIMEOUT, b)
+    undeletable += a
+    val s = deliver()
+    assertEquals(listOf(a, b), s.offered)
+    assertEquals(emptyList<CloseReason>(), s.closes)
+    assertEquals(listOf(saved(a), saved(b)), emitted)
+    assertTrue("told confirmed: $a", a !in ledgerText())
+    assertLogged("confirmed route not deleted: IOException")
+  }
+
+  @Test
+  fun aRouteWhoseDeleteKeepsFailingIsNotOfferedAgainAndIsGoneOnceTheDeleteWorks() {
+    queue(a, 1)
+    undeletable += a
+    deliver()
+    repeat(3) { assertEquals(emptyList<String>(), deliver().offered) }
+    assertEquals(listOf(saved(a)), emitted)
+    assertTrue(file(a).isFile)
+    undeletable.clear()
+    assertEquals(emptyList<String>(), deliver().offered)
+    assertTrue(!file(a).exists())
+    assertEquals(listOf(saved(a)), emitted)
+  }
+
+  @Test
+  fun aRouteQueuedAgainWhileItsDeleteIsPendingIsOfferedAndNeverDeletedFirst() {
+    for (gpx in listOf("<gpx>edited</gpx>", "<gpx>$a</gpx>")) {
+      for (deleteWorksAgain in listOf(false, true)) {
+        val case = "$gpx, delete works again: $deleteWorksAgain"
+        undeletable += a
+        queue(a, 1)
+        deliver()
+        emitted.clear()
+        queue(a, 1, gpx)
+        if (deleteWorksAgain) undeletable.clear()
+        val s = deliver()
+        assertEquals(case, listOf(a), s.offered)
+        assertEquals(case, listOf(saved(a, gpx)), emitted)
+        undeletable.clear()
+        deliver()
+        assertTrue(case, !file(a).exists())
+      }
+    }
+  }
+
+  @Test
+  fun aPendingDeleteRacingARequeueNeverLosesTheNewCopy() {
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+    try {
+      repeat(200) { n ->
+        queue(a, 1, "<gpx>rev1-$n</gpx>")
+        undeletable += a
+        link.routes.markDelivered(a, link.routes.nextQueued()!!.revision)
+        undeletable.clear()
+        val go = java.util.concurrent.CountDownLatch(1)
+        val edit = pool.submit { go.await(); queue(a, 2, "<gpx>rev2-$n</gpx>") }
+        val offer = pool.submit { go.await(); link.routes.nextQueued() }
+        go.countDown()
+        edit.get()
+        offer.get()
+        assertEquals("<gpx>rev2-$n</gpx>", link.routes.nextQueued()?.gpx)
+      }
+    } finally {
+      pool.shutdownNow()
+    }
+  }
+
+  @Test
+  fun aNewInstanceOffersAnUndeletedRouteAgainAndNeverSetsItAside() {
+    queue(a, 1)
+    undeletable += a
+    deliver()
+    repeat(3) {
+      restart()
+      val s = deliver()
+      assertEquals(listOf(a), s.offered)
+      assertEquals(emptyList<CloseReason>(), s.closes)
+    }
+    assertEquals(List(4) { saved(a) }, emitted)
+  }
+
+  // ---- a set-aside that fails as a session closes
+
+  @Test
+  fun aRouteTheLedgerSetsAsideIsAnnouncedOnceAndTheNextGoesOut() {
+    queue(a, 1)
+    queue(b, 2)
+    closeAs(CloseReason.STORE_FAILED, a)
+    assertEquals(listOf(b), deliver().offered)
+    assertEquals(listOf(notice(a), saved(b)), emitted)
+  }
+
+  @Test
+  fun aRouteTheLedgerCannotMoveIsGivenUpAndToldOnceAlsoAfterARestart() {
+    queue(a, 1)
+    queue(b, 2)
+    blockTheMove()
+    closeAs(CloseReason.STORE_FAILED, a)
+    assertTrue(file(a).isFile)
+    assertEquals(listOf(notice(a)), emitted)
+    assertEquals(listOf(b), deliver().offered)
+    restart()
+    assertEquals(emptyList<String>(), deliver().offered)
+    assertEquals(listOf(notice(a), saved(b)), emitted)
+    assertTrue(file(a).isFile)
+    assertLogged("route set-aside failed: IOException")
+  }
+
+  @Test
+  fun aRouteThatMovedBeforeTheSyncFailedIsAnnouncedOnceAndItsCountsAreForgotten() {
+    queue(a, 1)
+    queue(b, 2)
+    syncFails = true
+    closeAs(CloseReason.STORE_FAILED, a)
+    assertEquals(listOf(notice(a)), emitted)
+    assertTrue(File(aside, "$a.bin").isFile)
+    assertTrue(a !in ledgerText())
+    syncFails = false
+    assertEquals(listOf(b), deliver().offered)
+    assertEquals(listOf(notice(a), saved(b)), emitted)
+    assertLogged("route set-aside failed: IOException")
+  }
+
+  @Test
+  fun aNewRevisionQueuedRightAfterAFailedSetAsideIsOffered() {
+    for (moveFails in listOf(true, false)) {
+      queue(a, 1)
+      if (moveFails) blockTheMove() else syncFails = true
+      closeAs(CloseReason.STORE_FAILED, a)
+      syncFails = false
+      emitted.clear()
+      queue(a, 1, "<gpx>edited-$moveFails</gpx>")
+      assertEquals(listOf(a), deliver().offered)
+      assertEquals(listOf(saved(a, "<gpx>edited-$moveFails</gpx>")), emitted)
+      aside.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun aGivenUpRouteQueuedAgainStartsWithFreshLedgerCounts() {
+    queue(a, 1)
+    blockTheMove()
+    closeAs(CloseReason.STORE_FAILED, a)
+    emitted.clear()
+    queue(a, 1)
+    val item = ItemRef(ItemKind.ROUTE, a)
+    link.events.closedWith(CloseInfo(CloseReason.STORE_FAILED, item, item))
+    assertEquals(emptyList<Any>(), emitted)
+    assertEquals(listOf(a), deliver().offered)
   }
 }
