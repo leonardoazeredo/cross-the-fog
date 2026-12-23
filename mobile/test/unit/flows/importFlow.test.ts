@@ -153,6 +153,24 @@ describe("import flow verdicts", () => {
   });
 });
 
+describe("a bad import whose page cannot be reloaded", () => {
+  it("says why, ends busy and reloads no second time", async () => {
+    let calls = 0;
+    const { flow, busy, notified, queued, remounts } = setup({}, async () => {
+      if (++calls === 2) await fail();
+    });
+    await flow.pick();
+
+    await flow.loaded(LOADED_BAD);
+
+    expect(notified).toEqual([COPY.notABackup]);
+    expect(queued).toEqual([]);
+    expect(remounts()).toBe(2);
+    expect(busy.at(-1)).toBe(false);
+    expect(flow.active()).toBe(false);
+  });
+});
+
 describe("import flow failures", () => {
   it("drops the copy, reloads the previous fog and says so once when the good copy cannot be promoted", async () => {
     const discarded: string[] = [];

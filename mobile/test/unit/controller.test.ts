@@ -588,6 +588,50 @@ it("RF2: queued share is processed after a bad import", async () => {
   expect(h.remounts.count).toBeGreaterThanOrEqual(2);
 });
 
+it.each([
+  ["a load with damaged tiles", { ok: true, tiles: 2, corrupt: 1 }, COPY.damagedTiles(1)],
+  ["a failed load", { ok: false, reason: "noTiles" }, COPY.notABackup],
+] as const)(
+  "puts the saved fog back and says why before it asks about a queued share (%s)",
+  async (_what, verdict, text) => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    const pick = deferred<SourceFile | null>();
+    h.pickFile.mockReturnValueOnce(pick.promise);
+    const pickMsg = h.c.onWebMessage(pickBackup);
+    await h.c.onIncoming({ uri: cSrc, name: "c.zip" });
+    pick.resolve({ uri: bSrc, name: "b.zip" });
+    await pickMsg;
+    await h.c.onWebMessage(ready);
+    const answer = deferred<boolean>();
+    let atQuestion: { pending: unknown; remounts: number } | null = null;
+    h.confirmReplace.mockImplementationOnce(async () => {
+      atQuestion = { pending: await h.store.pending(), remounts: h.remounts.count };
+      return answer.promise;
+    });
+    h.sent.length = 0;
+
+    const loaded = h.c.onWebMessage({ v: 1, type: "loaded", fingerprint: sha(B), ...verdict });
+    await vi.waitFor(() => expect(atQuestion).not.toBeNull());
+    // the copy is dropped and the page reloaded before the question
+    expect(atQuestion).toEqual({ pending: null, remounts: 2 });
+    await h.c.onWebMessage(ready);
+    expect(h.sent.find((m) => m.type === "reload")).toMatchObject({
+      role: "current",
+      fingerprint: sha(A),
+    });
+    expect(noNotice(h)).toEqual([{ v: 1, type: "notice", text }]);
+
+    h.sent.length = 0;
+    answer.resolve(true);
+    await loaded;
+    await h.c.onWebMessage(ready);
+    expect(h.sent.find((m) => m.type === "reload")).toMatchObject({ fingerprint: sha(C) });
+    expect(noNotice(h)).toEqual([]);
+  },
+);
+
 it("clearSavedFog during an active import is ignored", async () => {
   const h = createHarness();
   await saveToStore(h.store, aSrc, "a.zip");
