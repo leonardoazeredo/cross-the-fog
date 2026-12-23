@@ -456,7 +456,8 @@ internal fun fitColumns(
     var textScale = 1f
     while (true) {
         val needed = columnWidths(textScale).map { it + gap }.toMutableList()
-        needed[1] += (spanWidth(textScale) - needed[0] - needed[1]).coerceAtLeast(0f)
+        // Each column is floored below, which takes up to a pixel from each of the two under the span.
+        needed[1] += (spanWidth(textScale) + gap - needed[0] - needed[1]).coerceAtLeast(0f)
         val spare = available - needed.sum()
         if (spare >= 0f) return ColumnFit(textScale, needed.map { floor(it + spare / needed.size) })
         if (textScale - TEXT_SCALE_STEP < MIN_TEXT_SCALE) {

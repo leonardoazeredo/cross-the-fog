@@ -66,4 +66,30 @@ class GpxInspectionColumnFitTest {
         assertTrue(fit.widths[0] + fit.widths[1] >= 210f)
         assertTrue(fit.widths.sum() <= 300f)
     }
+
+    // Every width is floored to a pixel, at densities whose 3 dp gap is not a whole number of pixels.
+    @Test
+    fun flooringTheColumnsLeavesEveryTextAndTheSpannedHeaderTheirWidth() {
+        val densities = listOf(1.75f, 2f, 2.125f, 2.25f, 2.625f)
+        val texts = listOf(61.3f, 35.7f, 48.2f, 52.9f)
+        for (density in densities) {
+            // Up to a span that fills the row, where no spare width makes up for the flooring.
+            for (step in 0..350) {
+                val span = 90f + step * 0.37f
+                val fit =
+                    fitColumns(
+                        available = 300f,
+                        weights = List(texts.size) { 1f },
+                        gap = 3f * density,
+                        columnWidths = { scale -> texts.map { it * scale } },
+                        spanWidth = { scale -> span * scale },
+                    )
+
+                val message = "density $density, span $span: $fit"
+                assertTrue(message, fit.widths[0] + fit.widths[1] >= span * fit.textScale)
+                assertTrue(message, texts.indices.all { fit.widths[it] >= texts[it] * fit.textScale })
+                assertTrue(message, fit.widths.sum() <= 300f)
+            }
+        }
+    }
 }
