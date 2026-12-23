@@ -4,6 +4,7 @@ import android.content.res.Resources
 import android.location.Location
 import android.os.PowerManager
 import android.os.SystemClock
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import codes.madera.crossfog.watch.R
@@ -2184,7 +2185,8 @@ class TraceRecordingViewModel(
             if (saveResult.isSuccess) {
                 val saveInfo = saveResult.getOrNull()
                 syncManager.requestGpxSync()
-                _uiState.value = TraceRecordingUiState(message = resources.getString(R.string.recording_rec_saved))
+                val savedMessage = recordingSavedMessage(queued = saveInfo?.queued != false)
+                _uiState.value = TraceRecordingUiState(message = resources.getString(savedMessage))
                 syncRecordingProgressVibrationTimer()
                 draftPersistMutex.withLock { draftStore.clear() }
                 DebugTelemetry.log(
@@ -3552,6 +3554,11 @@ private const val AUTO_PAUSE_BIKE_RESUME_DISTANCE_M = 30f
 private const val AUTO_PAUSE_HIKE_RESUME_DISTANCE_M = 15f
 private const val AUTO_PAUSE_ACCURACY_RADIUS_FACTOR = 1.2f
 private const val AUTO_PAUSE_ACCURACY_RESUME_FACTOR = 1.5f
+
+/** What a save says, given whether the walk is in the watch's outbox. */
+@StringRes
+internal fun recordingSavedMessage(queued: Boolean): Int =
+    if (queued) R.string.recording_rec_saved else R.string.recording_rec_saved_not_queued
 
 private data class RecordingSaveInfo(
     val fileName: String,
