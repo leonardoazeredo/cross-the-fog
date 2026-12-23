@@ -226,4 +226,18 @@ class TlsSessionTest {
     n.watch.session.close()
     assertThrows(java.io.IOException::class.java) { n.watch.session.write(byteArrayOf(1)) }
   }
+
+  @Test
+  fun aWriteAfterThePeersCloseNotifyThrowsAndSendsNothing() {
+    val n = NormalRig()
+    n.rig.run()
+    n.watch.session.close()
+    n.rig.settle()
+    assertEquals(TlsEnd.CLEAN, n.phone.end)
+    // The end closed the transport, which would refuse the write by itself; only the session may here.
+    n.phone.out.closed = false
+    val writes = n.phone.out.writes
+    assertThrows(java.io.IOException::class.java) { n.phone.session.write(byteArrayOf(1)) }
+    assertEquals(writes, n.phone.out.writes)
+  }
 }

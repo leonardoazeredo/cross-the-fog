@@ -53,14 +53,24 @@ export function createSession(deps: SessionDeps): { onMessage(msg: NativeToWeb):
     transferred: boolean,
     bytes: Uint8Array,
   ): Promise<void> {
+    const damaged = outcome.ok ? outcome.corrupt : undefined;
     const loaded: WebToNative = outcome.ok
-      ? { v: 1, type: "loaded", fingerprint: meta.fingerprint, ok: true, tiles: outcome.tiles }
+      ? {
+          v: 1,
+          type: "loaded",
+          fingerprint: meta.fingerprint,
+          ok: true,
+          tiles: outcome.tiles,
+          ...(damaged && { corrupt: damaged }),
+        }
       : { v: 1, type: "loaded", fingerprint: meta.fingerprint, ok: false, reason: outcome.reason };
     send(loaded);
 
     if (outcome.ok) {
       status.showSaved({ name: meta.name, savedAt: meta.savedAt });
-      if (transferred) {
+      // The phone does not keep a damaged pending copy over a saved one, and the cache holds one entry: caching it
+      // would drop the saved copy's.
+      if (transferred && !(damaged && meta.role === "pending")) {
         await cache.putOnly(meta.fingerprint, bytes);
       }
     } else if (meta.role === "current") {

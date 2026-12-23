@@ -11,7 +11,7 @@ it("round-trips two entries through the page's unzip with names, bytes and order
   ];
   const out = loadUpstream().unzip(writeZip(entries));
   expect(out.map((e) => e.name)).toEqual(["Sync/b", "Sync/a"]);
-  expect(out.map((e) => [...e.data])).toEqual([
+  expect(out.map((e) => e.data && [...e.data])).toEqual([
     [1, 2, 3, 4],
     [255, 0, 255],
   ]);
@@ -31,7 +31,7 @@ it("keeps an empty file and a name outside ASCII", () => {
     ]),
   );
   expect(out.map((e) => e.name)).toEqual(["Sync/empty", "Sync/é"]);
-  expect(out[0]?.data.length).toBe(0);
+  expect(out[0]?.data?.length).toBe(0);
 });
 
 it("stores the CRC-32 of each entry", () => {
