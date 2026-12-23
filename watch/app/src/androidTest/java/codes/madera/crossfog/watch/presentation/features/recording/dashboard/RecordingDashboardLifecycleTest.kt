@@ -53,7 +53,9 @@ class RecordingDashboardLifecycleTest {
         composeRule.mainClock.autoAdvance = false
 
         composeRule.runOnIdle { expanded = true }
-        composeRule.mainClock.advanceTimeBy(100L)
+        // Closing early in the fade-in replaces its tween with a spring of about 190 ms, which is the
+        // exit tested here. After 500 ms that spring is still running at the check below.
+        composeRule.mainClock.advanceTimeBy(500L)
         composeRule.runOnIdle { expanded = false }
         composeRule.mainClock.advanceTimeBy(100L)
 
