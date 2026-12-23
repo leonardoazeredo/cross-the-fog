@@ -2,13 +2,17 @@ package codes.madera.crossfog.watch.link
 
 import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemLedger
+import codes.madera.crossfog.watch.BuildConfig
 import org.junit.Assert.assertEquals
+import org.json.JSONArray
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class RecordingOutboxHookTest {
     @get:Rule
@@ -16,24 +20,214 @@ class RecordingOutboxHookTest {
 
     private val logs = mutableListOf<String>()
 
-    private fun box(dirName: String = "outbox") = WatchOutbox(File(tmp.root, dirName), ItemLedger(MemoryLedger(), ItemKind.ACTIVITY), {})
+    private val outboxDir get() = File(tmp.root, "outbox")
+    private val linkDir get() = File(tmp.root, "link")
+
+    private fun box(syncDir: (File) -> Unit = {}) = WatchOutbox(outboxDir, ItemLedger(MemoryLedger(), ItemKind.ACTIVITY), syncDir)
+
+    private fun gpxBytes(name: String): ByteArray? = File(tmp.root, "gpx/$name").takeIf { it.isFile }?.readBytes()
+
+    private fun walks() = UnqueuedWalks(linkDir, {}, ::gpxBytes) { logs += it }
+
+    private fun hook(
+        outbox: () -> WatchOutbox,
+        walks: UnqueuedWalks = walks(),
+        version: String = "1.4.2",
+    ) = RecordingOutboxHook(walks, outbox, version) { logs += it }
+
+    /** Saves the file as the recorder does, then calls the hook. */
+    private fun RecordingOutboxHook.save(
+        name: String = "a.gpx",
+        text: String = "<gpx>a</gpx>",
+    ): Boolean {
+        val bytes = text.toByteArray()
+        File(tmp.root, "gpx").mkdirs()
+        File(tmp.root, "gpx/$name").writeBytes(bytes)
+        return onSaved(name, bytes, null)
+    }
+
+    private fun blockEntryWrites() = File(linkDir, "${WatchLinkNames.UNQUEUED_FILE}.tmp").mkdirs()
+
+    private fun entryId(): String = JSONArray(File(linkDir, WatchLinkNames.UNQUEUED_FILE).readText()).getJSONObject(0).getString("id")
+
+    /** An outbox that blocks the entries file once a walk has been renamed in, so the walk's removal fails. */
+    private fun boxThatBlocksTheRemoval() =
+        box(
+            syncDir = { dir ->
+                if (dir == outboxDir && outboxDir.list().orEmpty().any { it.endsWith(".json") }) blockEntryWrites()
+            },
+        )
 
     @Test
-    fun aSavedRecordingIsQueuedWithTheEncodersVersion() {
+    fun aSavedRecordingIsQueuedWithTheEncodersVersionAndLeavesNoEntry() {
         val box = box()
-        RecordingOutboxHook({ g, v -> box.add(g, v) }, "1.4.2") { logs += it }.onSaved("<gpx>a</gpx>".toByteArray())
+        val walks = walks()
+        assertTrue(hook({ box }, walks).save())
         val offer = box.next()!!
         assertEquals("1.4.2", offer.encoderVersion)
         assertEquals("<gpx>a</gpx>", offer.gpx)
+        assertEquals(0, walks.waiting { box })
+        assertEquals("[]", File(linkDir, WatchLinkNames.UNQUEUED_FILE).readText())
         assertTrue(logs.isEmpty())
     }
 
     @Test
-    fun aFailedOutboxWriteIsLoggedByClassAndNeverReachesTheRecording() {
+    fun aWalkTheFirstAddMissedIsQueuedOnceByARetryInTheSameRun() {
+        aWalkTheFirstAddMissed(restart = false)
+    }
+
+    @Test
+    fun aWalkTheFirstAddMissedIsQueuedOnceAfterARestart() {
+        aWalkTheFirstAddMissed(restart = true)
+    }
+
+    private fun aWalkTheFirstAddMissed(restart: Boolean) {
         // a file where the directory should be: every write fails
-        File(tmp.root, "outbox").writeText("in the way")
+        outboxDir.writeText("in the way")
+        val walks = walks()
         val box = box()
-        RecordingOutboxHook({ g, v -> box.add(g, v) }, "v") { logs += it }.onSaved("<gpx>a</gpx>".toByteArray())
+        assertFalse(hook({ box }, walks).save())
+        val id = entryId()
+        assertEquals(1, walks.waiting { box })
+        outboxDir.delete()
+        val laterWalks = if (restart) walks() else walks
+        val laterBox = if (restart) box() else box
+        laterWalks.retry { laterBox }
+        laterWalks.retry { laterBox }
+        assertEquals(1, laterBox.queuedCount())
+        val offer = laterBox.next()!!
+        assertEquals(listOf(id, "1.4.2", "<gpx>a</gpx>"), listOf(offer.activityId, offer.encoderVersion, offer.gpx))
+        assertEquals("[]", File(linkDir, WatchLinkNames.UNQUEUED_FILE).readText())
+    }
+
+    @Test
+    fun aWalkWhoseEntryStayedIsNotCountedNorQueuedAgainWhileTheOutboxHoldsIt() {
+        val box = boxThatBlocksTheRemoval()
+        val walks = walks()
+        assertTrue(hook({ box }, walks).save())
+        assertEquals(0, walks.waiting { box })
+        val id = entryId()
+        val queued = File(outboxDir, "$id.json")
+        queued.setLastModified(1_000)
+        walks().retry { box() }
+        assertEquals(1_000, queued.lastModified())
+        box().setAside(id)
+        walks().retry { box() }
+        assertEquals(0, box().queuedCount())
+        assertEquals(1, box().asideCount())
+    }
+
+    @Test
+    fun aConfirmedWalkWhoseEntryStayedIsSentAgainOnlyAfterARestartAndUnderTheSameId() {
+        val box = boxThatBlocksTheRemoval()
+        val walks = walks()
+        hook({ box }, walks).save()
+        val id = entryId()
+        box().delete(id)
+        walks.retry { box() }
+        assertEquals(0, box().queuedCount())
+        walks().retry { box() }
+        assertEquals(id, box().next()!!.activityId)
+        assertEquals(1, box().queuedCount())
+    }
+
+    @Test
+    fun aSyncThatThrowsAfterTheRenameStillAnswersIn() {
+        outboxDir.mkdirs()
+        val box = box(syncDir = { throw IOException("sync") })
+        val walks = walks()
+        assertTrue(hook({ box }, walks).save())
+        assertEquals(0, walks.waiting { box })
+        assertEquals("[]", File(linkDir, WatchLinkNames.UNQUEUED_FILE).readText())
+        assertEquals(listOf("IOException"), logs)
+    }
+
+    @Test
+    fun aLinkThatDoesNotBuildLeavesTheWalkCountedUntilARetryQueuesIt() {
+        val ledger = ItemLedger(MemoryLedger(), ItemKind.ACTIVITY)
+        val outbox = WatchOutbox(outboxDir, ledger, {})
+        var builds = false
+        val link = {
+            check(builds) { "no preferences" }
+            WatchLink(outbox, ledger, WatchRoutes(MemoryIndex(), { _, _ -> "" }, { false }, { true }), FilePinStore(linkDir, {}), { true })
+        }
+        val walks = walks()
+        assertFalse(createRecordingHook(walks, log = { logs += it }, link = link).save())
+        assertEquals(1, walks.waiting { link().outbox })
+        builds = true
+        walks.retry { link().outbox }
+        val offer = outbox.next()!!
+        assertEquals("<gpx>a</gpx>", offer.gpx)
+        assertEquals(BuildConfig.VERSION_NAME.trim().ifEmpty { "unknown" }.take(64), offer.encoderVersion)
+        assertEquals(0, walks.waiting { outbox })
+    }
+
+    @Test
+    fun aWalkWhoseEntryCannotBeWrittenIsStillQueued() {
+        blockEntryWrites()
+        val box = box()
+        val walks = walks()
+        assertTrue(hook({ box }, walks).save())
+        assertEquals(1, box.queuedCount())
+        assertEquals(0, walks.waiting { box })
+    }
+
+    @Test
+    fun aWalkThatFailsBothWritesIsCountedAndRetriedInTheSameRun() {
+        blockEntryWrites()
+        outboxDir.writeText("in the way")
+        val box = box()
+        val walks = walks()
+        assertFalse(hook({ box }, walks).save())
+        assertEquals(1, walks.waiting { box })
+        outboxDir.delete()
+        walks.retry { box }
+        assertEquals("<gpx>a</gpx>", box.next()!!.gpx)
+        assertEquals(0, walks.waiting { box })
+    }
+
+    @Test
+    fun aRecordingUnderANameWithAnEntryIsOneWalkUnderANewId() {
+        aNameUsedAgain(entryWritable = true, retryBeforeHook = false)
+    }
+
+    @Test
+    fun theSameWhenTheNewEntryCannotBeWrittenOverTheOldOne() {
+        aNameUsedAgain(entryWritable = false, retryBeforeHook = false)
+    }
+
+    @Test
+    fun theSameWhenARetryRunsBetweenTheSaveAndTheHook() {
+        aNameUsedAgain(entryWritable = true, retryBeforeHook = true)
+    }
+
+    private fun aNameUsedAgain(
+        entryWritable: Boolean,
+        retryBeforeHook: Boolean,
+    ) {
+        outboxDir.writeText("in the way")
+        val walks = walks()
+        val box = box()
+        hook({ box }, walks).save(text = "the old walk")
+        val oldId = entryId()
+        outboxDir.delete()
+        if (!entryWritable) blockEntryWrites()
+        val bytes = "the new walk".toByteArray()
+        File(tmp.root, "gpx/a.gpx").writeBytes(bytes)
+        if (retryBeforeHook) walks.retry { box }
+        assertTrue(hook({ box }, walks).onSaved("a.gpx", bytes, sha256Hex(bytes)))
+        walks.retry { box }
+        walks().retry { box }
+        assertEquals(1, box.queuedCount())
+        assertEquals("the new walk", box.next()!!.gpx)
+        assertNotEquals(oldId, box.next()!!.activityId)
+    }
+
+    @Test
+    fun aFailedOutboxWriteIsLoggedByClassAndNeverReachesTheRecording() {
+        outboxDir.writeText("in the way")
+        val box = box()
+        assertFalse(hook({ box }).save())
         assertEquals(1, logs.size)
         assertFalse(logs.single().contains("gpx"))
         assertFalse(logs.single().contains("outbox"))
@@ -41,55 +235,27 @@ class RecordingOutboxHookTest {
 
     @Test
     fun anUnexpectedThrowFromTheOutboxIsAlsoContainedAndLoggedByClass() {
-        val hook = RecordingOutboxHook({ _, _ -> throw IllegalStateException("secret place 48.1,11.5") }, "v") { logs += it }
-        hook.onSaved("<gpx>a</gpx>".toByteArray())
-        assertEquals(listOf("IllegalStateException"), logs)
+        assertFalse(hook({ throw IllegalStateException("secret place 48.1,11.5") }).save())
+        assertEquals(listOf("IllegalStateException", "IllegalStateException"), logs)
     }
 
     @Test
     fun anErrorFromBuildingTheLinkIsContainedToo() {
-        val hook = RecordingOutboxHook({ _, _ -> throw OutOfMemoryError("walk too big") }, "v") { logs += it }
-        hook.onSaved("<gpx>a</gpx>".toByteArray())
-        assertEquals(listOf("OutOfMemoryError"), logs)
-    }
-
-    @Test
-    fun aSavedRecordingReachesTheLinksOutboxThroughTheHookTheAppUses() {
-        val ledger = ItemLedger(MemoryLedger(), ItemKind.ACTIVITY)
-        val outbox = WatchOutbox(File(tmp.root, "outbox"), ledger, {})
-        val link =
-            WatchLink(
-                outbox = outbox,
-                ledger = ledger,
-                routes = WatchRoutes(MemoryIndex(), { _, _ -> "" }, { false }, { true }),
-                pins = FilePinStore(File(tmp.root, "link"), {}),
-                identityPresent = { true },
-            )
-        createRecordingHook(log = { logs += it }) { link }.onSaved("<gpx>a</gpx>".toByteArray())
-        val offer = outbox.next()!!
-        assertEquals("<gpx>a</gpx>", offer.gpx)
-        assertEquals(codes.madera.crossfog.watch.BuildConfig.VERSION_NAME.trim().ifEmpty { "unknown" }.take(64), offer.encoderVersion)
-        assertTrue(logs.isEmpty())
-    }
-
-    @Test
-    fun theLinkIsResolvedInsideTheGuardSoItsFirstBuildCannotFailTheSave() {
-        val hook = createRecordingHook(log = { logs += it }) { throw IllegalStateException("no preferences") }
-        hook.onSaved("<gpx>a</gpx>".toByteArray())
-        assertEquals(listOf("IllegalStateException"), logs)
+        assertFalse(hook({ throw OutOfMemoryError("walk too big") }).save())
+        assertEquals(listOf("OutOfMemoryError", "OutOfMemoryError"), logs)
     }
 
     @Test
     fun aBlankEncoderVersionStillQueuesTheWalk() {
         val box = box()
-        RecordingOutboxHook({ g, v -> box.add(g, v) }, "  ") { logs += it }.onSaved("<gpx>a</gpx>".toByteArray())
+        hook({ box }, version = "  ").save()
         assertEquals("unknown", box.next()!!.encoderVersion)
     }
 
     @Test
     fun anEncoderVersionOverTheLimitIsCutNotRefused() {
         val box = box()
-        RecordingOutboxHook({ g, v -> box.add(g, v) }, "v".repeat(100)) { logs += it }.onSaved("<gpx>a</gpx>".toByteArray())
+        hook({ box }, version = "v".repeat(100)).save()
         assertEquals(64, box.next()!!.encoderVersion.length)
     }
 }

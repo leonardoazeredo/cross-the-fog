@@ -150,6 +150,7 @@ internal class UnqueuedWalks(
         val walk = UnqueuedWalk(json.getString(FILE), json.getString(SHA256), json.getString(ID), json.getString(ENCODER))
         require(walk.fileName.isNotEmpty() && walk.fileName == File(walk.fileName).name)
         require(SHA_PATTERN.matches(walk.sha256) && WatchOutbox.ID_PATTERN.matches(walk.activityId))
+        require(walk.encoderVersion.length in 1..MAX_VERSION)
         return walk
     }
 
@@ -162,11 +163,12 @@ internal class UnqueuedWalks(
             writeFileAtomically(dir, WatchLinkNames.UNQUEUED_FILE, array.toString().toByteArray(Charsets.UTF_8), syncDir)
         }
 
-    private companion object {
-        const val FILE = "file"
-        const val SHA256 = "sha256"
-        const val ID = "id"
-        const val ENCODER = "encoder"
-        val SHA_PATTERN = Regex("[0-9a-f]{64}")
+    companion object {
+        const val MAX_VERSION = 64
+        private const val FILE = "file"
+        private const val SHA256 = "sha256"
+        private const val ID = "id"
+        private const val ENCODER = "encoder"
+        private val SHA_PATTERN = Regex("[0-9a-f]{64}")
     }
 }

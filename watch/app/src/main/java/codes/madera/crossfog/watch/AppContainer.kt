@@ -9,8 +9,10 @@ import codes.madera.crossfog.watch.data.repository.maps.theme.ExternalThemeStore
 import codes.madera.crossfog.watch.data.repository.maps.theme.ThemeRepository
 import codes.madera.crossfog.watch.data.repository.maps.theme.ThemeRepositoryImpl
 import codes.madera.crossfog.watch.domain.sensors.CompassViewModel
+import codes.madera.crossfog.watch.link.UnqueuedWalks
 import codes.madera.crossfog.watch.link.WatchLink
 import codes.madera.crossfog.watch.link.createRecordingHook
+import codes.madera.crossfog.watch.link.createUnqueuedWalks
 import codes.madera.crossfog.watch.link.createWatchLink
 import codes.madera.crossfog.watch.presentation.SyncManager
 import codes.madera.crossfog.watch.presentation.features.download.DownloadViewModel
@@ -66,7 +68,11 @@ class AppContainer(
         createWatchLink(applicationContext, gpxRepository)
     }
 
-    private val recordingOutboxHook = createRecordingHook { watchLink }
+    internal val unqueuedWalks: UnqueuedWalks by lazy {
+        createUnqueuedWalks(applicationContext, gpxRepository)
+    }
+
+    private val recordingOutboxHook by lazy { createRecordingHook(unqueuedWalks) { watchLink } }
 
     val mapRepository: MapRepositoryImpl by lazy {
         MapRepositoryImpl(applicationContext)

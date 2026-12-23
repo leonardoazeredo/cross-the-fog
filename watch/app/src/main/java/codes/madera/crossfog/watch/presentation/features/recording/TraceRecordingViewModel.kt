@@ -104,7 +104,7 @@ class TraceRecordingViewModel(
     private val elevationProvider: RecordingElevationProvider,
     private val draftStore: TraceRecordingDraftStore,
     private val runtimeDependencies: RecordingRuntimeDependencies = RecordingRuntimeDependencies(),
-    private val onRecordingSaved: (ByteArray) -> Unit = {},
+    private val onRecordingSaved: (fileName: String, gpx: ByteArray, sha256: String?) -> Boolean = { _, _, _ -> true },
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(TraceRecordingUiState())
     val uiState: StateFlow<TraceRecordingUiState> = _uiState.asStateFlow()
@@ -2145,13 +2145,14 @@ class TraceRecordingViewModel(
                             )
                         val gpxPersistStartedAtElapsedMs =
                             RecordingScreenOffDiagnostics.start()
-                        gpxRepository.saveGpxFileAtomic(
-                            fileName = fileName,
-                            inputStream = ByteArrayInputStream(bytes),
-                            onProgress = {},
-                            expectedSize = bytes.size.toLong(),
-                        )
-                        onRecordingSaved(bytes)
+                        val sha256 =
+                            gpxRepository.saveGpxFileAtomic(
+                                fileName = fileName,
+                                inputStream = ByteArrayInputStream(bytes),
+                                onProgress = {},
+                                expectedSize = bytes.size.toLong(),
+                            )
+                        val queued = onRecordingSaved(fileName, bytes, sha256)
                         RecordingScreenOffDiagnostics.stop(
                             activity = RecordingScreenOffActivity.GPX_PERSIST,
                             startedAtElapsedMs = gpxPersistStartedAtElapsedMs,
@@ -2177,7 +2178,7 @@ class TraceRecordingViewModel(
                             val activePaths = gpxRepository.getActiveGpxFiles().first()
                             gpxRepository.setActiveGpxFiles(activePaths + savedPath)
                         }
-                        RecordingSaveInfo(fileName = fileName, byteSize = bytes.size)
+                        RecordingSaveInfo(fileName = fileName, byteSize = bytes.size, queued = queued)
                     }
                 }
             if (saveResult.isSuccess) {
@@ -3555,6 +3556,7 @@ private const val AUTO_PAUSE_ACCURACY_RESUME_FACTOR = 1.5f
 private data class RecordingSaveInfo(
     val fileName: String,
     val byteSize: Int,
+    val queued: Boolean,
 )
 
 private fun isUsableLocation(location: Location): Boolean =
