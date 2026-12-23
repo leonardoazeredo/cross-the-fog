@@ -293,6 +293,7 @@
     this._suppressClick = true;
     const wp = this._insertAt(this._insertionIndex(latlng), latlng);
     this.stats = null; // the pins changed: routeCoords is the old route until the drop's reply
+    ++this._reqId; // a reply or late heights still in flight are for the old pins
     this._touch();
     this._emitWps();
     const map = this.map;

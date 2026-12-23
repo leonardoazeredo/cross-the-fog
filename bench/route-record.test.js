@@ -16,6 +16,19 @@ const stats = { km: 0.7, seconds: 520, ascent: 3.5, descent: 5 };
 
 function fresh(opts) { return new RouteTool(global.fakeMap(), opts || {}); }
 
+// a tool whose line can be grabbed and dropped through the handlers route.js puts on the map
+function grabbable(opts) {
+  const tool = fresh(opts);
+  const on = {};
+  tool.map.on = (ev, fn) => { on[ev] = fn; };
+  tool.map.latLngToLayerPoint = (ll) => ({ x: ll.lng, y: ll.lat });
+  tool.map.dragging = { disable() {}, enable() {} };
+  tool.grab = () => tool._grabLine(L.latLng(51.001, 13.705), null, false);
+  tool.drop = () => on.mouseup();
+  return tool;
+}
+const tick = () => new Promise((r) => setImmediate(r));
+
 // no route yet
 {
   const tool = fresh();
@@ -288,6 +301,55 @@ function fresh(opts) { return new RouteTool(global.fakeMap(), opts || {}); }
   const body = mainJs.slice(start, end);
   assert.match(body, /Elevation\.within\(elevation\.elevationAt\(coords\), HEIGHTS_WAIT_MS, \[\]\)/, "the heights wait is bounded");
   assert.match(body, /finally \{[\s\S]*route\.settleFixedRoute\(token\)/, "the route settles in the finally");
+
+  // a grab while a routing answer is pending: the answer is for the pins before the grab
+  {
+    const answers = [], stales = [];
+    const tool = grabbable({ routeWaypoints: (p, onProgress, stale) => { stales.push(stale); return new Promise((r) => answers.push(r)); } });
+    tool.setFixedRoute(pins, C, stats);
+    tool.reverse(); // asks for a route, which stays pending
+    tool.grab();
+    const replaced = stales[0]();
+    answers[0]({ coords: C, stats });
+    await tick();
+    assert.equal(tool.hasRoute(), false, "an answer landing mid-drag is not the route");
+    assert.equal(tool.routeRecord(), null);
+    assert.equal(replaced, true, "the grab tells the pending request to stop");
+    tool.drop();
+    answers[1]({ coords: C, stats });
+    await tick();
+    assert.ok(tool.routeRecord(), "the drop's own answer is");
+  }
+
+  // a grab while a suggestion's heights are pending; main.js refines, then settles whatever refine said
+  {
+    const tool = grabbable({ routeWaypoints: async () => ({ coords: C, stats }) });
+    const token = tool.setFixedRoute(pins, C, flatStats, { refining: true });
+    tool.grab();
+    assert.equal(tool.refineFixedRoute(token, C, stats), false, "heights landing mid-drag are refused");
+    assert.equal(tool.settleFixedRoute(token), false);
+    assert.equal(tool.hasRoute(), false);
+    assert.equal(tool.routeRecord(), null);
+    tool.drop();
+    await tick();
+    assert.ok(tool.routeRecord(), "the drop's own answer is a route");
+  }
+
+  // the same when the heights never come and only the settle arrives
+  {
+    let emits = 0;
+    const tool = grabbable({ onChange: () => { emits++; }, routeWaypoints: async () => ({ coords: C, stats }) });
+    const token = tool.setFixedRoute(pins, C, flatStats, { refining: true });
+    tool.grab();
+    const before = emits;
+    assert.equal(tool.settleFixedRoute(token), false, "a settle landing mid-drag settles nothing");
+    assert.equal(emits, before, "and reports no stats for the dragged pins");
+    assert.equal(tool.hasRoute(), false);
+    assert.equal(tool.routeRecord(), null);
+    tool.drop();
+    await tick();
+    assert.ok(tool.routeRecord());
+  }
 
   console.log("route-record.test.js ok");
 });
