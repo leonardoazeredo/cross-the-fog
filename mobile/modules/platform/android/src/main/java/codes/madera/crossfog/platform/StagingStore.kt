@@ -5,6 +5,7 @@ import codes.madera.crossfog.link.Ids
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
 import javax.crypto.AEADBadTagException
 import javax.crypto.SecretKey
 
@@ -56,7 +57,7 @@ class StagingStore(
   @Synchronized
   fun list(): List<String> = stagedIds(dir)
 
-  /** Whether the item is listed, asked of its own file: a listing that fails reads as empty. */
+  /** Whether the item is listed, asked of its own file: a listing can fail where that still answers. */
   @Synchronized
   fun holds(id: String): Boolean {
     requireId(id)
@@ -143,13 +144,20 @@ class StagingStore(
 /** Which directory a [StagingStore] serves; the name is part of every item's authenticated data. */
 enum class StoreKind(val aad: String) { STAGING("staging"), OUTBOX("outbox") }
 
-/** The ids of the `<id>.bin` items in `dir`, with no key: the same listing `list` returns. */
-internal fun stagedIds(dir: File): List<String> =
-  dir.listFiles().orEmpty()
+/**
+ * The ids of the `<id>.bin` items in `dir`, with no key: the same listing `list` returns. A directory that is
+ * there, or cannot be asked about, but cannot be listed throws, so it is not taken for an empty one.
+ */
+internal fun stagedIds(dir: File): List<String> {
+  // Not dir.exists(): that is also false when the question itself fails, as under a parent that cannot be searched.
+  val files = dir.listFiles()
+    ?: if (Files.notExists(dir.toPath())) return emptyList() else throw IOException("cannot list the staged items")
+  return files
     .map { it.name }
     .filter { it.endsWith(".bin") && UUID_ID.matches(it.removeSuffix(".bin")) }
     .map { it.removeSuffix(".bin") }
     .sorted()
+}
 
 /**
  * A staged item that is there but can never be read under this key: too large, tampered with, moved

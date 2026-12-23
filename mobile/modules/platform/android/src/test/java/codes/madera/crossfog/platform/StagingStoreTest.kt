@@ -198,6 +198,33 @@ class StagingStoreTest {
     assertEquals(listOf(a), s.list())
   }
 
+  private fun assertNotListed(s: StagingStore) {
+    for (listing in listOf(s::list, s::listOldestFirst)) {
+      val failure = assertThrows(IOException::class.java) { listing() }
+      assertFalse("names a path", failure.message!!.contains(tmp.root.name))
+    }
+  }
+
+  @Test
+  fun aFileWhereTheDirectoryBelongsIsNotAnEmptyStore() {
+    dir.writeText("x")
+    assertNotListed(store())
+  }
+
+  // Whether the directory is there cannot be asked either, which must not read as "not there".
+  @Test
+  fun aDirectoryUnderAParentThatCannotBeSearchedIsNotAnEmptyStore() {
+    val parent = tmp.newFolder("parent")
+    val s = StagingStore(File(parent, "staging"), key, StoreKind.STAGING, {})
+    s.stage(a, byteArrayOf(1))
+    check(parent.setExecutable(false))
+    try {
+      assertNotListed(s)
+    } finally {
+      parent.setExecutable(true)
+    }
+  }
+
   @Test
   fun theItemIsAnIvThenCiphertextAndTag() {
     store().stage(a, ByteArray(10))

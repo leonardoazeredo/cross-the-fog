@@ -129,7 +129,7 @@ class PhoneLinkOutboxTest {
   private class Session(val offered: List<String>, val closes: List<CloseReason>)
 
   /** One session, run until neither end has anything more to say. */
-  private fun session(refuse: Set<String> = setOf(a)): Session {
+  private fun session(refuse: Set<String> = setOf(a), walks: MutableList<String> = mutableListOf()): Session {
     val offered = mutableListOf<String>()
     val closes = mutableListOf<CloseReason>()
     val toWatch = Pipe()
@@ -155,9 +155,11 @@ class PhoneLinkOutboxTest {
         }
       },
       object : ActivityOutbox {
-        override fun next(): ActivityOffer? = null
+        override fun next(): ActivityOffer? = walks.firstOrNull()?.let { ActivityOffer(it, null, "1", "<gpx/>") }
 
-        override fun delete(activityId: String) = Unit
+        override fun delete(activityId: String) {
+          walks.remove(activityId)
+        }
       },
       object : LinkEvents {
         override fun ready() = Unit
@@ -368,6 +370,18 @@ class PhoneLinkOutboxTest {
     restart()
     assertEquals(emptyList<String>(), session().offered)
     assertEquals(listOf(notice(a)), setAsides())
+  }
+
+  @Test
+  fun aListingThatFailsDuringASessionLeavesItOpenForTheWatchsWalks() {
+    queue(a, 1)
+    val walks = mutableListOf(b)
+    val s = whileTheListingFails { session(refuse = emptySet(), walks = walks) }
+    assertEquals(emptyList<String>(), s.offered)
+    assertEquals(emptyList<CloseReason>(), s.closes)
+    assertEquals("the watch was told it is stored", emptyList<String>(), walks)
+    assertTrue(File(tmp.root, "staging/$b.bin").isFile)
+    assertLogged("queued routes not listed: IOException")
   }
 
   @Test
