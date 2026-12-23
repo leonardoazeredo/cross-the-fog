@@ -65,13 +65,14 @@ class LinkEmulatorRunTest {
         clean()
         assertNothingIsLeft()
       }
-      else -> inFixedWords {
-        clean()
-        try {
-          run()
-        } finally {
+      else -> {
+        val failed = runCatching {
           clean()
-        }
+          run()
+        }.exceptionOrNull()
+        val notCleaned = runCatching { clean() }.exceptionOrNull()
+        // The run's own failure is the news; the script checks what is left either way.
+        (failed ?: notCleaned)?.let { throw inFixedWords(it) }
       }
     }
   }
@@ -203,13 +204,10 @@ class LinkEmulatorRunTest {
 
   private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-  private fun inFixedWords(body: () -> Unit) {
-    try {
-      body()
-    } catch (e: Exception) {
-      val where = e.stackTrace.firstOrNull { it.className.startsWith(LinkEmulatorRunTest::class.java.name) }?.lineNumber
-      throw AssertionError("${e.javaClass.simpleName} at line $where")
-    }
+  private fun inFixedWords(thrown: Throwable): Throwable {
+    if (thrown is AssertionError) return thrown
+    val where = thrown.stackTrace.firstOrNull { it.className.startsWith(LinkEmulatorRunTest::class.java.name) }?.lineNumber
+    return AssertionError("${thrown.javaClass.simpleName} at line $where")
   }
 
   private companion object {

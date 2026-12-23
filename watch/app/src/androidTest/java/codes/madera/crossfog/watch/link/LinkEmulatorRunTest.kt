@@ -85,14 +85,14 @@ class LinkEmulatorRunTest {
             }
 
             else -> {
-                inFixedWords {
-                    clean()
-                    try {
-                        run()
-                    } finally {
+                val failed =
+                    runCatching {
                         clean()
-                    }
-                }
+                        run()
+                    }.exceptionOrNull()
+                val notCleaned = runCatching { clean() }.exceptionOrNull()
+                // The run's own failure is the news; the script checks what is left either way.
+                (failed ?: notCleaned)?.let { throw inFixedWords(it) }
             }
         }
     }
@@ -144,6 +144,7 @@ class LinkEmulatorRunTest {
 
         assertEquals("walks still queued", 0, link.outbox.queuedCount())
         assertEquals("walks set aside", 0, link.outbox.asideCount())
+        assertFalse("the confirmed walk's file is still there", link.outbox.holds(WALK_ID))
         val route = File(context.getDir("gpx", Context.MODE_PRIVATE), "${WatchLinkNames.ROUTE_FILE_PREFIX}$ROUTE_ID.gpx")
         assertTrue("the saved route is not the one the phone sent", route.isFile && route.readText() == track("route"))
     }
@@ -237,14 +238,10 @@ class LinkEmulatorRunTest {
         assertFalse("the identity is left", WatchKeystoreIdentity.exists(alias))
     }
 
-    @Suppress("TooGenericExceptionCaught", "SwallowedException")
-    private fun inFixedWords(body: () -> Unit) {
-        try {
-            body()
-        } catch (e: Exception) {
-            val where = e.stackTrace.firstOrNull { it.className.startsWith(LinkEmulatorRunTest::class.java.name) }?.lineNumber
-            throw AssertionError("${e.javaClass.simpleName} at line $where")
-        }
+    private fun inFixedWords(thrown: Throwable): Throwable {
+        if (thrown is AssertionError) return thrown
+        val where = thrown.stackTrace.firstOrNull { it.className.startsWith(LinkEmulatorRunTest::class.java.name) }?.lineNumber
+        return AssertionError("${thrown.javaClass.simpleName} at line $where")
     }
 
     private companion object {

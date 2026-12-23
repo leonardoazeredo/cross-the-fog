@@ -57,39 +57,49 @@ passed() {
     ! grep -q '^INSTRUMENTATION_STATUS_CODE: -' "$1" && grep -q '^INSTRUMENTATION_CODE: -1' "$1"
 }
 
-# Why a half failed: the first line of its failure, which the tests keep to fixed words and class names.
+# Why a half failed: the first line of its failure, which the tests keep to fixed words and class names. What adb and
+# `am` say can hold an argument or an address, so of theirs only the kind is given.
 why() {
   local text
-  text=$(tr -d '\r' <"$1" | sed -n -e 's/^INSTRUMENTATION_STATUS: stack=//p' -e 's/^INSTRUMENTATION_RESULT: shortMsg=/it crashed: /p' | head -1)
+  text=$(tr -d '\r' <"$1" | sed -n -E -e 's/^INSTRUMENTATION_STATUS: stack=//p' -e 's/^INSTRUMENTATION_RESULT: shortMsg=/it crashed: /p' \
+    -e 's/^INSTRUMENTATION_STATUS: Error=Unable to find instrumentation.*/its test APK is not installed/p' \
+    -e 's/^INSTRUMENTATION_(FAILED|ABORTED).*/Android could not run its test/p' \
+    -e 's/^(adb|error): .*(not found|no devices|offline|unauthorized).*/adb has lost the emulator/p' \
+    -e 's/^(adb|error): .*/adb failed/p' | head -1)
   echo "${text:-it gave no result}"
+}
+
+# Ends a half that still runs and removes its folder, on both.
+stop_and_clear() {
+  local ok=0
+  phone shell am force-stop "$PHONE_PKG" && phone shell run-as "$PHONE_PKG" rm -rf "$DIR" || ok=1
+  watch shell am force-stop "$WATCH_PKG" && watch shell run-as "$WATCH_PKG" rm -rf "$DIR" || ok=1
+  return $ok
 }
 
 finish() {
   local status=$? half left=""
   trap '' INT TERM HUP
-  [[ -n $WATCH_FORWARD ]] && watch forward --remove "tcp:$WATCH_FORWARD" >/dev/null
-  [[ -n $PHONE_FORWARD ]] && phone forward --remove "tcp:$PHONE_FORWARD" >/dev/null
+  [[ -z $WATCH_FORWARD ]] || watch forward --remove "tcp:$WATCH_FORWARD" >/dev/null 2>&1 || left+=" the forward to the watch."
+  [[ -z $PHONE_FORWARD ]] || phone forward --remove "tcp:$PHONE_FORWARD" >/dev/null 2>&1 || left+=" the forward to the phone."
   if [[ -n $STARTED ]]; then
     if [[ -z $PASSED ]]; then
       say "stopping both halves and removing what they made (about 10 s)"
       kill $PHONE_PID $WATCH_PID 2>/dev/null
-      phone shell am force-stop "$PHONE_PKG"
-      watch shell am force-stop "$WATCH_PKG"
-      # The folder first, by itself: the QR file must go also when the test that removes the rest cannot run.
-      phone shell run-as "$PHONE_PKG" rm -rf "$DIR"
-      watch shell run-as "$WATCH_PKG" rm -rf "$DIR"
+      # By itself first: the QR file must go also when the test that removes the rest cannot run.
+      stop_and_clear
       for half in phone watch; do instrument $half 60 clean >"$TMP/clean-$half"; done
     fi
     for half in phone watch; do
       instrument $half 60 check >"$TMP/check-$half"
       passed "$TMP/check-$half" || left+=" $half: $(why "$TMP/check-$half")."
     done
-    if [[ -n $left ]]; then
-      say "FAILED: something may be left:$left"
-      status=1
-    else
-      say "no forward, file, pin or key is left"
-    fi
+  fi
+  if [[ -n $left ]]; then
+    say "FAILED: something may be left:$left"
+    status=1
+  elif [[ -n $STARTED ]]; then
+    say "no forward, file, pin or key is left"
   fi
   rm -rf "$TMP"
   exit $status
@@ -153,6 +163,8 @@ await_file() {
 }
 
 STARTED=1
+# A killed run leaves its files, and its halves running: neither may be taken for this run's.
+stop_and_clear || die "clearing the folders of an earlier run; are both halves installed?"
 say "starting both halves (up to 45 s until each is ready)"
 instrument watch 240 run -e linkWatchPort "$WATCH_PORT" -e linkWatchForward "$WATCH_FORWARD" -e linkPhoneForward "$PHONE_FORWARD" >"$TMP/watch" &
 WATCH_PID=$!
@@ -164,8 +176,11 @@ await_file phone waiting-for-qr "it waits for the QR"
 say "pairing: handing the QR to the phone"
 # Under another name until it is whole.
 watch exec-out run-as "$WATCH_PKG" cat "$DIR/qr" |
-  phone shell -T "run-as $PHONE_PKG sh -c 'cat >$DIR/qr.part && mv $DIR/qr.part $DIR/qr'" >/dev/null 2>&1
-# A hand-over that failed shows in the halves, which say more than its exit status.
+  phone shell -T "run-as $PHONE_PKG sh -c 'cat >$DIR/qr.part && mv $DIR/qr.part $DIR/qr'" >/dev/null 2>&1 || {
+  # A half that has ended says more than this does.
+  check_halves
+  die "the QR did not reach the phone"
+}
 await_file phone listening "it listens"
 
 say "a normal session: telling the watch to dial"
