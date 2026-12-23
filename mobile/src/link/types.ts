@@ -24,7 +24,7 @@ export interface WatchLinkEvents {
   linkStatus: LinkStatus;
   /** `revision` is the one the watch saved; absent from a watch that sends none. */
   routeSaved: { routeId: string; revision?: string | undefined };
-  /** The route failed on the phone every time and left the queue without being deleted; the user sends it again. `revision` is the one that left, when it could be read. */
+  /** The phone no longer offers the route to the watch (it failed every time, or the watch refused it) and keeps its copy; the user sends it again. `revision` is that route's (or the one the watch refused), when known. */
   routeSetAside: { routeId: string; revision?: string | undefined };
 }
 

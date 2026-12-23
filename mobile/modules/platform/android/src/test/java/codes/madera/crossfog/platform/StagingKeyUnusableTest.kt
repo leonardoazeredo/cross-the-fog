@@ -52,7 +52,9 @@ class StagingKeyUnusableTest {
       "read" to { store -> store().read(id) },
       "release" to { store -> store().release(id) },
       "outbox.stage" to { store ->
-        val outbox = OutboxRoutes(store(), ItemLedger(FileLedgerStore(File(tmp.root, "link"), {}), ItemKind.ROUTE)) { _, _ -> }
+        val link = File(tmp.root, "link")
+        val ledger = ItemLedger(FileLedgerStore(link, {}), ItemKind.ROUTE)
+        val outbox = OutboxRoutes(store(), ledger, SetAsideCounts(link, {})) { _, _ -> }
         outbox.queue(id, route)
       },
     )
