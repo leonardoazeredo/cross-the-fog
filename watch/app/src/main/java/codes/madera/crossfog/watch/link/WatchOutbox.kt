@@ -26,6 +26,7 @@ internal class WatchOutbox(
     private val ledger: ItemLedger,
     private val syncDir: (File) -> Unit,
     private val deleteFile: (File) -> Boolean = File::delete,
+    private val log: (String) -> Unit = {},
 ) : ActivityOutbox {
     private val asideDir get() = File(dir, WatchLinkNames.ASIDE_DIR)
 
@@ -82,7 +83,12 @@ internal class WatchOutbox(
             } catch (e: Exception) {
                 false
             }
-        if (deleted || Files.notExists(file.toPath())) undeleted -= activityId else undeleted += activityId
+        if (deleted || Files.notExists(file.toPath())) {
+            undeleted -= activityId
+        } else if (undeleted.add(activityId)) {
+            // Once per walk, not per retry. A fixed line: the id and the file name stay out of the log.
+            log("a confirmed walk could not be deleted")
+        }
     }
 
     /** Moves a walk out of the queue without deleting it, and forgets its counts. */

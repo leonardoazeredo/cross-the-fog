@@ -28,7 +28,8 @@ class WatchOutboxTest {
         syncDir: (File) -> Unit = {},
         ledger: ItemLedger = ledger(),
         deleteFile: (File) -> Boolean = File::delete,
-    ) = WatchOutbox(dir, ledger, syncDir, deleteFile)
+        log: (String) -> Unit = {},
+    ) = WatchOutbox(dir, ledger, syncDir, deleteFile, log)
 
     private fun gpx(n: Int = 1) = "<gpx>walk $n</gpx>".toByteArray()
 
@@ -101,6 +102,17 @@ class WatchOutboxTest {
         fails = false
         assertNull(box.next())
         assertEquals(false, box.holds(ID_A))
+    }
+
+    @Test
+    fun aFailedDeleteIsLoggedOnceHoweverOftenItIsTriedAgain() {
+        val lines = mutableListOf<String>()
+        val box = outbox(deleteFile = { false }, log = { lines += it })
+        box.add(gpx(), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        repeat(3) { box.next() }
+        box.delete(ID_A)
+        assertEquals(listOf("a confirmed walk could not be deleted"), lines)
     }
 
     @Test
