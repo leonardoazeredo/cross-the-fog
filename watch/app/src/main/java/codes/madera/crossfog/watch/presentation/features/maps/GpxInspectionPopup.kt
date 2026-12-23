@@ -53,6 +53,8 @@ import codes.madera.crossfog.watch.presentation.ui.rememberWearAdaptiveSpec
 import codes.madera.crossfog.watch.presentation.ui.superscriptResourceText
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.math.sign
 
 private const val DragDismissPx = 55f
 
@@ -446,7 +448,7 @@ internal fun fitColumns(
     columnWidths: (textScale: Float) -> List<Float>,
     spanWidth: (textScale: Float) -> Float,
 ): ColumnFit {
-    val weighted = weights.map { floor(available * it / weights.sum()) }
+    val weighted = weightedWidths(available, weights)
     val unscaled = columnWidths(1f)
     if (unscaled.indices.all { unscaled[it] <= weighted[it] } && spanWidth(1f) <= weighted[0] + weighted[1]) {
         return ColumnFit(1f, weighted)
@@ -462,6 +464,17 @@ internal fun fitColumns(
         }
         textScale -= TEXT_SCALE_STEP
     }
+}
+
+// Rounds as Row does for weighted children, so that a table that fits is laid out to the same pixel.
+private fun weightedWidths(
+    available: Float,
+    weights: List<Float>,
+): List<Float> {
+    val widths = weights.map { (available * it / weights.sum()).roundToInt() }.toMutableList()
+    val remainder = available.roundToInt() - widths.sum()
+    repeat(abs(remainder)) { widths[it] += remainder.sign }
+    return widths.map { it.toFloat() }
 }
 
 private class MetricRow(
