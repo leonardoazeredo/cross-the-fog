@@ -48,10 +48,11 @@ internal class OutboxRoutes(
     val offer = Frames.parseRouteOffer(bytes)
     if (offer.routeId != id) throw FrameException("route id does not match")
     synchronized(store) {
-      // Cleared first: a stage that throws after its rename has still queued the new copy, which a pending
-      // delete must not remove and old counts must not give up.
+      // All cleared before the stage: one that throws after its rename has still queued the new copy, which a
+      // pending delete must not remove and old counts must not give up. The count comes first because clearing
+      // it throws when it cannot be written, and then nothing else may have been forgotten.
+      setAsides.clear(id)
       undeleted.remove(id)
-      setAsides.set(id, 0)
       ledger.forget(id)
       store.stage(id, bytes)
     }

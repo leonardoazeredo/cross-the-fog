@@ -103,6 +103,15 @@ class PhoneLinkOutboxTest {
     }
   }
 
+  /** A folder where the count file's temporary name belongs makes every write fail before its rename. */
+  private val countWrites get() = File(tmp.root, "link/set-aside.v1.tmp")
+
+  private fun blockCountWrites() = check(countWrites.mkdirs())
+
+  private fun unblockCountWrites() = check(countWrites.delete())
+
+  private fun queuedGpx() = Frames.parseRouteOffer(outbox.read(a)!!).gpx
+
   private class Pipe : ByteStream {
     private val pending = ByteArrayOutputStream()
 
@@ -292,11 +301,67 @@ class PhoneLinkOutboxTest {
   }
 
   @Test
+  fun aQueueThatCannotClearTheCountThrowsAndStagesNothingUntilItCan() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(3) { session() }
+    blockCountWrites()
+    repeat(2) { assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) } }
+    assertEquals("<gpx>$a</gpx>", queuedGpx())
+    assertEquals("still given up", emptyList<String>(), session().offered)
+    unblockCountWrites()
+    queue(a, 1, "<gpx>edited</gpx>")
+    restart()
+    assertEquals(listOf(a), session(refuse = emptySet()).offered)
+  }
+
+  @Test
+  fun aRouteWithNoCountIsQueuedWhileTheCountFileCannotBeWritten() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(3) { session() }
+    blockCountWrites()
+    queue(b, 2)
+    assertEquals(listOf(b), session().offered)
+  }
+
+  @Test
+  fun aCountWhoseClearWasNotWrittenDoesNotComeBackAfterARouteIsQueued() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(2) { assertFails(session()) }
+    blockCountWrites()
+    aside.delete()
+    session()
+    assertEquals(listOf(notice(a)), setAsides())
+    assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>$a</gpx>")) }
+    unblockCountWrites()
+    queue(a, 1)
+    restart()
+    blockTheMove()
+    repeat(2) { assertFails(session()) }
+  }
+
+  @Test
+  fun aCountFileThatCannotBeReadIsReplacedWhenARouteIsQueued() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(3) { session() }
+    val counts = File(tmp.root, "link/set-aside.v1")
+    check(counts.setReadable(false))
+    restart()
+    queue(a, 1)
+    counts.setReadable(true)
+    restart()
+    assertEquals(listOf(a), session(refuse = emptySet()).offered)
+  }
+
+  @Test
   fun aReadThatKeepsFailingIsGivenUpWithTheRefusedRevision() {
     // a directory where the file belongs: listed as queued, and every read of it fails
     File(outboxDir, "$a.bin").mkdirs()
     val refusal = Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, Revision.of("<gpx/>"))
-    repeat(2) { runCatching { link.events.itemRefused(refusal) } }
+    repeat(2) { assertThrows(IOException::class.java) { link.events.itemRefused(refusal) } }
     link.events.itemRefused(refusal)
     assertEquals(listOf(notice(a, "<gpx/>")), setAsides())
   }
@@ -392,6 +457,45 @@ class PhoneLinkOutboxTest {
     } finally {
       pool.shutdownNow()
     }
+  }
+
+  @Test
+  fun aQueueThatCannotClearTheCountLeavesThePendingDeleteAsItWas() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(2) { session() }
+    undeletable += a
+    deliver()
+    blockCountWrites()
+    assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) }
+    assertEquals("the confirmed copy is not offered again", emptyList<String>(), deliver().offered)
+    unblockCountWrites()
+    queue(a, 1, "<gpx>edited</gpx>")
+    undeletable.clear()
+    emitted.clear()
+    assertEquals(listOf(a), deliver().offered)
+    assertEquals(listOf(saved(a, "<gpx>edited</gpx>")), emitted)
+  }
+
+  @Test
+  fun aQueueThatCannotClearTheCountKeepsTheLedgerCounts() {
+    queue(a, 1)
+    blockTheMove()
+    closeAs(CloseReason.STORE_FAILED, a)
+    blockCountWrites()
+    assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) }
+    assertTrue(a in ledgerText())
+    assertEquals(emptyList<String>(), deliver().offered)
+  }
+
+  @Test
+  fun theThirdFailedSetAsideOfARefusedRouteIsLoggedByClassOnly() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(2) { session() }
+    logged.clear()
+    session()
+    assertEquals(listOf("route set-aside failed: IOException"), logged)
   }
 
   @Test

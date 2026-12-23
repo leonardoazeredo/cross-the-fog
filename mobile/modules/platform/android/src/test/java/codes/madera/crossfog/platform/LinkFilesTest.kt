@@ -192,6 +192,17 @@ class LinkFilesTest {
   }
 
   @Test
+  fun aSetAsideCountWriteThatFailedIsMadeAgainByTheNextPrune() {
+    val block = File(dir, "set-aside.v1.tmp")
+    block.mkdirs()
+    val counts = SetAsideCounts(dir, {})
+    counts.set(first, 2)
+    block.delete()
+    counts.keepOnly(listOf(first))
+    assertEquals(2, SetAsideCounts(dir, {}).of(first))
+  }
+
+  @Test
   fun setAsideCountsThatCannotBeWrittenAreKeptInMemory() {
     val counts = SetAsideCounts(dir, { throw IOException("sync") })
     counts.set(first, 3)
