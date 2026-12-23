@@ -586,13 +586,36 @@ describe("a failure on the way ends the import with one verdict", () => {
       const s = session(over());
       await s.onMessage(reload(role));
       await s.onMessage(lastChunk());
-      // the receive state is gone: a chunk that still arrives does nothing
+      // a repeat of the chunk gets no second verdict
       await s.onMessage(lastChunk());
 
       expect(verdicts()).toEqual([failed(reason)]);
       expect(retries()).toEqual(role === "current" ? [["showRetry", "failed"]] : []);
     }
     classOnly();
+  });
+
+  it("drops the receive state of a copy whose chunk failed", async () => {
+    const chunk = (index: number, part: Uint8Array): NativeToWeb => ({
+      v: 1,
+      type: "chunk",
+      fingerprint: fp,
+      index,
+      total: 2,
+      data: encodeBase64(part),
+    });
+    const first = chunk(0, bytes.slice(0, 2));
+    const second = chunk(1, bytes.slice(2));
+    const s = session();
+    await s.onMessage(reload());
+    joining.fault = new RangeError("Array buffer allocation failed");
+    await s.onMessage(first);
+    joining.fault = null;
+
+    await s.onMessage(first);
+    await s.onMessage(second);
+
+    expect(verdicts()).toEqual([failed("memory")]);
   });
 
   it("for a cached copy whose hand-over throws", async () => {

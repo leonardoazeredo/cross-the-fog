@@ -1821,6 +1821,18 @@ it("leaves the new page's import alone when an earlier request's stream fails af
   warn.mockRestore();
 });
 
+it("sends a reloaded page its copy when it asks again", async () => {
+  const h = await savedThenImportingB();
+  await h.c.onWebMessage(needBytesB);
+  await h.c.onWebMessage({ v: 1, type: "retryReload" });
+  await h.c.onWebMessage(ready);
+  h.sent.length = 0;
+
+  await h.c.onWebMessage(needBytesB);
+
+  expect(chunks(h)).toBe(1);
+});
+
 // The flow that words a restore's outcome and decides the reload (`createBackupFlows`) over the real store; the
 // restore's own steps are scripted and the backup half is a stub.
 function realRestoreFlow(h: Harness, run: () => Promise<"restored">) {
