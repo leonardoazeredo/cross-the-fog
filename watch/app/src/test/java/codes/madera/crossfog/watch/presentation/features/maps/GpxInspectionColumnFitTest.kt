@@ -22,6 +22,24 @@ class GpxInspectionColumnFitTest {
     }
 
     @Test
+    fun theWeightedColumnsAreRoundedToWholePixelsAsRowRoundsThem() {
+        // Thirds of 100 round down and thirds of 101 round up; the first column takes up the difference.
+        val expected = mapOf(100f to listOf(34f, 33f, 33f), 101f to listOf(33f, 34f, 34f))
+        for ((available, widths) in expected) {
+            val fit =
+                fitColumns(
+                    available = available,
+                    weights = weights,
+                    gap = 6f,
+                    columnWidths = { listOf(10f, 10f, 10f) },
+                    spanWidth = { 20f },
+                )
+
+            assertEquals(ColumnFit(1f, widths), fit)
+        }
+    }
+
+    @Test
     fun oneWideColumnTakesSpaceFromTheOthersWithoutShrinkingText() {
         val fit =
             fitColumns(
