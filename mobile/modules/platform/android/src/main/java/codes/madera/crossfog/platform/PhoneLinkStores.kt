@@ -51,7 +51,8 @@ internal class OutboxRoutes(
       // All cleared before the stage: one that throws after its rename has still queued the new copy, which a
       // pending delete must not remove and old counts must not give up. The count comes first because clearing
       // it throws when it cannot be written, and then nothing else may have been forgotten. The ledger's counts
-      // stay forgotten whatever the stage does: they only order the offers.
+      // are not put back when the stage fails: the old copy then starts again on its failures and demotion,
+      // and what keeps a route from being offered does not rest on them.
       val count = setAsides.clear(id)
       val deletePending = undeleted.remove(id)
       ledger.forget(id)
