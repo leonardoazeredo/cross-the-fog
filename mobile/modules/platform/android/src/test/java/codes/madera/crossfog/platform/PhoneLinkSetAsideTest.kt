@@ -23,6 +23,7 @@ import java.io.File
 import java.io.IOException
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -78,6 +79,17 @@ class PhoneLinkSetAsideTest {
     aside.deleteRecursively()
     outboxDir.mkdirs()
     aside.writeText("x")
+  }
+
+  /** A folder that cannot be read still opens and renames the files in it, so only the listing fails. */
+  private fun <T> whileTheListingFails(block: () -> T): T {
+    check(outboxDir.setReadable(false))
+    try {
+      assertNull("the listing must fail", outboxDir.listFiles())
+      return block()
+    } finally {
+      outboxDir.setReadable(true)
+    }
   }
 
   private class Pipe : ByteStream {
@@ -239,6 +251,33 @@ class PhoneLinkSetAsideTest {
     assertEquals(emptyList<CloseReason>(), s.closes)
     assertEquals(listOf(notice(a)), setAsides())
     assertTrue(File(aside, "$a.bin").isFile)
+  }
+
+  @Test
+  fun aFailedSetAsideIsStillCountedWhenTheListingFailsToo() {
+    queue(a, 1)
+    blockTheMove()
+    val refusal = Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, Revision.of("<gpx>$a</gpx>"))
+    whileTheListingFails {
+      repeat(2) { assertThrows(IOException::class.java) { link.events.itemRefused(refusal) } }
+      assertEquals(emptyList<Any>(), emitted)
+      link.events.itemRefused(refusal)
+    }
+    assertEquals(listOf(notice(a)), setAsides())
+    assertEquals(emptyList<String>(), session().offered)
+    assertEquals(listOf(notice(a)), setAsides())
+  }
+
+  @Test
+  fun aListingThatFailsForgetsNoGivenUpRoute() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(3) { session() }
+    whileTheListingFails { assertNull(link.routes.nextQueued()) }
+    assertEquals(emptyList<String>(), session().offered)
+    restart()
+    assertEquals(emptyList<String>(), session().offered)
+    assertEquals(listOf(notice(a)), setAsides())
   }
 
   @Test
