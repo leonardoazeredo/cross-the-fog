@@ -169,8 +169,68 @@ const cases = {
       assert.deepEqual(t.tool.routeCoords, C);
       assert.equal(t.tool.hasRoute(), true);
     }
+  },
+
+  async "with a Reverse still unanswered, a grab between the first two pins makes the second"() {
+    const t = editor([13.7, 13.71, 13.72]);
+    t.tool.setFixedRoute(t.tool.wps.map((w) => w.latlng), C, stats);
+    t.answer = () => new Promise(() => {});
+    t.tool.reverse();
+    t.mouseGrab(13.718);
+    assert.deepEqual(t.lngs(), [13.72, 13.718, 13.71, 13.7]);
+    document.fire("mouseup");
+  },
+
+  async "after a failed route, a grab anywhere in a gap lands in that gap"() {
+    const failed = async () => {
+      const t = editor([13.7, 13.71, 13.72]);
+      t.tool.setFixedRoute(t.tool.wps.map((w) => w.latlng), C, stats);
+      t.answer = async () => ({ error: true });
+      t.tool.reverse();
+      t.tool.reverse(); // the pins are back in order; the second answer is the one that lands
+      await tick();
+      return t;
+    };
+    await grabsLand(failed, [[13.702, 1], [13.708, 1], [13.712, 2], [13.718, 2]]);
+  },
+
+  async "with a Reverse pending, a grab anywhere in a gap lands in that gap"() {
+    const pending = async () => {
+      const t = editor([13.7, 13.71, 13.72]);
+      t.tool.setFixedRoute(t.tool.wps.map((w) => w.latlng), C, stats);
+      t.answer = () => new Promise(() => {});
+      t.tool.reverse();
+      return t;
+    };
+    await grabsLand(pending, [[13.718, 1], [13.712, 1], [13.708, 2], [13.702, 2]]);
+  },
+
+  // the line leaves the straight segments, so only the routed line can place this grab
+  async "a route that succeeds after a failed one decides the gap again"() {
+    const t = editor([13.7, 13.71, 13.72]);
+    t.answer = async () => ({ error: true });
+    t.tool._recalc();
+    await tick();
+    t.answer = async () => ({ coords: [[13.7, 51], [13.718, 51.01], [13.71, 51], [13.72, 51]], stats });
+    t.tool._recalc();
+    await tick();
+    t.tool._grabLine(L.latLng(51.01, 13.718), null, null);
+    assert.equal(t.tool.wps.findIndex((w) => w.latlng.lat === 51.01), 1);
+    document.fire("mouseup");
   }
 };
+
+// each grab on a fresh editor: [longitude grabbed, index the new pin takes]
+async function grabsLand(make, grabs) {
+  const got = [];
+  for (const [x] of grabs) {
+    const t = await make();
+    t.mouseGrab(x);
+    got.push([x, t.lngs().indexOf(x)]);
+    document.fire("mouseup");
+  }
+  assert.deepEqual(got, grabs);
+}
 
 // every case runs, so one red does not hide the others
 (async () => {

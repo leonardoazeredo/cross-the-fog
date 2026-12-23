@@ -190,6 +190,7 @@
   RouteTool.prototype.reverse = function () {
     if (this._grabbing || this.wps.length < 2) return false;
     this.wps.reverse();
+    this.wps.forEach((w) => { w._ri = -1; }); // they count along the line of the old direction
     this._relabel();
     this._emitWps();
     this._recalc();
@@ -386,6 +387,8 @@
     if (!res || res.error) {
       this._touch();
       this.routeCoords = this.wps.map((w) => [w.latlng.lng, w.latlng.lat]);
+      // one vertex per pin cannot say which gap a grab is in (past the middle the next pin is nearer); the straight segments can
+      this.wps.forEach((w) => { w._ri = -1; });
       this._clearSegs();
       this.line.setLatLngs(this.wps.map((w) => w.latlng));
       this.hit.setLatLngs(this.wps.map((w) => w.latlng));
