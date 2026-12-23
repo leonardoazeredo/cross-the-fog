@@ -206,6 +206,8 @@ class GpxInspectionPopupResponsiveTest {
             } else {
                 shell("settings put system font_scale $previousFontScale")
             }
+            // So the next class does not start under this one's scale. An unset setting reads as 1.
+            awaitDeviceFontScale(previousFontScale.toFloatOrNull() ?: 1f)
         }
 
         // Written only when it differs: the watch's settings sync can put an earlier value back over one
@@ -213,11 +215,16 @@ class GpxInspectionPopupResponsiveTest {
         private fun setDeviceFontScale(fontScale: Float) {
             if (Resources.getSystem().configuration.fontScale == fontScale) return
             shell("settings put system font_scale $fontScale")
+            check(awaitDeviceFontScale(fontScale)) { "font scale $fontScale was not applied" }
+        }
+
+        private fun awaitDeviceFontScale(fontScale: Float): Boolean {
             val deadline = SystemClock.uptimeMillis() + 15_000L
             while (Resources.getSystem().configuration.fontScale != fontScale) {
-                check(SystemClock.uptimeMillis() < deadline) { "font scale $fontScale was not applied" }
+                if (SystemClock.uptimeMillis() >= deadline) return false
                 SystemClock.sleep(50)
             }
+            return true
         }
 
         private fun shell(command: String): String =
