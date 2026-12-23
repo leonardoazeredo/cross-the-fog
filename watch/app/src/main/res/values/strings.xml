@@ -1970,5 +1970,5 @@
     <string name="settings_link_not_paired">"Not paired"</string>
     <string name="settings_link_paired">"Paired"</string>
     <string name="settings_link_walks_not_sent">"Walks not sent: %1$d"</string>
-    <string name="settings_link_walks_not_ready">"Walks not ready for the phone: %1$d"</string>
+    <string name="settings_link_walks_not_ready">"Walks not ready for the phone: %1$s"</string>
 </resources>

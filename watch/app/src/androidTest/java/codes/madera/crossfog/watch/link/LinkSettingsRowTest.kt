@@ -22,10 +22,10 @@ class LinkSettingsRowTest {
         waitingWalks: Int,
         status: WatchLinkStatus? = WatchLinkStatus(paired = false, asideWalks = 0),
     ) {
-        compose.setContent { GlanceMapTheme { LinkSettingsContent(LinkRowValues(status, waitingWalks)) } }
+        compose.setContent { GlanceMapTheme { LinkSettingsContent(LinkRowValues(status, WaitingWalks(waitingWalks))) } }
     }
 
-    private fun waitingLine(count: Int) = context.getString(R.string.settings_link_walks_not_ready, count)
+    private fun waitingLine(count: Int) = context.getString(R.string.settings_link_walks_not_ready, count.toString())
 
     @Test
     fun oneWaitingWalkIsShown() {

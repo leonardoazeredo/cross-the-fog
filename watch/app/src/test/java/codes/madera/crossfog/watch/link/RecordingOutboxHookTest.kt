@@ -69,7 +69,7 @@ class RecordingOutboxHookTest {
         val offer = box.next()!!
         assertEquals("1.4.2", offer.encoderVersion)
         assertEquals("<gpx>a</gpx>", offer.gpx)
-        assertEquals(0, walks.waiting { box })
+        assertEquals(WaitingWalks(0), walks.waiting { box })
         assertEquals("[]", File(linkDir, WatchLinkNames.UNQUEUED_FILE).readText())
         assertTrue(logs.isEmpty())
     }
@@ -91,7 +91,7 @@ class RecordingOutboxHookTest {
         val box = box()
         assertFalse(hook({ box }, walks).save())
         val id = entryId()
-        assertEquals(1, walks.waiting { box })
+        assertEquals(WaitingWalks(1), walks.waiting { box })
         outboxDir.delete()
         val laterWalks = if (restart) walks() else walks
         val laterBox = if (restart) box() else box
@@ -108,7 +108,7 @@ class RecordingOutboxHookTest {
         val box = boxThatBlocksTheRemoval()
         val walks = walks()
         assertTrue(hook({ box }, walks).save())
-        assertEquals(0, walks.waiting { box })
+        assertEquals(WaitingWalks(0), walks.waiting { box })
         val id = entryId()
         val queued = File(outboxDir, "$id.json")
         queued.setLastModified(1_000)
@@ -140,7 +140,7 @@ class RecordingOutboxHookTest {
         val box = box(syncDir = { throw IOException("sync") })
         val walks = walks()
         assertTrue(hook({ box }, walks).save())
-        assertEquals(0, walks.waiting { box })
+        assertEquals(WaitingWalks(0), walks.waiting { box })
         assertEquals("[]", File(linkDir, WatchLinkNames.UNQUEUED_FILE).readText())
         assertEquals(listOf("IOException"), logs)
     }
@@ -156,14 +156,14 @@ class RecordingOutboxHookTest {
         }
         val walks = walks()
         assertFalse(createRecordingHook(walks, log = { logs += it }, link = link).save())
-        assertEquals(1, walks.waiting { link().outbox })
+        assertEquals(WaitingWalks(1), walks.waiting { link().outbox })
         builds = true
         walks.retry { link().outbox }
         val offer = outbox.next()!!
         assertEquals("<gpx>a</gpx>", offer.gpx)
         val built = BuildConfig.VERSION_NAME.trim()
         assertEquals(built.ifEmpty { "unknown" }.take(64), offer.encoderVersion)
-        assertEquals(0, walks.waiting { outbox })
+        assertEquals(WaitingWalks(0), walks.waiting { outbox })
     }
 
     @Test
@@ -173,7 +173,7 @@ class RecordingOutboxHookTest {
         val walks = walks()
         assertTrue(hook({ box }, walks).save())
         assertEquals(1, box.queuedCount())
-        assertEquals(0, walks.waiting { box })
+        assertEquals(WaitingWalks(0), walks.waiting { box })
     }
 
     @Test
@@ -183,11 +183,11 @@ class RecordingOutboxHookTest {
         val box = box()
         val walks = walks()
         assertFalse(hook({ box }, walks).save())
-        assertEquals(1, walks.waiting { box })
+        assertEquals(WaitingWalks(1), walks.waiting { box })
         outboxDir.delete()
         walks.retry { box }
         assertEquals("<gpx>a</gpx>", box.next()!!.gpx)
-        assertEquals(0, walks.waiting { box })
+        assertEquals(WaitingWalks(0), walks.waiting { box })
     }
 
     @Test
@@ -196,11 +196,22 @@ class RecordingOutboxHookTest {
         val walks = UnqueuedWalks({ throw IOException("no folder") }, {}, ::gpxBytes) { logs += it }
         val box = box()
         assertFalse(hook({ box }, walks).save())
-        assertEquals(1, walks.waiting { box })
+        assertEquals(WaitingWalks(1, allRead = false), walks.waiting { box })
         outboxDir.delete()
         walks.retry { box }
         assertEquals("<gpx>a</gpx>", box.next()!!.gpx)
-        assertEquals(0, walks.waiting { box })
+        assertEquals(WaitingWalks(0, allRead = false), walks.waiting { box })
+    }
+
+    @Test
+    fun aSaveOverADamagedEntriesFileQueuesTheWalk() {
+        linkDir.mkdirs()
+        File(linkDir, WatchLinkNames.UNQUEUED_FILE).writeText("not json")
+        val box = box()
+        assertTrue(hook({ box }).save())
+        assertEquals("<gpx>a</gpx>", box.next()!!.gpx)
+        assertEquals("[]", File(linkDir, WatchLinkNames.UNQUEUED_FILE).readText())
+        assertEquals(listOf("JSONException"), logs)
     }
 
     @Test

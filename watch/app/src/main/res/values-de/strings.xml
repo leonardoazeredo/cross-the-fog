@@ -1950,5 +1950,5 @@
     <string name="settings_link_not_paired">"Nicht gekoppelt"</string>
     <string name="settings_link_paired">"Gekoppelt"</string>
     <string name="settings_link_walks_not_sent">"Nicht gesendete Touren: %1$d"</string>
-    <string name="settings_link_walks_not_ready">"Touren nicht bereit fürs Telefon: %1$d"</string>
+    <string name="settings_link_walks_not_ready">"Touren nicht bereit fürs Telefon: %1$s"</string>
 </resources>

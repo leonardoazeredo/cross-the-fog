@@ -1192,9 +1192,7 @@ class GpxViewModel internal constructor(
 
     fun deleteGpxFile(path: String) {
         viewModelScope.launch {
-            gpxRepository.deleteGpxFile(path)
-            // Off the main thread: a retry may hold the entries while it reads a walk.
-            withContext(Dispatchers.IO) { unqueuedWalks.forget(File(path).name) }
+            unqueuedWalks.deleting(File(path)) { gpxRepository.deleteGpxFile(path) }
             removeCachedGpx(path)
             if (_turnByTurnGuidanceSession.value?.trackId == path) stopTurnByTurnGuidance()
             if (aPos?.trackId == path) dismissInspection()
@@ -1227,15 +1225,19 @@ class GpxViewModel internal constructor(
 
         val bytes = renameGpxXmlTitle(sourceFile.readText(), normalizedTitle)
         // A rename that keeps the file name deletes the file before the new one is in place.
-        return unqueuedWalks.whileRenaming(sourceFile.name) {
-            gpxRepository.saveGpxFileAtomic(
-                fileName = targetFileName,
-                inputStream = ByteArrayInputStream(bytes),
-                onProgress = {},
-                expectedSize = bytes.size.toLong(),
-            )
-            unqueuedWalks.renamed(sourceFile.name, targetFileName, bytes)
-
+        return unqueuedWalks.renaming(
+            fileName = sourceFile.name,
+            newFileName = targetFileName,
+            gpx = bytes,
+            write = {
+                gpxRepository.saveGpxFileAtomic(
+                    fileName = targetFileName,
+                    inputStream = ByteArrayInputStream(bytes),
+                    onProgress = {},
+                    expectedSize = bytes.size.toLong(),
+                )
+            },
+        ) {
             val savedFile =
                 gpxRepository
                     .listGpxFiles()

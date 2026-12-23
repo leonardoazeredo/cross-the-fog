@@ -2007,5 +2007,5 @@
     <string name="settings_link_not_paired">"Non associée"</string>
     <string name="settings_link_paired">"Associée"</string>
     <string name="settings_link_walks_not_sent">"Parcours non envoyés : %1$d"</string>
-    <string name="settings_link_walks_not_ready">"Parcours pas encore prêts pour le téléphone : %1$d"</string>
+    <string name="settings_link_walks_not_ready">"Parcours pas encore prêts pour le téléphone : %1$s"</string>
 </resources>

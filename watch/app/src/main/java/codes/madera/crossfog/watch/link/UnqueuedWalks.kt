@@ -2,9 +2,14 @@
 
 package codes.madera.crossfog.watch.link
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.security.MessageDigest
 
 /** A saved recording the outbox may not hold: its GPX file, those bytes' hash, and the id it is sent under. */
@@ -15,14 +20,31 @@ internal data class UnqueuedWalk(
     val encoderVersion: String,
 )
 
+/** How many walks wait. [allRead] is false while the entries file cannot be read, so there may be more. */
+internal data class WaitingWalks(
+    val count: Int,
+    val allRead: Boolean = true,
+) {
+    /** What the Link row puts in its line, or null when there is no line to show. */
+    fun shown(): String? =
+        when {
+            !allRead -> if (count == 0) "?" else "$count+"
+            count == 0 -> null
+            else -> count.toString()
+        }
+}
+
 internal fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
 /**
  * The walks still to be put in the outbox, one per GPX file name. They are kept apart from [WatchLink],
  * since a link that cannot be built is one of the reasons a walk ends up here. The copy in memory is the
- * truth for this run: a write that fails costs only what a restart would remember. Nothing here throws,
- * because a save, a rename, a delete and the app's start all call it, and only error classes are logged
- * (a file name can hold a place name). Where both locks are taken, this one comes before the outbox's.
+ * truth for this run: a write that fails costs only what a restart would remember. While the file cannot
+ * be read nothing is written over it; each use reads it again, and what was changed meanwhile is then
+ * applied to what it held. A save, a rename, a delete and the app's start all call this, so it throws
+ * nothing of its own ([whileRenaming] and the functions below it pass on their block's error), and no
+ * log line names a file or an id (a file name can hold a place name). Where both locks are taken, this
+ * one comes before the outbox's.
  *
  * [dir] is asked for at each use, inside the guard: the folder failing to open is one of those reasons
  * too. [read] gives a GPX file's bytes, or null when the file is gone.
@@ -33,27 +55,28 @@ internal class UnqueuedWalks(
     private val read: (fileName: String) -> ByteArray?,
     private val log: (String) -> Unit,
 ) {
-    private val entries: MutableMap<String, UnqueuedWalk> by lazy { load() }
+    private val entries = mutableMapOf<String, UnqueuedWalk>()
+    private var loaded = false
+
+    /** The changes made before the file could be read, in order. */
+    private val unread = mutableListOf<(MutableMap<String, UnqueuedWalk>) -> Unit>()
     private val renaming = mutableListOf<String>()
 
     /** Replaces any walk under the same name: that file is gone. */
     @Synchronized
-    fun put(walk: UnqueuedWalk) {
-        entries[walk.fileName] = walk
-        save()
-    }
+    fun put(walk: UnqueuedWalk) =
+        change { walks ->
+            walks[walk.fileName] = walk
+            true
+        }
 
     /** Removes [walk] unless its name has been given another entry since it was read. */
     @Synchronized
-    fun remove(walk: UnqueuedWalk) {
-        if (entries.remove(walk.fileName, walk)) save()
-    }
+    fun remove(walk: UnqueuedWalk) = change { it.remove(walk.fileName, walk) }
 
     /** The user deleted the file. */
     @Synchronized
-    fun forget(fileName: String) {
-        if (entries.remove(fileName) != null) save()
-    }
+    fun forget(fileName: String) = change { it.remove(fileName) != null }
 
     /** The walk follows its file to the new name and content. */
     @Synchronized
@@ -62,11 +85,12 @@ internal class UnqueuedWalks(
         newFileName: String,
         gpx: ByteArray,
     ) = guarded {
-        val walk = entries[fileName] ?: return@guarded
-        val moved = walk.copy(fileName = newFileName, sha256 = sha256Hex(gpx))
-        entries.remove(fileName)
-        entries[newFileName] = moved
-        save()
+        val sha256 = sha256Hex(gpx)
+        change { walks ->
+            val walk = walks.remove(fileName)
+            if (walk != null) walks[newFileName] = walk.copy(fileName = newFileName, sha256 = sha256)
+            walk != null
+        }
     }
 
     /**
@@ -95,18 +119,48 @@ internal class UnqueuedWalks(
         renaming.remove(fileName)
     }
 
-    /** How many walks are neither queued nor set aside. One counts when the link cannot be asked. */
-    fun waiting(outbox: () -> WatchOutbox): Int =
-        snapshot().count { walk ->
-            try {
-                !outbox().holds(walk.activityId)
-            } catch (e: Throwable) {
-                true
-            }
+    /** Renames the file of a walk: [write] puts [gpx] under [newFileName], then [finish] removes the old one. */
+    suspend fun <T> renaming(
+        fileName: String,
+        newFileName: String,
+        gpx: ByteArray,
+        write: suspend () -> Unit,
+        finish: suspend () -> T,
+    ): T =
+        whileRenaming(fileName) {
+            write()
+            renamed(fileName, newFileName, gpx)
+            finish()
         }
 
+    /** Deletes [file]; its walk is forgotten only if the file is then certainly gone. */
+    suspend fun deleting(
+        file: File,
+        delete: suspend () -> Unit,
+    ) {
+        delete()
+        // Off the main thread: a retry may hold the entries while it reads a walk.
+        withContext(Dispatchers.IO) {
+            if (Files.notExists(file.toPath())) forget(file.name)
+        }
+    }
+
+    /** How many walks are neither queued nor set aside. One counts when the link cannot be asked. */
+    fun waiting(outbox: () -> WatchOutbox): WaitingWalks {
+        val (walks, allRead) = snapshot()
+        val count =
+            walks.count { walk ->
+                try {
+                    !outbox().holds(walk.activityId)
+                } catch (e: Throwable) {
+                    true
+                }
+            }
+        return WaitingWalks(count, allRead)
+    }
+
     /** Tries each walk once. The lock is taken per walk, so a save or a delete waits for one at most. */
-    fun retry(outbox: () -> WatchOutbox) = snapshot().forEach { walk -> guarded { retryOne(walk, outbox) } }
+    fun retry(outbox: () -> WatchOutbox) = snapshot().first.forEach { walk -> guarded { retryOne(walk, outbox) } }
 
     @Synchronized
     private fun retryOne(
@@ -118,13 +172,44 @@ internal class UnqueuedWalks(
         if (!box.holds(walk.activityId)) {
             val gpx = read(walk.fileName)
             // Another file may have the name by now; it is never sent under this walk's id.
-            if (gpx != null && sha256Hex(gpx) == walk.sha256) box.add(gpx, walk.encoderVersion, newId = { walk.activityId })
+            if (gpx != null && sha256Hex(gpx) == walk.sha256) {
+                box.add(gpx, walk.encoderVersion, newId = { walk.activityId })
+            } else {
+                log("its file is gone or changed, so it is given up")
+            }
         }
         remove(walk)
     }
 
     @Synchronized
-    private fun snapshot(): List<UnqueuedWalk> = entries.values.toList()
+    private fun snapshot(): Pair<List<UnqueuedWalk>, Boolean> {
+        load()
+        return entries.values.toList() to loaded
+    }
+
+    /** Applies [edit], which answers whether it changed anything, and writes the result. */
+    private fun change(edit: (MutableMap<String, UnqueuedWalk>) -> Boolean) {
+        load()
+        val changed = edit(entries)
+        if (!loaded) {
+            unread.add { edit(it) }
+            // Asked again at once: after a passing failure the change is then on disk before anything else runs.
+            load()
+        } else if (changed) {
+            save()
+        }
+    }
+
+    private fun load() {
+        if (loaded) return
+        val walks = readFile() ?: return
+        unread.forEach { it(walks) }
+        entries.clear()
+        entries.putAll(walks)
+        loaded = true
+        if (unread.isNotEmpty()) save()
+        unread.clear()
+    }
 
     // Throwable: a walk is big to read and copy, and running out of memory must cost only this try.
     private inline fun guarded(block: () -> Unit) {
@@ -135,17 +220,33 @@ internal class UnqueuedWalks(
         }
     }
 
-    private fun load(): MutableMap<String, UnqueuedWalk> {
-        val walks = mutableMapOf<String, UnqueuedWalk>()
+    /** The walks on disk, or null when the file could not be read, which is not the same as there being none. */
+    private fun readFile(): MutableMap<String, UnqueuedWalk>? {
+        var walks: MutableMap<String, UnqueuedWalk>? = null
         guarded {
-            val file = File(dir(), WatchLinkNames.UNQUEUED_FILE)
-            if (!file.isFile) return@guarded
-            val array = JSONArray(file.readText(Charsets.UTF_8))
-            val parsed = (0 until array.length()).map { parse(array.getJSONObject(it)) }
-            parsed.forEach { walks[it.fileName] = it }
+            val text =
+                try {
+                    String(Files.readAllBytes(File(dir(), WatchLinkNames.UNQUEUED_FILE).toPath()), Charsets.UTF_8)
+                } catch (e: NoSuchFileException) {
+                    null
+                }
+            walks = if (text == null) mutableMapOf() else parseFile(text)
         }
         return walks
     }
+
+    // A file that does not parse never will, so it reads as no walks and the next write replaces it.
+    private fun parseFile(text: String): MutableMap<String, UnqueuedWalk> =
+        try {
+            val array = JSONArray(text)
+            (0 until array.length()).map { parse(array.getJSONObject(it)) }.associateByTo(mutableMapOf()) { it.fileName }
+        } catch (e: JSONException) {
+            log(e.javaClass.simpleName)
+            mutableMapOf()
+        } catch (e: IllegalArgumentException) {
+            log(e.javaClass.simpleName)
+            mutableMapOf()
+        }
 
     private fun parse(json: JSONObject): UnqueuedWalk {
         val walk = UnqueuedWalk(json.getString(FILE), json.getString(SHA256), json.getString(ID), json.getString(ENCODER))

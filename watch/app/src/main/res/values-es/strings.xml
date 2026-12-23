@@ -2005,5 +2005,5 @@
     <string name="settings_link_not_paired">"No vinculado"</string>
     <string name="settings_link_paired">"Vinculado"</string>
     <string name="settings_link_walks_not_sent">"Recorridos sin enviar: %1$d"</string>
-    <string name="settings_link_walks_not_ready">"Recorridos no listos para el teléfono: %1$d"</string>
+    <string name="settings_link_walks_not_ready">"Recorridos no listos para el teléfono: %1$s"</string>
 </resources>
