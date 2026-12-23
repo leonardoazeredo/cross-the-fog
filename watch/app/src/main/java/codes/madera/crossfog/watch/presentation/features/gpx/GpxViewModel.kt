@@ -12,6 +12,7 @@ import codes.madera.crossfog.watch.core.service.diagnostics.DebugTelemetry
 import codes.madera.crossfog.watch.core.service.location.policy.LocationFixPolicy
 import codes.madera.crossfog.watch.data.repository.GpxRepositoryImpl
 import codes.madera.crossfog.watch.data.repository.SettingsRepository
+import codes.madera.crossfog.watch.link.UnqueuedWalks
 import codes.madera.crossfog.watch.presentation.SyncManager
 import codes.madera.crossfog.watch.presentation.features.navigate.guidance.GpxGuidanceSession
 import codes.madera.crossfog.watch.presentation.features.navigate.guidance.RouteInstructionSource
@@ -98,12 +99,13 @@ data class GpxRouteServices(
 
 // Keep the existing UI API; resource-backed defaults and labels do not change its inputs.
 @Suppress("LongParameterList")
-class GpxViewModel(
+class GpxViewModel internal constructor(
     private val resources: Resources,
     private val gpxRepository: GpxRepositoryImpl,
     private val syncManager: SyncManager,
     private val settingsRepository: SettingsRepository,
     private val routeServices: GpxRouteServices,
+    private val unqueuedWalks: UnqueuedWalks,
 ) : ViewModel() {
     private val _gpxFiles = MutableStateFlow<List<GpxFileState>>(emptyList())
     val gpxFiles: StateFlow<List<GpxFileState>> = _gpxFiles.asStateFlow()
@@ -1191,6 +1193,8 @@ class GpxViewModel(
     fun deleteGpxFile(path: String) {
         viewModelScope.launch {
             gpxRepository.deleteGpxFile(path)
+            // Off the main thread: a retry may hold the entries while it reads a walk.
+            withContext(Dispatchers.IO) { unqueuedWalks.forget(File(path).name) }
             removeCachedGpx(path)
             if (_turnByTurnGuidanceSession.value?.trackId == path) stopTurnByTurnGuidance()
             if (aPos?.trackId == path) dismissInspection()
@@ -1222,30 +1226,34 @@ class GpxViewModel(
         }
 
         val bytes = renameGpxXmlTitle(sourceFile.readText(), normalizedTitle)
-        gpxRepository.saveGpxFileAtomic(
-            fileName = targetFileName,
-            inputStream = ByteArrayInputStream(bytes),
-            onProgress = {},
-            expectedSize = bytes.size.toLong(),
-        )
+        // A rename that keeps the file name deletes the file before the new one is in place.
+        return unqueuedWalks.whileRenaming(sourceFile.name) {
+            gpxRepository.saveGpxFileAtomic(
+                fileName = targetFileName,
+                inputStream = ByteArrayInputStream(bytes),
+                onProgress = {},
+                expectedSize = bytes.size.toLong(),
+            )
+            unqueuedWalks.renamed(sourceFile.name, targetFileName, bytes)
 
-        val savedFile =
-            gpxRepository
-                .listGpxFiles()
-                .firstOrNull { it.name.equals(targetFileName, ignoreCase = true) }
-                ?: error(resources.getString(R.string.gpx_the_renamed_gpx_was_not_found_after_saving))
+            val savedFile =
+                gpxRepository
+                    .listGpxFiles()
+                    .firstOrNull { it.name.equals(targetFileName, ignoreCase = true) }
+                    ?: error(resources.getString(R.string.gpx_the_renamed_gpx_was_not_found_after_saving))
 
-        val currentActive = gpxRepository.getActiveGpxFiles().first()
-        if (filePath in currentActive || savedFile.absolutePath in currentActive) {
-            val updatedActive = (currentActive - filePath) + savedFile.absolutePath
-            gpxRepository.setActiveGpxFiles(updatedActive)
+            val currentActive = gpxRepository.getActiveGpxFiles().first()
+            if (filePath in currentActive || savedFile.absolutePath in currentActive) {
+                val updatedActive = (currentActive - filePath) + savedFile.absolutePath
+                gpxRepository.setActiveGpxFiles(updatedActive)
+            }
+
+            if (!sourceFile.absolutePath.equals(savedFile.absolutePath, ignoreCase = true)) {
+                gpxRepository.deleteGpxFile(sourceFile.absolutePath)
+            }
+
+            savedFile
         }
-
-        if (!sourceFile.absolutePath.equals(savedFile.absolutePath, ignoreCase = true)) {
-            gpxRepository.deleteGpxFile(sourceFile.absolutePath)
-        }
-
-        return savedFile
     }
 
     fun renameGpxFile(

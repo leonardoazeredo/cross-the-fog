@@ -104,6 +104,7 @@ class AppContainer(
                 GpxRouteServices(
                     elevationProvider = RecordingElevationProvider(applicationContext),
                 ),
+            unqueuedWalks = unqueuedWalks,
         )
     }
 
