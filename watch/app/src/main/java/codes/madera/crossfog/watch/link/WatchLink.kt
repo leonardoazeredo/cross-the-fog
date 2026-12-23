@@ -4,6 +4,7 @@ package codes.madera.crossfog.watch.link
 
 import codes.madera.crossfog.link.ItemLedger
 import codes.madera.crossfog.link.PinStore
+import java.util.UUID
 
 /** What the settings row says. */
 internal data class WatchLinkStatus(
@@ -14,28 +15,48 @@ internal data class WatchLinkStatus(
 /**
  * Takes a saved recording into the outbox. The recording is already on the watch when this runs, so
  * whatever goes wrong here (a full disk, a bug) is logged by class and goes no further: saving a walk
- * must never fail or wait on the link. [add] is where the outbox is first built, so a failure there is
+ * must never fail on the link. The walk is written down under its id before the first try, so that a
+ * retry sends it under the same one. [outbox] is where the link is first built, so a failure there is
  * contained as well.
  */
 internal class RecordingOutboxHook(
-    private val add: (gpx: ByteArray, encoderVersion: String) -> Unit,
+    private val walks: UnqueuedWalks,
+    private val outbox: () -> WatchOutbox,
     encoderVersion: String,
     private val log: (String) -> Unit,
 ) {
     // The offer takes at most 64 characters, and a build with no name is still a walk worth sending.
-    private val version = encoderVersion.trim().ifEmpty { "unknown" }.take(MAX_VERSION)
+    private val version = encoderVersion.trim().ifEmpty { "unknown" }.take(UnqueuedWalks.MAX_VERSION)
 
-    fun onSaved(gpx: ByteArray) {
-        // Throwable: a walk is big to copy, and an out-of-memory here must not undo a recording already saved.
+    /** Whether the walk is in the outbox. [sha256] is the saved file's hash when the writer gave one. */
+    fun onSaved(
+        fileName: String,
+        gpx: ByteArray,
+        sha256: String?,
+    ): Boolean {
+        val id = UUID.randomUUID().toString()
+        var walk: UnqueuedWalk? = null
+        guarded {
+            walk = UnqueuedWalk(fileName, sha256 ?: sha256Hex(gpx), id, version).also(walks::put)
+        }
+        var queued = false
+        guarded {
+            outbox().add(gpx, version, newId = { id })
+            queued = true
+        }
+        // An add can throw with the walk already in: the folder is synced after the rename.
+        if (!queued) guarded { queued = outbox().holds(id) }
+        if (queued) walk?.let { guarded { walks.remove(it) } }
+        return queued
+    }
+
+    // Throwable: a walk is big to copy, and an out-of-memory here must not undo a recording already saved.
+    private inline fun guarded(block: () -> Unit) {
         try {
-            add(gpx, version)
+            block()
         } catch (e: Throwable) {
             log(e.javaClass.simpleName)
         }
-    }
-
-    private companion object {
-        const val MAX_VERSION = 64
     }
 }
 

@@ -1336,6 +1336,7 @@
     <string name="recording_rec_paused">"REC unterbrochen"</string>
     <string name="recording_rec_recovered">"REC wiederhergestellt"</string>
     <string name="recording_rec_saved">"REC gespeichert"</string>
+    <string name="recording_rec_saved_not_queued">"REC gespeichert. Noch nicht bereit fürs Telefon"</string>
     <string name="recording_recheck">"Erneut prüfen"</string>
     <string name="recording_record_anyway">"Trotzdem aufzeichnen"</string>
     <string name="recording_recording_save_failed">"Aufzeichnung konnte nicht gespeichert werden"</string>
@@ -1949,4 +1950,5 @@
     <string name="settings_link_not_paired">"Nicht gekoppelt"</string>
     <string name="settings_link_paired">"Gekoppelt"</string>
     <string name="settings_link_walks_not_sent">"Nicht gesendete Touren: %1$d"</string>
+    <string name="settings_link_walks_not_ready">"Touren nicht bereit fürs Telefon: %1$s"</string>
 </resources>

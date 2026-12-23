@@ -41,5 +41,8 @@ class GlanceMapWearApp : Application() {
         applicationScope.launch {
             StalePartialTransferCleaner.cleanStale(this@GlanceMapWearApp)
         }
+        applicationScope.launch {
+            container.retryUnqueuedWalks()
+        }
     }
 }

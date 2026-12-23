@@ -1353,6 +1353,7 @@
     <string name="recording_rec_paused">"REC paused"</string>
     <string name="recording_rec_recovered">"REC recovered"</string>
     <string name="recording_rec_saved">"REC saved"</string>
+    <string name="recording_rec_saved_not_queued">"REC saved. Not ready for the phone yet"</string>
     <string name="recording_recheck">"Recheck"</string>
     <string name="recording_record_anyway">"Record anyway"</string>
     <string name="recording_recording_save_failed">"Recording save failed"</string>
@@ -1969,4 +1970,5 @@
     <string name="settings_link_not_paired">"Not paired"</string>
     <string name="settings_link_paired">"Paired"</string>
     <string name="settings_link_walks_not_sent">"Walks not sent: %1$d"</string>
+    <string name="settings_link_walks_not_ready">"Walks not ready for the phone: %1$s"</string>
 </resources>
