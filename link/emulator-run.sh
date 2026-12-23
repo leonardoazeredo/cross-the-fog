@@ -1,0 +1,169 @@
+#!/bin/bash
+# usage: link/emulator-run.sh <phone-emulator> <watch-emulator> [--installed]
+#
+# Runs the link between two emulators: they pair, then have one normal session with a route and a walk. Each half is an
+# instrumented test (LinkEmulatorRunTest in the phone's :platform module and in the watch app); this joins them with two
+# `adb forward`s, tells each half when the other listens, and fails when either fails. The serials are those of
+# `adb devices` (emulator-5554). About 2 minutes with a build, 20 s with --installed, which runs what is on the emulators.
+#
+# The QR text holds the pairing code. It goes from one app's private folder to the other's through a pipe, never through
+# a variable, an argument or a file of this machine: `am instrument -e` would show it in `ps` and in the device's log.
+set +xv
+set -uo pipefail
+
+PHONE=${1:-} WATCH=${2:-} INSTALLED=${3:-}
+ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 1
+export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+ADB=$ANDROID_HOME/platform-tools/adb
+PHONE_PKG=codes.madera.crossfog.platform.test
+WATCH_PKG=codes.madera.crossfog.watch
+PHONE_TEST=codes.madera.crossfog.platform.LinkEmulatorRunTest
+WATCH_TEST=codes.madera.crossfog.watch.link.LinkEmulatorRunTest
+RUNNER=androidx.test.runner.AndroidJUnitRunner
+DIR=files/link-emulator-run
+
+say() { echo "$(date +%T) link-run: $*"; }
+die() { say "FAILED: $*"; exit 1; }
+
+# Ends a command that hangs: macOS has no timeout(1), and an alarm survives the exec.
+bounded() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
+phone() { bounded 15 "$ADB" -s "$PHONE" "$@"; }
+watch() { bounded 15 "$ADB" -s "$WATCH" "$@"; }
+
+# 10.0.2.2 is this machine only as an emulator sees it, and a test build does not belong on a real device.
+[[ $PHONE == emulator-* && $WATCH == emulator-* && $PHONE != "$WATCH" && ($INSTALLED == "" || $INSTALLED == --installed) ]] ||
+  { sed -n 's/^# usage: /usage: /p' "$0" >&2; exit 2; }
+for serial in "$PHONE" "$WATCH"; do
+  [[ $(bounded 15 "$ADB" -s "$serial" get-state 2>/dev/null) == device ]] || die "$serial is not attached"
+done
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/link-run.XXXXXX") || exit 1
+PHONE_FORWARD="" WATCH_FORWARD="" PHONE_PID="" WATCH_PID="" STARTED="" PASSED=""
+
+# instrument <phone|watch> <seconds> <mode> [-e name value]...: one half's test, its raw status on stdout.
+instrument() {
+  local half=$1 seconds=$2 mode=$3
+  shift 3
+  if [[ $half == phone ]]; then
+    bounded "$seconds" "$ADB" -s "$PHONE" shell am instrument -w -r -e class "$PHONE_TEST" -e linkEmulatorRun "$mode" "$@" "$PHONE_PKG/$RUNNER"
+  else
+    bounded "$seconds" "$ADB" -s "$WATCH" shell am instrument -w -r -e class "$WATCH_TEST" -e linkEmulatorRun "$mode" "$@" "$WATCH_PKG.test/$RUNNER"
+  fi </dev/null 2>&1
+}
+
+# `am instrument` exits 0 on a failed test, and a skipped one is "OK" in its summary: only the status codes tell.
+passed() {
+  [[ $(grep -c '^INSTRUMENTATION_STATUS_CODE: 0' "$1") == 1 ]] &&
+    ! grep -q '^INSTRUMENTATION_STATUS_CODE: -' "$1" && grep -q '^INSTRUMENTATION_CODE: -1' "$1"
+}
+
+# Why a half failed: the first line of its failure, which the tests keep to fixed words and class names.
+why() {
+  local text
+  text=$(tr -d '\r' <"$1" | sed -n -e 's/^INSTRUMENTATION_STATUS: stack=//p' -e 's/^INSTRUMENTATION_RESULT: shortMsg=/it crashed: /p' | head -1)
+  echo "${text:-it gave no result}"
+}
+
+finish() {
+  local status=$? half left=""
+  trap '' INT TERM HUP
+  [[ -n $WATCH_FORWARD ]] && watch forward --remove "tcp:$WATCH_FORWARD" >/dev/null
+  [[ -n $PHONE_FORWARD ]] && phone forward --remove "tcp:$PHONE_FORWARD" >/dev/null
+  if [[ -n $STARTED ]]; then
+    if [[ -z $PASSED ]]; then
+      say "stopping both halves and removing what they made (about 10 s)"
+      kill $PHONE_PID $WATCH_PID 2>/dev/null
+      phone shell am force-stop "$PHONE_PKG"
+      watch shell am force-stop "$WATCH_PKG"
+      # The folder first, by itself: the QR file must go also when the test that removes the rest cannot run.
+      phone shell run-as "$PHONE_PKG" rm -rf "$DIR"
+      watch shell run-as "$WATCH_PKG" rm -rf "$DIR"
+      for half in phone watch; do instrument $half 60 clean >"$TMP/clean-$half"; done
+    fi
+    for half in phone watch; do
+      instrument $half 60 check >"$TMP/check-$half"
+      passed "$TMP/check-$half" || left+=" $half: $(why "$TMP/check-$half")."
+    done
+    if [[ -n $left ]]; then
+      say "FAILED: something may be left:$left"
+      status=1
+    else
+      say "no forward, file, pin or key is left"
+    fi
+  fi
+  rm -rf "$TMP"
+  exit $status
+}
+# build <folder> <task>...: Gradle, heard only when it fails.
+build() {
+  local folder=$1
+  shift
+  (cd "$folder" && bounded 1800 ./gradlew -q --max-workers=2 "$@") >"$TMP/build" 2>&1 || { tail -40 "$TMP/build"; return 1; }
+}
+
+trap finish EXIT
+trap 'say "interrupted"; exit 130' INT
+trap 'say "interrupted"; exit 143' TERM HUP
+
+if [[ -z $INSTALLED ]]; then
+  [[ -x $ROOT/mobile/android/gradlew ]] || die "mobile/android is not generated; run pnpm test:android in mobile/ once"
+  say "building the watch app and its tests (10 s warm, minutes cold)"
+  build "$ROOT/watch" :app:assembleDebug :app:assembleDebugAndroidTest || die "the watch build"
+  say "building the phone's tests (20 s warm, minutes cold)"
+  build "$ROOT/mobile/android" :platform:assembleDebugAndroidTest || die "the phone build"
+  say "installing (about 20 s)"
+  for apk in debug/app-debug.apk androidTest/debug/app-debug-androidTest.apk; do
+    bounded 180 "$ADB" -s "$WATCH" install -r -t "$ROOT/watch/app/build/outputs/apk/$apk" >/dev/null || die "installing on the watch"
+  done
+  bounded 180 "$ADB" -s "$PHONE" install -r -t "$ROOT/mobile/modules/platform/android/build/outputs/apk/androidTest/debug/platform-debug-androidTest.apk" >/dev/null ||
+    die "installing on the phone"
+fi
+
+# Below the range Android gives out by itself. A port that is taken after all fails the half that listens on it.
+WATCH_PORT=$((20000 + RANDOM % 5000)) PHONE_PORT=$((25000 + RANDOM % 5000))
+# Port 0 has adb pick a free one here and print it.
+WATCH_FORWARD=$(watch forward tcp:0 "tcp:$WATCH_PORT") || die "the forward to the watch"
+PHONE_FORWARD=$(phone forward tcp:0 "tcp:$PHONE_PORT") || die "the forward to the phone"
+
+# await_file <phone|watch> <name> <what it says>: `adb forward` takes a connection even when nothing listens, so each half
+# says by a file that it does.
+await_file() {
+  local half=$1 until=$((SECONDS + 45)) pid
+  while :; do
+    if [[ $half == phone ]]; then
+      phone shell run-as "$PHONE_PKG" ls "$DIR/$2" >/dev/null 2>&1 && return
+      pid=$PHONE_PID
+    else
+      watch shell run-as "$WATCH_PKG" ls "$DIR/$2" >/dev/null 2>&1 && return
+      pid=$WATCH_PID
+    fi
+    kill -0 "$pid" 2>/dev/null || die "the $half half ended before $3: $(why "$TMP/$half")"
+    ((SECONDS < until)) || die "the $half half did not say in 45 s that $3"
+    sleep 0.3
+  done
+}
+
+STARTED=1
+say "starting both halves (up to 45 s until each is ready)"
+instrument watch 240 run -e linkWatchPort "$WATCH_PORT" -e linkWatchForward "$WATCH_FORWARD" -e linkPhoneForward "$PHONE_FORWARD" >"$TMP/watch" &
+WATCH_PID=$!
+instrument phone 240 run -e linkPhonePort "$PHONE_PORT" >"$TMP/phone" &
+PHONE_PID=$!
+await_file watch qr "it listens"
+await_file phone waiting-for-qr "it waits for the QR"
+
+say "pairing: handing the QR to the phone"
+# Under another name until it is whole.
+watch exec-out run-as "$WATCH_PKG" cat "$DIR/qr" |
+  phone shell -T "run-as $PHONE_PKG sh -c 'cat >$DIR/qr.part && mv $DIR/qr.part $DIR/qr'" >/dev/null 2>&1 || die "handing over the QR"
+await_file phone listening "it listens"
+
+say "a normal session: telling the watch to dial"
+watch shell run-as "$WATCH_PKG" touch "$DIR/dial" || die "telling the watch to dial"
+wait "$PHONE_PID"
+wait "$WATCH_PID"
+failed=""
+for half in phone watch; do passed "$TMP/$half" || failed+=" the $half half: $(why "$TMP/$half")."; done
+[[ -z $failed ]] || die "$failed"
+PASSED=1
+say "passed: paired, and carried a route and a walk"

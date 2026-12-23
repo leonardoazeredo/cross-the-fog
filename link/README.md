@@ -159,3 +159,4 @@ The apps' queues call `prefer` with the queued ids in order and offer the id it 
 
 - Phone build: `pnpm test:android` in `mobile/` (also part of `pnpm verify`).
 - Watch build: `./gradlew :link:test` in `watch/` (JDK 21, `ANDROID_HOME` set). Not part of `pnpm verify`.
+- Two emulators: `link/emulator-run.sh <phone-emulator> <watch-emulator>` with the serials `adb devices` gives (run `pnpm test:android` in `mobile/` once before, which generates `mobile/android`). It builds and installs the two halves (`LinkEmulatorRunTest` in `mobile/modules/platform` and in `watch/app`), joins them with `adb forward`, and has them pair and then carry one route and one walk over the real stores and Keystore keys. It exits non-zero when either half fails, and removes its forwards, files and keys. `--installed` skips the build. Not part of `pnpm verify`; run it when the driver, a session, a store or an identity changes.
