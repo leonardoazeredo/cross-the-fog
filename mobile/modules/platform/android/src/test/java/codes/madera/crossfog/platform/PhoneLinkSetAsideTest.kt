@@ -92,6 +92,15 @@ class PhoneLinkSetAsideTest {
     }
   }
 
+  /** A folder where the count file's temporary name belongs makes every write fail before its rename. */
+  private val countWrites get() = File(tmp.root, "link/set-aside.v1.tmp")
+
+  private fun blockCountWrites() = check(countWrites.mkdirs())
+
+  private fun unblockCountWrites() = check(countWrites.delete())
+
+  private fun queuedGpx() = Frames.parseRouteOffer(outbox().read(a)!!).gpx
+
   private class Pipe : ByteStream {
     private val pending = ByteArrayOutputStream()
 
@@ -281,11 +290,66 @@ class PhoneLinkSetAsideTest {
   }
 
   @Test
+  fun aQueueThatCannotClearTheCountThrowsAndStagesNothingUntilItCan() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(3) { session() }
+    blockCountWrites()
+    repeat(2) { assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) } }
+    assertEquals("<gpx>$a</gpx>", queuedGpx())
+    unblockCountWrites()
+    queue(a, 1, "<gpx>edited</gpx>")
+    restart()
+    assertEquals(listOf(a), session(refuse = emptySet()).offered)
+  }
+
+  @Test
+  fun aRouteWithNoCountIsQueuedWhileTheCountFileCannotBeWritten() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(3) { session() }
+    blockCountWrites()
+    queue(b, 2)
+    assertEquals(listOf(b), session().offered)
+  }
+
+  @Test
+  fun aCountWhoseClearWasNotWrittenDoesNotComeBackAfterARouteIsQueued() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(2) { assertFails(session()) }
+    blockCountWrites()
+    aside.delete()
+    session()
+    assertEquals(listOf(notice(a)), setAsides())
+    assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>$a</gpx>")) }
+    unblockCountWrites()
+    queue(a, 1)
+    restart()
+    blockTheMove()
+    repeat(2) { assertFails(session()) }
+  }
+
+  @Test
+  fun aCountFileThatCannotBeReadIsReplacedWhenARouteIsQueued() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(3) { session() }
+    val counts = File(tmp.root, "link/set-aside.v1")
+    check(counts.setReadable(false))
+    restart()
+    queue(a, 1)
+    counts.setReadable(true)
+    restart()
+    assertEquals(listOf(a), session(refuse = emptySet()).offered)
+  }
+
+  @Test
   fun aReadThatKeepsFailingIsGivenUpWithTheRefusedRevision() {
     // a directory where the file belongs: listed as queued, and every read of it fails
     File(outboxDir, "$a.bin").mkdirs()
     val refusal = Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, Revision.of("<gpx/>"))
-    repeat(2) { runCatching { link.events.itemRefused(refusal) } }
+    repeat(2) { assertThrows(IOException::class.java) { link.events.itemRefused(refusal) } }
     link.events.itemRefused(refusal)
     assertEquals(listOf(notice(a, "<gpx/>")), setAsides())
   }

@@ -38,8 +38,9 @@ internal class OutboxRoutes(
     val offer = Frames.parseRouteOffer(bytes)
     if (offer.routeId != id) throw FrameException("route id does not match")
     synchronized(store) {
-      // Cleared first: a stage that throws after its rename has still queued the new copy.
-      setAsides.set(id, 0)
+      // Cleared first: a stage that throws after its rename has still queued the new copy. Throws when it
+      // cannot be written, or the old count would give the new copy up after a restart.
+      setAsides.clear(id)
       store.stage(id, bytes)
     }
   }

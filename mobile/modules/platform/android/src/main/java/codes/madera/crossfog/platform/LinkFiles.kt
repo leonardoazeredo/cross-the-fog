@@ -71,23 +71,46 @@ internal class FileLedgerStore(private val dir: File, private val syncDir: (File
 /**
  * How many set-asides of each queued route have failed (ids and counts only). Kept apart from the ledger,
  * because a refusal clears the ledger's counts and must not restart this one. A text that is not wholly well
- * formed reads as empty. A write that fails keeps the counts in memory, so it never stops the link. Not
- * synchronized: [OutboxRoutes] calls it under its store's monitor.
+ * formed reads as empty. A write that fails keeps the counts in memory and is made again at the next change
+ * or prune, so it does not stop the link; only [clear] throws. Not synchronized: [OutboxRoutes] calls it
+ * under its store's monitor.
  */
 internal class SetAsideCounts(private val dir: File, private val syncDir: (File) -> Unit) {
+  /** The routes the file may hold a count for: after a failed write, more than memory has. */
+  private val inFile = mutableSetOf<String>()
+
+  /** The file is there and could not be read, so it may hold a count for any route. */
+  private var unread = false
+  private var unwritten = false
   private val counts by lazy { load() }
 
   fun of(id: String): Int = counts[id] ?: 0
 
   /** A [count] of zero drops the route's entry. */
   fun set(id: String, count: Int) {
-    if (of(id) == count) return
+    if (of(id) == count && !unwritten) return
     if (count == 0) counts.remove(id) else counts[id] = count
+    saveIfPossible()
+  }
+
+  /** Drops [id]'s count, and throws unless no count for it can come back after a restart. */
+  fun clear(id: String) {
+    // `counts` first: loading it is what fills `inFile` and `unread`.
+    if (id !in counts && id !in inFile && !unread) return
+    counts.remove(id)
     save()
   }
 
   fun keepOnly(ids: Collection<String>) {
-    if (counts.keys.retainAll(ids.toSet())) save()
+    if (counts.keys.retainAll(ids.toSet()) || unwritten) saveIfPossible()
+  }
+
+  private fun saveIfPossible() {
+    try {
+      save()
+    } catch (e: Exception) {
+      // Kept in memory for this run: a route that always fails must still be given up.
+    }
   }
 
   private fun save() {
@@ -98,15 +121,25 @@ internal class SetAsideCounts(private val dir: File, private val syncDir: (File)
     try {
       writeFileAtomically(dir, StoredNames.LINK_SET_ASIDE_FILE, text.toByteArray(Charsets.UTF_8), syncDir)
     } catch (e: Exception) {
-      // Kept in memory for this run: a route that always fails must still be given up.
+      // The failure may be before or after the rename, so the file holds the old counts or these.
+      inFile += counts.keys
+      unwritten = true
+      throw e
     }
+    inFile.clear()
+    inFile += counts.keys
+    unread = false
+    unwritten = false
   }
 
   private fun load(): LinkedHashMap<String, Int> {
     val empty = LinkedHashMap<String, Int>()
+    val file = File(dir, StoredNames.LINK_SET_ASIDE_FILE)
+    if (!file.isFile) return empty
     val lines = try {
-      File(dir, StoredNames.LINK_SET_ASIDE_FILE).readText(Charsets.UTF_8).split('\n')
+      file.readText(Charsets.UTF_8).split('\n')
     } catch (e: IOException) {
+      unread = true
       return empty
     }
     if (lines.first() != HEADER) return empty
@@ -118,6 +151,7 @@ internal class SetAsideCounts(private val dir: File, private val syncDir: (File)
       if (fields.size != 2 || !Ids.UUID.matches(fields[0]) || count == null || count < 1) return empty
       loaded[fields[0]] = count
     }
+    inFile += loaded.keys
     return loaded
   }
 
