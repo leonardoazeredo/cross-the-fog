@@ -173,16 +173,26 @@ interface LinkEvents {
 /**
  * How long an endpoint waits. [handshakeTimeoutMs] covers the TLS handshake until it finishes (the hello
  * wait is [helloTimeoutMs]); [pairingWindowMs] is how long a pairing code can be used (the spec gives none).
+ *
+ * [confirmTimeoutMs] runs from when an item is queued for sending, so it covers the item's whole way out and
+ * the answer's way back: at the default, a 16 MiB item needs about 280 kB/s, and a slower link would time out
+ * on it every time. Each radio sets it for its own speed.
+ *
+ * The last two are the [SessionDriver]'s: how long a peer may say nothing while no other wait is running, and
+ * how long the last messages and the peer's end of stream may take once the session is over.
  */
 data class LinkConfig(
   val helloTimeoutMs: Long = 10_000,
   val confirmTimeoutMs: Long = 60_000,
   val handshakeTimeoutMs: Long = 10_000,
   val pairingWindowMs: Long = 5 * 60_000,
+  val silenceTimeoutMs: Long = 60_000,
+  val closeTimeoutMs: Long = 10_000,
 ) {
   init {
-    require(helloTimeoutMs > 0 && confirmTimeoutMs > 0 && handshakeTimeoutMs > 0 && pairingWindowMs > 0) {
-      "timeouts must be positive"
-    }
+    require(
+      helloTimeoutMs > 0 && confirmTimeoutMs > 0 && handshakeTimeoutMs > 0 && pairingWindowMs > 0 &&
+        silenceTimeoutMs > 0 && closeTimeoutMs > 0,
+    ) { "timeouts must be positive" }
   }
 }
