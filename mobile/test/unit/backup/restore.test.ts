@@ -607,6 +607,27 @@ describe("restore flow when swapping the saved fog fails", () => {
     loggedByClassOnly();
   });
 
+  it.each(["current-000001.json", "current-000002.json"])(
+    "says the fog was not replaced when clear, with a leftover pointer, cannot remove %s",
+    async (stuck) => {
+      await noImportBackup();
+      const { fs, fogStore } = await savedFog();
+      // A promote that cannot remove the old pointer leaves two.
+      const { remove, list } = fs;
+      failRemove(fs, (name) => name === "current-000001.json");
+      target.sources["file:///picked/new.zip"] = new Uint8Array([80, 75, 3, 4, 7, 7]);
+      await fogStore.beginImport({ uri: "file:///picked/new.zip", name: "new.zip" }, "picker");
+      await expect(fogStore.promotePending()).rejects.toThrow();
+      fs.list = async () => (await list()).sort().reverse();
+      fs.remove = remove;
+      failRemove(fs, (name) => name === stuck);
+
+      expect(await restore({ fogStore }).run()).toBe("fogNotReplaced");
+
+      expect((await fogStore.current())?.name).toBe("new.zip");
+    },
+  );
+
   it.each([
     ["promote", true],
     ["clear", false],

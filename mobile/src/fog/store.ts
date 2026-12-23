@@ -139,10 +139,11 @@ export function createFogStore(
 
     async clear() {
       await fs.remove("pending.json");
-      const names = await fs.list();
-      for (const name of names) {
-        if (pointerNum(name) != null) await fs.remove(name);
-      }
+      // The highest last: a delete that fails then leaves it in place, and the saved copy is what it was,
+      // not the one an older leftover pointer names.
+      const pointers = (await fs.list()).filter((n) => pointerNum(n) != null);
+      pointers.sort((a, b) => (pointerNum(a) ?? 0) - (pointerNum(b) ?? 0));
+      for (const name of pointers) await fs.remove(name);
       await gc();
     },
 
