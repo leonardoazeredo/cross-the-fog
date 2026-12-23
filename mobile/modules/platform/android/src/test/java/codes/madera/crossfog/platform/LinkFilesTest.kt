@@ -155,4 +155,46 @@ class LinkFilesTest {
     store.put(ByteArray(32) { 9 })
     assertEquals(listOf(dir), synced)
   }
+
+  private val first = "11111111-1111-4111-8111-111111111111"
+  private val second = "11111111-1111-4111-8111-111111111112"
+
+  @Test
+  fun setAsideCountsReadBackInANewInstanceAndZeroDropsTheEntry() {
+    val counts = SetAsideCounts(dir, {})
+    counts.set(first, 2)
+    counts.set(second, 3)
+    counts.set(first, 0)
+    val again = SetAsideCounts(dir, {})
+    assertEquals(0, again.of(first))
+    assertEquals(3, again.of(second))
+    assertEquals("set-aside1\n$second 3\n", File(dir, "set-aside.v1").readText())
+  }
+
+  @Test
+  fun setAsideCountsOfRoutesNoLongerQueuedArePruned() {
+    val counts = SetAsideCounts(dir, {})
+    counts.set(first, 1)
+    counts.set(second, 1)
+    counts.keepOnly(listOf(second))
+    assertEquals(0, SetAsideCounts(dir, {}).of(first))
+    assertEquals(1, SetAsideCounts(dir, {}).of(second))
+  }
+
+  @Test
+  fun aMalformedSetAsideFileReadsAsEmpty() {
+    dir.mkdirs()
+    val good = "$first 2"
+    for (text in listOf("", "set-aside2\n$good\n", "set-aside1\n$good\nx 1\n", "set-aside1\n$good\n$second\n", "set-aside1\n$good\n$second -1\n", "set-aside1\n$good\n$second 1 1\n")) {
+      File(dir, "set-aside.v1").writeText(text)
+      assertEquals(text, 0, SetAsideCounts(dir, {}).of(first))
+    }
+  }
+
+  @Test
+  fun setAsideCountsThatCannotBeWrittenAreKeptInMemory() {
+    val counts = SetAsideCounts(dir, { throw IOException("sync") })
+    counts.set(first, 3)
+    assertEquals(3, counts.of(first))
+  }
 }
