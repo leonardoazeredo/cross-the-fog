@@ -315,8 +315,12 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         await endImport();
         return;
       }
-      await endImport();
-      if (keep) return;
+      if (keep) {
+        await endImport();
+        return;
+      }
+      // The page is back on the saved fog, and told why, before a queued share is taken: its question would
+      // otherwise sit over the dropped copy, and the notice would land on the share's page.
       const why = msg.ok ? COPY.damagedTiles(damaged) : LOAD_FAILURE_COPY[msg.reason];
       try {
         await deps.remount();
@@ -325,6 +329,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         warnClass("import", "could not reload after a bad import", e);
         deps.notify(why);
       }
+      await endImport();
     },
 
     async fail() {
