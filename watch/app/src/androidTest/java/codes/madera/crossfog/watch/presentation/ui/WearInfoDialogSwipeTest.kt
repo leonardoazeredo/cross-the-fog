@@ -1,7 +1,7 @@
 package codes.madera.crossfog.watch.presentation.ui
 
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -32,7 +32,7 @@ class WearInfoDialogSwipeTest {
                 }
             }
         }
-        composeRule.onRoot().performTouchInput { swipeDown() }
+        composeRule.onNode(isDialog()).performTouchInput { swipeDown() }
         composeRule.runOnIdle { assertTrue(dismissed) }
     }
 }
