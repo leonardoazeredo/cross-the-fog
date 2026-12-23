@@ -164,8 +164,10 @@ class AppContainer(
                 draftStore = TraceRecordingDraftStore(applicationContext),
                 onRecordingSaved = { fileName, gpx, sha256 ->
                     recordingOutboxHook.onSaved(fileName, gpx, sha256).also {
-                        // Launched, so the save waits for no other walk; this one may have freed the space they need.
-                        coroutineScope.launch { retryUnqueuedWalks() }
+                        // Launched, so the save waits for no other walk. The user may have freed space since they
+                        // failed. Guarded: this is inside the save, which it must not fail.
+                        runCatching { coroutineScope.launch { retryUnqueuedWalks() } }
+                            .onFailure { Log.w("WatchLink", "retry not started: ${it.javaClass.simpleName}") }
                     }
                 },
                 runtimeDependencies =
