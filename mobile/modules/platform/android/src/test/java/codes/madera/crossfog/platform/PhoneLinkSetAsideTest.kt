@@ -58,6 +58,7 @@ class PhoneLinkSetAsideTest {
     linkDir = File(tmp.root, "link"),
     syncDir = {},
     identityPresent = { true },
+    log = {},
   ) { name, payload -> emitted += name to payload }
 
   private fun restart() {

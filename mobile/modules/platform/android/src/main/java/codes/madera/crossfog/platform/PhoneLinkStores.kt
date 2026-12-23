@@ -25,6 +25,7 @@ internal class OutboxRoutes(
   private val store: StagingStore,
   private val ledger: ItemLedger,
   private val setAsides: SetAsideCounts,
+  private val log: (String) -> Unit,
   private val onDelivered: (routeId: String, revision: String) -> Unit,
 ) : PhoneRouteStore {
   /**

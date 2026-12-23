@@ -53,7 +53,7 @@ class PhoneLinkStoresTest {
   private fun setAsides() = SetAsideCounts(File(tmp.root, "link"), {})
 
   private fun routes(store: StagingStore = outboxStore(), ledger: ItemLedger = ledger()) =
-    OutboxRoutes(store, ledger, setAsides()) { id, rev -> saved += id to rev }
+    OutboxRoutes(store, ledger, setAsides(), {}) { id, rev -> saved += id to rev }
 
   private fun routeJson(id: String, gpx: String = "<gpx/>") =
     """{"routeId":"$id","name":"Route","createdAt":"2026-11-16T10:00:00Z","gpx":"$gpx"}""".toByteArray()
@@ -169,7 +169,7 @@ class PhoneLinkStoresTest {
   fun deliveryResetsTheRoutesCountsInTheLedger() {
     val store = MemoryLedger()
     val l = ItemLedger(store, ItemKind.ROUTE)
-    val r = OutboxRoutes(outboxStore(), l, setAsides()) { id, rev -> saved += id to rev }
+    val r = OutboxRoutes(outboxStore(), l, setAsides(), {}) { id, rev -> saved += id to rev }
     r.queue(a, routeJson(a))
     r.queue(b, routeJson(b))
     File(outboxDir, "$a.bin").setLastModified(1_000_000)

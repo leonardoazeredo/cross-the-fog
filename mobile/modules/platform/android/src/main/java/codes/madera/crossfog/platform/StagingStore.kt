@@ -12,7 +12,8 @@ import javax.crypto.SecretKey
  * Encrypted files that survive while JS is not running: one `<id>.bin` per item, AES-GCM under [key]
  * with the store's [kind] and the id as AAD (so a file renamed to another id, or moved to the other
  * store, fails to authenticate). Nothing here touches
- * Android APIs, so it runs in JVM tests; the directory sync is injected for that reason.
+ * Android APIs, so it runs in JVM tests; the directory sync is injected for that reason, and the delete
+ * of [release] so a test can make it alone fail.
  *
  * One instance per directory: [Synchronized] only serializes callers of the same instance.
  */
@@ -22,6 +23,7 @@ class StagingStore(
   private val kind: StoreKind,
   private val syncDir: (File) -> Unit,
   private val beforeRename: (String) -> Unit = {},
+  private val delete: (File) -> Boolean = File::delete,
 ) {
   /** Durable on return: the file and its directory entry are synced, so the watch may delete its copy. */
   @Synchronized
@@ -111,7 +113,7 @@ class StagingStore(
     for (name in listOf("$id$BIN", "$id.tmp")) {
       val file = File(dir, name)
       // delete() cannot tell a missing file from one it failed to remove.
-      if (!file.delete() && file.exists()) throw IOException("cannot delete a staged file")
+      if (!delete(file) && file.exists()) throw IOException("cannot delete a staged file")
     }
   }
 
