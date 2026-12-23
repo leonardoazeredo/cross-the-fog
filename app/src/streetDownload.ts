@@ -816,11 +816,11 @@ async function runRects(d: Run, rects: Rect[], opts?: EnsureOptions) {
   // replaced while its last request was open (onTile stops checking once every tile is read): it
   // still rejects, so its caller does no more work
   if (stale()) throw short(superseded());
-  const lost = todo.find((t) => !read.has(tid(t)));
   // the source answered but left a tile out: a server's fault, not the network's, worded generically
-  if (lost)
+  // (no tile number: it is a rough location)
+  if (todo.some((t) => !read.has(tid(t))))
     throw short(
-      Object.assign(new Error(`street source: no answer for tile ${lost.x}:${lost.y}`), {
+      Object.assign(new Error("street source: no answer for a requested tile"), {
         reason: "server",
       }),
     );

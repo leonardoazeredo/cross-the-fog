@@ -256,12 +256,13 @@ function inOrder(list, how) {
     assert.deepEqual(asked[0], ["548:2040"]);
     assert.deepEqual(asked[1].slice().sort(), ["549:2040", "550:2040", "551:2040", "552:2040", "553:2040", "554:2040", "555:2040"]);
   });
-  await testCase(async () => { // a source that answers some tiles and leaves one out: the answered tile is kept, the call says what is missing
+  await testCase(async () => { // a source that answers some tiles and leaves one out: the answered tile is kept, the call says one is missing without naming it
     const full = { ways: [{ id: 1, nodes: [1, 2], geometry: [{ lat: 51.01, lon: 13.74 }, { lat: 51.011, lon: 13.74 }] }], groups: {} };
     const asked = [];
     const s = new StreetIndex({ newFrac: () => 1, fetchStreets: async (tiles) => { asked.push(tiles.map((t) => t.x + ":" + t.y)); return new Map([["549:2040", full]]); } });
     const err = await failure(s.ensureRects([{ s: 51.01, w: 13.74, n: 51.02, e: 13.76 }]));
-    assert.match(err.message, /no answer for tile 550:2040$/);
+    assert.doesNotMatch(err.cause.message, /\d/, "a tile number is a rough location");
+    assert.match(err.message, /no answer for a requested tile$/);
     assert.deepEqual([err.done, err.total, err.reason], [1, 2, "streets-partial"]);
     assert.deepEqual([s.ways.length, heldAround(s, [{ s: 51.01, w: 13.74, n: 51.02, e: 13.76 }]).length, s.version], [1, 1, 1]);
     await s.ensureRects([{ s: 51.01, w: 13.74, n: 51.02, e: 13.76 }]).catch(() => {});
