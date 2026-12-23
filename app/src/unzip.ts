@@ -31,7 +31,7 @@ export function unzip(buffer: ArrayBuffer, opts: UnzipOptions): ZipEntry[] {
   const n = buffer.byteLength;
   if (n < 22) throw new Error("Not a zip file");
   // Every offset comes from the file. A DataView read past the end throws a RangeError, which the phone app
-  // takes for a lack of memory, so a damaged archive is refused here with an ordinary Error.
+  // takes for a lack of memory, so a read outside the file is refused here with an ordinary Error.
   const need = (offset: number, length: number): void => {
     if (offset + length > n) throw new Error("Damaged zip file");
   };

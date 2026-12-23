@@ -140,6 +140,11 @@ describe("import flow verdicts", () => {
 
     expect(queued).toEqual([text]);
   });
+
+  it("keeps a wrong file, a damaged one and a failed open worded apart", () => {
+    expect(COPY.damagedBackup).not.toBe(COPY.notABackup);
+    expect(COPY.importFailed).not.toBe(COPY.notABackup);
+  });
 });
 
 describe("import flow failures", () => {
