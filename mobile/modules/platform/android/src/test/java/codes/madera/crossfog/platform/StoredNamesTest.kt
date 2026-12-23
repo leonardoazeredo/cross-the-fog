@@ -22,5 +22,6 @@ class StoredNamesTest {
     assertEquals("link", StoredNames.LINK_DIR)
     assertEquals("pin.v1", StoredNames.LINK_PIN_FILE)
     assertEquals("ledger.v1", StoredNames.LINK_LEDGER_FILE)
+    assertEquals("set-aside.v1", StoredNames.LINK_SET_ASIDE_FILE)
   }
 }
