@@ -18,6 +18,11 @@ import kotlin.concurrent.withLock
  *   instead of filling the memory;
  * - the writer blocks in [output] and drains what the session wrote.
  *
+ * What waits to be sent is at most twice [Framing.MAX_FRAME_BYTES], the record the writer is sending included,
+ * as it is held until it has gone. That is room for the one item this end may have on its way and far more
+ * confirmations than an honest peer earns; a peer that keeps sending and never reads would fill the memory with
+ * them. A write past the limit throws, which ends the session with [CloseReason.WRITE_FAILED].
+ *
  * They are daemon threads: a link never keeps a process alive. Nothing thrown on them reaches the
  * thread's end, because on Android that ends the process, and the watch's may be recording a walk.
  *
@@ -63,6 +68,10 @@ class SessionDriver(
   private var readerDone = false
 
   private val queue = ArrayDeque<ByteArray>()
+  private var queuedBytes = 0L
+
+  /** Lower only in a test, before [start]. */
+  internal var queueLimitBytes = 2L * Framing.MAX_FRAME_BYTES
   private var ending = false
   private var sendFailedAt: Long? = null
   private var writerDone = false
@@ -83,7 +92,9 @@ class SessionDriver(
     // Kept without a copy: TLS hands over a new array for each record.
     override fun write(bytes: ByteArray) = lock.withLock {
       if (ending || sendFailedAt != null) throw IOException("stream closed")
+      if (queuedBytes + bytes.size > queueLimitBytes) throw IOException("the send queue is full")
       queue.addLast(bytes)
+      queuedBytes += bytes.size
       changed.signalAll()
     }
 
@@ -223,7 +234,11 @@ class SessionDriver(
       while (true) {
         val bytes = nextToSend() ?: break
         output.write(bytes)
-        if (lock.withLock { queue.isEmpty() }) output.flush()
+        val sentAll = lock.withLock {
+          queuedBytes -= bytes.size
+          queue.isEmpty()
+        }
+        if (sentAll) output.flush()
       }
       // Everything is sent by now, so a throw here must not count as a failed send and cut the wait for the peer short.
       guarded("writer") { endOutput() }

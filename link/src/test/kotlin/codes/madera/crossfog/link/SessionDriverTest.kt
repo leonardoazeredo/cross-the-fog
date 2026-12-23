@@ -21,6 +21,13 @@ class SessionDriverTest {
   @After
   fun noThreadIsLeft() = DriverEnd.noDriverThreads()
 
+  @Volatile private var stored = false
+
+  /** Runs [then] once the walk is kept. */
+  private class SinkThen(private val then: () -> Unit) : ActivitySink {
+    override fun store(offer: ActivityOffer): SaveResult = SaveResult.SAVED.also { then() }
+  }
+
   private val walk = ItemRef(ItemKind.ACTIVITY, ACT_1)
 
   /** Small enough to need no wait, big enough to be cut anywhere: its frame is [size] bytes. */
@@ -147,6 +154,95 @@ class SessionDriverTest {
       assertFalse("the peer never ended its side", p.phone.drained)
       back.countDown()
       p.watch.end()
+    }
+  }
+
+  // ---- a peer that does not read ----
+
+  /** A watch by hand, since a real one waits for each confirmation: it sends walk after walk and reads only the handshake. */
+  private fun sendWalksWithoutReading(net: Loopback, until: () -> Boolean) {
+    val output = net.watch.getOutputStream()
+    val raw = object : ByteStream {
+      override fun write(bytes: ByteArray) = output.write(bytes)
+
+      override fun close() = Unit
+    }
+    var secured = false
+    val trust = PinningTrustManager.pinned(MemoryPins(TestKeys.phone.spkiHash()))
+    val tls = TlsSession(raw, Tls.engine(TestKeys.watch, trust, client = true), trust, RealClock, PATIENT, object : TlsListener {
+      override fun onSecure() {
+        secured = true
+      }
+
+      override fun onPlain(bytes: ByteArray, offset: Int, length: Int) = Unit
+
+      override fun onEnd(end: TlsEnd) = Unit
+    })
+    tls.open()
+    val buffer = ByteArray(4096)
+    while (!secured) tls.onBytes(buffer, 0, net.watch.getInputStream().read(buffer))
+    tls.write(frame(HELLO))
+    val walk = frame(activity())
+    val stop = RealClock.nowMillis() + WAIT_S * 1000
+    try {
+      while (!until() && RealClock.nowMillis() < stop) tls.write(walk)
+    } catch (e: IOException) {
+      // the phone closed the connection
+    }
+  }
+
+  @Test
+  fun aPeerThatSendsAndNeverReadsFillsTheQueueToItsLimitAndEndsTheSession() {
+    val config = PATIENT.copy(closeTimeoutMs = 300)
+    Loopback().use { net ->
+      val phone = DriverEnd(net.phone, config) { raw, e ->
+        Sessions.normalPhone(raw, TestKeys.phone, MemoryPins(TestKeys.watch.spkiHash()), FakePhoneRoutes(), FakeSink(), RealClock, config, e)
+      }
+      phone.driver.queueLimitBytes = 64 * 1024
+      phone.start()
+      sendWalksWithoutReading(net) { phone.closed.count == 0L }
+      // the writer is still blocked: nobody reads, and the peer leaves its side open
+      assertEquals(CloseReason.WRITE_FAILED, phone.end())
+      assertFalse("the peer never ended its side", phone.drained)
+      assertTrue(phone.logged.isEmpty())
+    }
+  }
+
+  @Test
+  fun theBiggestItemWithAConfirmationBesideItFitsTheQueue() {
+    val p = DriverPair(routes = DriverRoutes(routeOf(Framing.MAX_FRAME_BYTES)), outbox = DriverOutbox(activity()), sink = SinkThen { stored = true })
+    val bothQueued = CountDownLatch(1)
+    p.routes.onNext = {
+      // the watch is ready, so the phone's hello is out and only what comes now is held back
+      p.watch.ready.within("the watch's ready")
+      p.phone.output.send = {
+        bothQueued.within("the confirmation behind the route")
+        p.phone.socket.getOutputStream().write(it)
+      }
+    }
+    // the reader reads on only when the call that stored the walk has returned, its confirmation written
+    p.phone.input.before = { if (stored) bothQueued.countDown() }
+    p.start().use {
+      p.routes.delivered.within("the route's confirmation")
+      p.outbox.deleted.within("the walk's confirmation")
+      p.phone.driver.close()
+      assertEquals(CloseReason.LOCAL, p.phone.end())
+      assertEquals(CloseReason.PEER_CLOSED, p.watch.end())
+    }
+    assertEquals("the limit an app gets", 32L * 1024 * 1024, p.phone.driver.queueLimitBytes)
+  }
+
+  @Test
+  fun whatWasSentNoLongerCountsTowardsTheLimit() {
+    val kept = CountDownLatch(3)
+    val walks = listOf(ACT_1, ACT_2, ACT_3).map { activity(it, gpx = "g".repeat(200_000)) }
+    val p = DriverPair(outbox = DriverOutbox(*walks.toTypedArray()), sink = SinkThen { kept.countDown() })
+    p.watch.driver.queueLimitBytes = 300_000
+    p.start().use {
+      kept.within("the third walk")
+      p.phone.driver.close()
+      p.phone.end()
+      assertEquals(CloseReason.PEER_CLOSED, p.watch.end())
     }
   }
 
