@@ -94,12 +94,13 @@ internal class SetAsideCounts(private val dir: File, private val syncDir: (File)
   }
 
   /**
-   * Drops [id]'s count, and throws unless no count for it can come back after a restart. A throw leaves the
-   * count in memory, so a queue that failed does not have the old copy offered again.
+   * Drops [id]'s count and returns what it was, and throws unless no count for it can come back after a
+   * restart. A throw leaves the count in memory, to be written at the next change or prune; a restart before
+   * that reads whatever the file holds, which is no count when only the sync after the rename failed.
    */
-  fun clear(id: String) {
+  fun clear(id: String): Int {
     // `counts` first: loading it is what fills `inFile` and `unread`.
-    if (id !in counts && id !in inFile && !unread) return
+    if (id !in counts && id !in inFile && !unread) return 0
     val count = counts.remove(id)
     try {
       save()
@@ -107,6 +108,7 @@ internal class SetAsideCounts(private val dir: File, private val syncDir: (File)
       if (count != null) counts[id] = count
       throw e
     }
+    return count ?: 0
   }
 
   fun keepOnly(ids: Collection<String>) {

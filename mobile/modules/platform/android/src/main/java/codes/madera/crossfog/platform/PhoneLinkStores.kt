@@ -18,7 +18,7 @@ import codes.madera.crossfog.link.SaveResult
  * The phone's routes for the watch, kept in the outbox [store]. Compound steps hold the store's own
  * monitor, so a route the page queues again between an offer and its confirmation is seen by the
  * compare in [markDelivered] and not lost. A route whose set-aside has failed [GIVEN_UP] times is given
- * up: it stays in the queue's folder and is not offered until it is queued again. [setAsides] is used
+ * up: it stays in the queue's folder and is not offered until a new copy of it is stored. [setAsides] is used
  * only under that monitor.
  */
 internal class OutboxRoutes(
@@ -40,8 +40,14 @@ internal class OutboxRoutes(
     synchronized(store) {
       // Cleared first: a stage that throws after its rename has still queued the new copy. Throws when it
       // cannot be written, or the old count would give the new copy up after a restart.
-      setAsides.clear(id)
-      store.stage(id, bytes)
+      val count = setAsides.clear(id)
+      var stored = false
+      try {
+        store.stage(id, bytes) { stored = true }
+      } finally {
+        // The old copy is still the queued one, so it is as given up as it was.
+        if (!stored) setAsides.set(id, count)
+      }
     }
   }
 

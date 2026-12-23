@@ -40,6 +40,9 @@ class PhoneLinkSetAsideTest {
   private val b = "0b6b7a6e-4a53-4d6e-9a53-1f3f1d3a0002"
   private val emitted = mutableListOf<Pair<String, Map<String, Any?>>>()
   private var syncFails = false
+  private var linkSyncFails = false
+  /** Run as a route is being stored, before it replaces the old copy. */
+  private var whileStoring: () -> Unit = {}
   private val outboxDir get() = File(tmp.root, "outbox")
   private val aside get() = File(outboxDir, "aside")
 
@@ -55,9 +58,15 @@ class PhoneLinkSetAsideTest {
 
   private fun newLink() = PhoneLink(
     staging = stores.forDir(File(tmp.root, "staging"), StoreKind.STAGING, { key }, {}),
-    outbox = outbox(),
+    outbox = StagingStore(
+      outboxDir,
+      key,
+      StoreKind.OUTBOX,
+      syncDir = { if (syncFails) throw IOException("sync") },
+      beforeRename = { whileStoring() },
+    ),
     linkDir = File(tmp.root, "link"),
-    syncDir = {},
+    syncDir = { if (linkSyncFails) throw IOException("sync") },
     identityPresent = { true },
   ) { name, payload -> emitted += name to payload }
 
@@ -248,6 +257,72 @@ class PhoneLinkSetAsideTest {
     syncFails = true
     assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) }
     assertEquals("<gpx>edited</gpx>", link.routes.nextQueued()?.gpx)
+    syncFails = false
+    restart()
+    assertEquals("<gpx>edited</gpx>", link.routes.nextQueued()?.gpx)
+  }
+
+  private fun giveUp() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(3) { session() }
+  }
+
+  private fun assertQueueFails() =
+    assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) }
+
+  private fun assertStillGivenUp() {
+    assertEquals(emptyList<String>(), session(refuse = emptySet()).offered)
+    assertEquals(listOf(notice(a)), setAsides())
+  }
+
+  @Test
+  fun aQueueThatStoresNothingLeavesTheRouteGivenUp() {
+    giveUp()
+    whileStoring = { throw IOException("full") }
+    repeat(2) { assertQueueFails() }
+    assertEquals("<gpx>$a</gpx>", queuedGpx())
+    assertStillGivenUp()
+    restart()
+    assertStillGivenUp()
+  }
+
+  @Test
+  fun aCountThatCannotBePutBackIsHeldAndWrittenAtTheNextOffer() {
+    giveUp()
+    whileStoring = {
+      blockCountWrites()
+      throw IOException("full")
+    }
+    assertQueueFails()
+    assertStillGivenUp()
+    unblockCountWrites()
+    assertStillGivenUp()
+    restart()
+    assertStillGivenUp()
+  }
+
+  @Test
+  fun aClearThatFailsAfterItsRenameIsUndoneInTheFileAtTheNextOffer() {
+    giveUp()
+    linkSyncFails = true
+    assertQueueFails()
+    linkSyncFails = false
+    assertStillGivenUp()
+    restart()
+    assertStillGivenUp()
+  }
+
+  @Test
+  fun theCountOfARouteNoLongerQueuedIsDroppedAtTheNextOffer() {
+    queue(a, 1)
+    queue(b, 2)
+    blockTheMove()
+    repeat(2) { assertFails(session()) }
+    assertEquals(listOf(a, b), session(refuse = emptySet()).offered)
+    queue(b, 2)
+    session(refuse = emptySet())
+    assertEquals("set-aside1\n", File(tmp.root, "link/set-aside.v1").readText())
   }
 
   @Test
