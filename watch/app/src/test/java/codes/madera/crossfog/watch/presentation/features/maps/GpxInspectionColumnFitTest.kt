@@ -92,4 +92,22 @@ class GpxInspectionColumnFitTest {
             }
         }
     }
+
+    @Test
+    fun textTooWideForTheSmallestScaleStopsThereAndSharesTheWidth() {
+        val texts = listOf(100f, 200f, 300f)
+
+        val fit =
+            fitColumns(
+                available = 200f,
+                weights = weights,
+                gap = 0f,
+                columnWidths = { scale -> texts.map { it * scale } },
+                spanWidth = { 0f },
+            )
+
+        assertEquals(0.5f, fit.textScale, 0.001f)
+        assertEquals(listOf(33f, 66f, 100f), fit.widths)
+        assertTrue(fit.widths.indices.all { fit.widths[it] < texts[it] * fit.textScale })
+    }
 }

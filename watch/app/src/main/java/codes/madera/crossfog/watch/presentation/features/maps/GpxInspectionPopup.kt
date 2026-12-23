@@ -438,7 +438,8 @@ private const val TEXT_SCALE_STEP = 0.05f
 
 /**
  * Keeps the weighted columns while every text fits them. Otherwise sizes each column to its text and
- * shrinks the text only as far as the row needs, so that no digit is cut.
+ * shrinks the text only as far as the row needs, so that no digit is cut. A row still too wide with the
+ * text at [MIN_TEXT_SCALE] shares the width in proportion, and there text is cut.
  * [spanWidth] is the text laid over the first two columns.
  */
 internal fun fitColumns(
@@ -460,7 +461,8 @@ internal fun fitColumns(
         needed[1] += (spanWidth(textScale) + gap - needed[0] - needed[1]).coerceAtLeast(0f)
         val spare = available - needed.sum()
         if (spare >= 0f) return ColumnFit(textScale, needed.map { floor(it + spare / needed.size) })
-        if (textScale - TEXT_SCALE_STEP < MIN_TEXT_SCALE) {
+        // Half a step of slack: ten float steps down from 1 land a hair under the minimum.
+        if (textScale - TEXT_SCALE_STEP < MIN_TEXT_SCALE - TEXT_SCALE_STEP / 2) {
             return ColumnFit(textScale, needed.map { floor(it * available / needed.sum()) })
         }
         textScale -= TEXT_SCALE_STEP
