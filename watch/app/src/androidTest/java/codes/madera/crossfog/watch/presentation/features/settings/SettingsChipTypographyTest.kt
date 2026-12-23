@@ -36,10 +36,10 @@ class SettingsChipTypographyTest {
             .onNodeWithTag(TAG_TYPOGRAPHY_CHIP)
             .assertIsDisplayed()
             .assertHasClickAction()
-        composeRule.onNodeWithText("General Settings", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("General", useUnmergedTree = true).assertIsDisplayed()
         composeRule
             .onNodeWithText(
-                "Back to settings menu",
+                "Settings menu",
                 useUnmergedTree = true,
             ).assertIsDisplayed()
     }
