@@ -2019,7 +2019,7 @@ class TraceRecordingViewModel(
         finishAndSaveRecordingNow(titleOverride)
     }
 
-    // Keep the validated save orchestration intact; splitting it would alter its finalization order.
+    // The finalization order matters; the steps taken out into RecordingSaveSteps.kt run in that order.
     @Suppress("LongMethod", "CyclomaticComplexMethod")
     private fun finishAndSaveRecordingNow(titleOverride: String? = null) {
         val activeState = _uiState.value
@@ -2146,49 +2146,54 @@ class TraceRecordingViewModel(
                             )
                         val gpxPersistStartedAtElapsedMs =
                             RecordingScreenOffDiagnostics.start()
-                        val sha256 =
-                            gpxRepository.saveGpxFileAtomic(
-                                fileName = fileName,
-                                inputStream = ByteArrayInputStream(bytes),
-                                onProgress = {},
-                                expectedSize = bytes.size.toLong(),
-                            )
-                        val queued = onRecordingSaved(fileName, bytes, sha256)
-                        RecordingScreenOffDiagnostics.stop(
-                            activity = RecordingScreenOffActivity.GPX_PERSIST,
-                            startedAtElapsedMs = gpxPersistStartedAtElapsedMs,
-                        )
-                        val savedPath = gpxRepository.absolutePathForFileName(fileName)
-                        runCatching { parseGpxData(File(savedPath)) }
-                            .onSuccess { parsed ->
-                                DebugTelemetry.log(
-                                    "TraceRecording",
-                                    "event=saved_gpx_verified fileName=$fileName " +
+                        val queued =
+                            writeRecordingThenFollow(
+                                write = {
+                                    gpxRepository.saveGpxFileAtomic(
+                                        fileName = fileName,
+                                        inputStream = ByteArrayInputStream(bytes),
+                                        onProgress = {},
+                                        expectedSize = bytes.size.toLong(),
+                                    )
+                                },
+                                queue = { sha256 -> onRecordingSaved(fileName, bytes, sha256) },
+                                afterQueue = {
+                                    RecordingScreenOffDiagnostics.stop(
+                                        activity = RecordingScreenOffActivity.GPX_PERSIST,
+                                        startedAtElapsedMs = gpxPersistStartedAtElapsedMs,
+                                    )
+                                },
+                                findPath = { gpxRepository.absolutePathForFileName(fileName) },
+                                readBack = { path ->
+                                    val parsed = parseGpxData(File(path))
+                                    "fileName=$fileName " +
                                         "writtenPoints=${state.points.size} parsedPoints=${parsed.points.size} " +
                                         "summaryPoints=${parsed.activitySummary?.pointCount ?: -1} " +
-                                        "summaryDistanceMeters=${parsed.activitySummary?.distanceMeters?.toInt() ?: -1}",
-                                )
-                            }.onFailure { error ->
-                                DebugTelemetry.log(
-                                    "TraceRecording",
-                                    "event=saved_gpx_verify_failed fileName=$fileName " +
-                                        "error=${sanitizeTelemetryValue(error.javaClass.simpleName)}",
-                                )
-                            }
-                        if (showSavedGpxOnMap) {
-                            val activePaths = gpxRepository.getActiveGpxFiles().first()
-                            gpxRepository.setActiveGpxFiles(activePaths + savedPath)
-                        }
+                                        "summaryDistanceMeters=${parsed.activitySummary?.distanceMeters?.toInt() ?: -1}"
+                                },
+                                showOnMap = { path ->
+                                    if (showSavedGpxOnMap) {
+                                        val activePaths = gpxRepository.getActiveGpxFiles().first()
+                                        gpxRepository.setActiveGpxFiles(activePaths + path)
+                                    }
+                                },
+                                log = { DebugTelemetry.log("TraceRecording", it) },
+                            )
                         RecordingSaveInfo(fileName = fileName, byteSize = bytes.size, queued = queued)
                     }
                 }
             if (saveResult.isSuccess) {
-                val saveInfo = saveResult.getOrNull()
-                syncManager.requestGpxSync()
-                val savedMessage = recordingSavedMessage(queued = saveInfo?.queued != false)
-                _uiState.value = TraceRecordingUiState(message = resources.getString(savedMessage))
-                syncRecordingProgressVibrationTimer()
-                draftPersistMutex.withLock { draftStore.clear() }
+                val saveInfo = saveResult.getOrThrow()
+                finishRecordingSave(
+                    requestSync = { syncManager.requestGpxSync() },
+                    showSaved = {
+                        val savedMessage = recordingSavedMessage(queued = saveInfo.queued)
+                        _uiState.value = TraceRecordingUiState(message = resources.getString(savedMessage))
+                        syncRecordingProgressVibrationTimer()
+                    },
+                    clearDraft = { draftPersistMutex.withLock { draftStore.clear() } },
+                    log = { DebugTelemetry.log("TraceRecording", it) },
+                )
                 DebugTelemetry.log(
                     "TraceRecording",
                     "event=distance_comparison " +
@@ -2200,7 +2205,7 @@ class TraceRecordingViewModel(
                 DebugTelemetry.log(
                     "TraceRecording",
                     "event=save_success ${recordingSummaryTokens(exportState, now, finalPausedMillis)} " +
-                        "fileName=${saveInfo?.fileName ?: "na"} byteSize=${saveInfo?.byteSize ?: -1} " +
+                        "fileName=${saveInfo.fileName} byteSize=${saveInfo.byteSize} " +
                         "endReason=user_save",
                 )
             } else {
