@@ -103,6 +103,9 @@ class DriverEnd(val socket: Socket, config: LinkConfig, make: (ByteStream, LinkE
   @Volatile var onReady: () -> Unit = {}
   @Volatile var onClosed: () -> Unit = {}
   @Volatile var onLog: () -> Unit = {}
+
+  /** Runs at each look the driver, not its session, takes at the clock. */
+  @Volatile var onClock: () -> Unit = {}
   @Volatile var endOutput: () -> Unit = { socket.shutdownOutput() }
   @Volatile var closeStreams: () -> Unit = { socket.close() }
 
@@ -114,7 +117,9 @@ class DriverEnd(val socket: Socket, config: LinkConfig, make: (ByteStream, LinkE
       drained = input.sawEnd
       closeStreams()
     },
-    RealClock,
+    object : Clock {
+      override fun nowMillis() = RealClock.nowMillis().also { onClock() }
+    },
     config,
     log = {
       logged += it
@@ -185,15 +190,19 @@ class DriverRoutes(vararg offers: RouteOffer) : PhoneRouteStore {
   override fun markDelivered(routeId: String, revision: String) = inner.markDelivered(routeId, revision).also { delivered.countDown() }
 }
 
-/** The watch's queue, with a latch for the first confirmed walk; [onNext] runs before the walk is handed over, on the session thread. */
+/** The watch's queue, with a latch for the first confirmed walk; [onNext] runs before the walk is handed over and [onDelete] once it is confirmed, on the session thread. */
 class DriverOutbox(vararg offers: ActivityOffer) : ActivityOutbox {
   private val inner = FakeOutbox().apply { offers.forEach { queue(it) } }
   val deleted = CountDownLatch(1)
   @Volatile var onNext: () -> Unit = {}
+  @Volatile var onDelete: () -> Unit = {}
 
   override fun next(): ActivityOffer? = inner.next()?.also { onNext() }
 
-  override fun delete(activityId: String) = inner.delete(activityId).also { deleted.countDown() }
+  override fun delete(activityId: String) = inner.delete(activityId).also {
+    deleted.countDown()
+    onDelete()
+  }
 }
 
 /** A phone and a watch, each with a driver, that hold each other's pins. The stores are read when the sessions are made, so a test sets its own before [start]. */

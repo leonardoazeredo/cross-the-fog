@@ -110,6 +110,7 @@ class SessionDriverTest {
       }.start()
       assertEquals(CloseReason.TIMEOUT, phone.end())
       assertFalse("the peer never ended its side", phone.drained)
+      assertTrue("nothing was left to send", phone.logged.isEmpty())
     }
   }
 
@@ -130,8 +131,49 @@ class SessionDriverTest {
   }
 
   @Test
+  fun aWalkThatTakesLongerThanTheSilenceLimitIsStored() {
+    val sink = FakeSink()
+    val p = DriverPair(phoneConfig = PATIENT.copy(silenceTimeoutMs = 1_000), outbox = DriverOutbox(activity(gpx = "g".repeat(160_000))), sink = sink)
+    p.outbox.onNext = {
+      // About ten TLS records, each sent in pieces.
+      p.watch.output.send = { bytes ->
+        bytes.toList().chunked(4_096).forEach {
+          p.watch.socket.getOutputStream().write(it.toByteArray())
+          Thread.sleep(60)
+        }
+      }
+    }
+    p.start().use {
+      p.outbox.deleted.within("the walk's confirmation")
+      assertEquals(setOf(ACT_1), sink.stored.keys)
+      p.phone.driver.close()
+      p.phone.end()
+      p.watch.end()
+    }
+  }
+
+  @Test
+  fun aStoreSlowerThanTheSilenceLimitIsNotThePeersSilence() {
+    val kept = CountDownLatch(2)
+    val sink = SinkThen {
+      if (kept.count == 2L) Thread.sleep(1_300)
+      kept.countDown()
+    }
+    val p = DriverPair(phoneConfig = PATIENT.copy(silenceTimeoutMs = 1_000), outbox = DriverOutbox(activity(ACT_1), activity(ACT_2)), sink = sink)
+    p.start().use {
+      kept.within("the second walk")
+      p.phone.driver.close()
+      p.phone.end()
+      p.watch.end()
+    }
+  }
+
+  @Test
   fun anIdleSessionIsClosedAfterTheSilenceLimit() {
-    DriverPair(phoneConfig = PATIENT.copy(silenceTimeoutMs = 500)).start().use { p ->
+    val p = DriverPair(phoneConfig = PATIENT.copy(silenceTimeoutMs = 500))
+    // one wake is one look at the queue, not a reason to stay
+    p.phone.onReady = { p.phone.driver.wake() }
+    p.start().use {
       assertEquals(CloseReason.LOCAL, p.phone.end(onlyThis = true))
       assertEquals("the phone was ready", 0L, p.phone.ready.count)
       assertEquals(CloseReason.PEER_CLOSED, p.watch.end())
@@ -155,6 +197,64 @@ class SessionDriverTest {
       back.countDown()
       p.watch.end()
     }
+  }
+
+  @Test
+  fun waitingForAConfirmationIsNotCutShortByTheSilenceLimit() {
+    val config = PATIENT.copy(confirmTimeoutMs = 1_500, silenceTimeoutMs = 500, closeTimeoutMs = 300)
+    val p = DriverPair(phoneConfig = config, routes = DriverRoutes(route()))
+    lateinit var back: CountDownLatch
+    p.routes.onNext = {
+      p.watch.ready.within("the watch's ready")
+      back = vanishAfter(p.watch, 0)
+    }
+    p.start().use {
+      assertEquals(CloseReason.TIMEOUT, p.phone.end(onlyThis = true))
+      back.countDown()
+      p.watch.end()
+    }
+  }
+
+  @Test
+  fun aPeerThatKeepsSendingAndNeverConfirmsEndsAtTheLimitForAConfirmation() {
+    val config = PATIENT.copy(confirmTimeoutMs = 500, closeTimeoutMs = 300)
+    Loopback().use { net ->
+      val phone = DriverEnd(net.phone, config) { raw, e ->
+        Sessions.normalPhone(raw, TestKeys.phone, MemoryPins(TestKeys.watch.spkiHash()), DriverRoutes(route()), FakeSink(), RealClock, config, e)
+      }.start()
+      sendWalksWithoutReading(net) { phone.closed.count == 0L }
+      assertEquals(CloseReason.TIMEOUT, phone.end())
+      assertEquals(ItemRef(ItemKind.ROUTE, ROUTE_A), phone.infos.single().inFlight)
+    }
+  }
+
+  @Test
+  fun wakesThatNeverStopHoldOffNeitherATimeoutNorAClose() {
+    val timed = DriverPair(phoneConfig = PATIENT.copy(confirmTimeoutMs = 500, closeTimeoutMs = 300), routes = DriverRoutes(route()))
+    lateinit var back: CountDownLatch
+    timed.routes.onNext = {
+      timed.watch.ready.within("the watch's ready")
+      back = vanishAfter(timed.watch, 0)
+      wakeAtEveryLook(timed.phone)
+    }
+    timed.start().use {
+      assertEquals(CloseReason.TIMEOUT, timed.phone.end(onlyThis = true))
+      back.countDown()
+      timed.watch.end()
+    }
+    val closed = DriverPair()
+    wakeAtEveryLook(closed.phone)
+    closed.start().use {
+      closed.awaitReady()
+      closed.phone.driver.close()
+      assertEquals(CloseReason.LOCAL, closed.phone.end())
+      closed.watch.end()
+    }
+  }
+
+  /** The clock is read between the look at a close and the look at a wake, so from here on the driver never finds nothing to do. */
+  private fun wakeAtEveryLook(end: DriverEnd) {
+    end.onClock = { end.driver.wake() }
   }
 
   // ---- a peer that does not read ----
@@ -204,7 +304,7 @@ class SessionDriverTest {
       // the writer is still blocked: nobody reads, and the peer leaves its side open
       assertEquals(CloseReason.WRITE_FAILED, phone.end())
       assertFalse("the peer never ended its side", phone.drained)
-      assertTrue(phone.logged.isEmpty())
+      assertEquals(listOf(UNSENT), phone.logged.toList())
     }
   }
 
@@ -258,11 +358,15 @@ class SessionDriverTest {
       if (p.phone.input.bytes > 100_000) {
         held.countDown()
         release.within("the phone reading on")
+        // time in which a watch that did not wait for its writer would close
+        if (!stored) Thread.sleep(200)
+        stored = true
       }
     }
     // queues the route's offer, and the close straight behind it
     p.routes.onNext = { p.phone.driver.close() }
-    p.phone.onClosed = { release.countDown() }
+    // by then the watch has read the phone's end, with most of its walk still to be sent
+    p.watch.onClosed = { release.countDown() }
     p.start().use {
       held.within("the middle of the walk")
       p.routes.late = route()
@@ -270,6 +374,7 @@ class SessionDriverTest {
       assertEquals(CloseReason.LOCAL, p.phone.end())
       assertTrue("the phone read to the watch's end before it closed", p.phone.drained)
       assertEquals(CloseReason.PEER_CLOSED, p.watch.end())
+      assertTrue("the watch sent all it had queued, though the phone had ended its side", p.phone.input.bytes > Framing.MAX_FRAME_BYTES)
     }
     assertEquals(setOf(ROUTE_A), saved.saved.keys)
   }
@@ -290,6 +395,7 @@ class SessionDriverTest {
       p.watch.driver.close()
       assertEquals(CloseReason.LOCAL, p.watch.end(onlyThis = true))
       assertEquals(walk, p.watch.infos.single().inFlight)
+      assertEquals(listOf(UNSENT), p.watch.logged.toList())
       release.countDown()
       p.phone.end()
     }
@@ -411,6 +517,21 @@ class SessionDriverTest {
   }
 
   @Test
+  fun anErrorOutOfClosingTheSessionStillEndsTheDriver() {
+    val config = PATIENT.copy(handshakeTimeoutMs = 200, closeTimeoutMs = 200)
+    Loopback().use { net ->
+      val phone = DriverEnd(net.phone, config) { raw, e ->
+        val noClose = object : ByteStream by raw {
+          override fun close() = throw OutOfMemoryError("secret")
+        }
+        Sessions.normalPhone(noClose, TestKeys.phone, MemoryPins(TestKeys.watch.spkiHash()), FakePhoneRoutes(), FakeSink(), RealClock, config, e)
+      }.start()
+      phone.ended.within("the end of the driver")
+      assertEquals(listOf(listOf("closedWith was not heard")), phone.atEnd.toList())
+    }
+  }
+
+  @Test
   fun aLogAndAStreamCloseThatThrowDoNotStopTheEnd() {
     val p = DriverPair()
     p.phone.onLog = { throw OutOfMemoryError("secret") }
@@ -525,6 +646,26 @@ class SessionDriverTest {
   }
 
   @Test
+  fun whatHadArrivedIsTakenHoweverLongTheStoresTakeOverIt() {
+    val saved = FakeWatchRoutes()
+    val routes = DriverRoutes()
+    lateinit var p: DriverPair
+    // Several chunks, so the reader has more to fetch after the slow call.
+    val sink = SinkThen {
+      routes.late = routeOf(60_000)
+      p.phone.driver.wake()
+    }
+    p = DriverPair(outbox = DriverOutbox(activity()), routes = routes, sink = sink, watchRoutes = saved)
+    p.outbox.onDelete = { Thread.sleep(1_300) }
+    failAfterTheWalk(p, unread = 60_000)
+    p.start().use {
+      p.watch.end()
+      assertEquals(setOf(ROUTE_A), saved.saved.keys)
+      p.phone.end()
+    }
+  }
+
+  @Test
   fun aWriteAfterASendFailedThrows() {
     val saved = FakeWatchRoutes()
     val routes = DriverRoutes()
@@ -560,5 +701,9 @@ class SessionDriverTest {
       sent += it.size
     }
     return back
+  }
+
+  private companion object {
+    const val UNSENT = "link session: ended with something unsent"
   }
 }

@@ -175,8 +175,9 @@ interface LinkEvents {
  * wait is [helloTimeoutMs]); [pairingWindowMs] is how long a pairing code can be used (the spec gives none).
  *
  * [confirmTimeoutMs] runs from when an item is queued for sending, so it covers the item's whole way out and
- * the answer's way back: at the default, a 16 MiB item needs about 280 kB/s, and a slower link would time out
- * on it every time. Each radio sets it for its own speed.
+ * the answer's way back. The answer queues behind an item the peer is sending, so with 16 MiB each way the wait
+ * covers both: at the default that needs about 280 kB/s when each direction has its full speed at once, and about
+ * 560 kB/s when the two share it. A slower link would time out every time, so each radio sets it for its own speed.
  *
  * The last two are the [SessionDriver]'s: how long a peer may say nothing while no other wait is running, and
  * how long the last messages and the peer's end of stream may take once the session is over.

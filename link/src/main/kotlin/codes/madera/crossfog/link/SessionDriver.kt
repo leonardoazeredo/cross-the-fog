@@ -29,17 +29,19 @@ import kotlin.concurrent.withLock
  * [LinkEvents.closedWith] is not the end: the last message may still be in the queue then. After it the
  * driver sends what is queued, says [endOutput], and reads and discards until the peer's end of stream,
  * since closing a TCP socket with unread input drops what was just sent; all of it within
- * [LinkConfig.closeTimeoutMs]. Then it closes the streams, waits for its threads and calls [onEnd], once,
- * as the last thing the last thread does. [onEnd] comes for every driver whose [start] returned, also where
- * [closedWith][LinkEvents.closedWith] does not (making the session threw).
+ * [LinkConfig.closeTimeoutMs]; if that runs out with something still unsent, [log] gets a line, since the reason
+ * [closedWith][LinkEvents.closedWith] gave says nothing of it. Then it closes the streams, waits for its
+ * threads and calls [onEnd], once, as the last thing the last thread does. [onEnd] comes for every driver whose
+ * [start] returned, also where [closedWith][LinkEvents.closedWith] does not (making the session threw, or an `Error` came out of closing it).
  *
  * @param endOutput tells the peer that nothing more comes while input stays open (`Socket.shutdownOutput`).
  *   Each end waits for the other's end of stream before it closes, so over a transport that has no such
  *   call (`{}`) both wait out [LinkConfig.closeTimeoutMs] every time.
  * @param closeStreams closes both streams and makes a read or write blocked in them return, as closing a
- *   socket does. The end waits for that, so one that hangs holds back [onEnd], though never a caller of [close].
+ *   socket does. The end waits for that, so one that hangs, or throws without having closed them, holds back
+ *   [onEnd], though never a caller of [close].
  * @param clock the one [makeSession] gives its session, whose deadlines are read against it.
- * @param log gets a thread's role and the class of what was thrown, nothing else.
+ * @param log gets a thread's role and the class of what was thrown, or a fixed line, nothing else.
  */
 class SessionDriver(
   private val input: InputStream,
@@ -108,7 +110,7 @@ class SessionDriver(
   /** Starts the session; once only. If this throws, nothing runs and the streams are still the caller's to close. */
   fun start() = sessionThread.start()
 
-  /** An item was queued. From any thread, also from inside a store or [LinkEvents]; returns at once. */
+  /** An item was queued. From any thread, also from inside a store or [LinkEvents]; returns at once. Does nothing once the session is over: the next one finds the item queued. */
   fun wake() = lock.withLock {
     wakeAsked = true
     changed.signalAll()
@@ -122,7 +124,7 @@ class SessionDriver(
 
   private fun run() {
     guarded("session") { runSession() }
-    guarded("session") { finishStreams() }
+    guarded("session") { if (!finishStreams()) say("link session: ended with something unsent") }
     streamsClosing = true
     guarded("session") { closeStreams() }
     joinFully(reader)
@@ -197,17 +199,18 @@ class SessionDriver(
     }
   }
 
-  /** Gives the last messages their way out. After a failed send there is none, so there is nothing to wait for. */
-  private fun finishStreams() = lock.withLock {
+  /** Gives the last messages their way out; false when the time for it ran out first. After a failed send there is none, so there is nothing to wait for. */
+  private fun finishStreams(): Boolean = lock.withLock {
     ending = true
     over = true
     changed.signalAll()
     val until = clock.nowMillis() + config.closeTimeoutMs
     while (streaming && sendFailedAt == null && !(readerDone && writerDone)) {
       val left = until - clock.nowMillis()
-      if (left <= 0) break
+      if (left <= 0) return queuedBytes == 0L
       await(left)
     }
+    true
   }
 
   private fun read() {
@@ -297,9 +300,11 @@ class SessionDriver(
     }
   }
 
-  private fun note(role: String, t: Throwable) {
+  private fun note(role: String, t: Throwable) = say("link $role: ${t.javaClass.simpleName}")
+
+  private fun say(line: String) {
     try {
-      log("link $role: ${t.javaClass.simpleName}")
+      log(line)
     } catch (e: Throwable) {
       // memory may be what ran out, and a line in the log is not worth the process
     }
