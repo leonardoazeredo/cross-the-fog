@@ -146,7 +146,7 @@ export function createSendFlow(deps: SendDeps): SendFlow {
       // The phone no longer offers the route and keeps its copy, so it is not on its way: the page must not go on
       // saying it is waiting. The revision, when known, keeps a late answer from marking a newer edit.
       const offAside = link.on("routeSetAside", ({ routeId, revision }) => {
-        send(routeStatus(routeId, "failed", { why: COPY.routeNotSent, revision }));
+        send(routeStatus(routeId, "failed", { why: COPY.routeSetAside, revision }));
       });
       const offStatus = link.on("linkStatus", (status) => send(linkStatus(status)));
       const stopRun = () => {
