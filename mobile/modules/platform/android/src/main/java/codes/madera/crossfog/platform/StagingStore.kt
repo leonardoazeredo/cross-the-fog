@@ -25,9 +25,13 @@ class StagingStore(
   private val beforeRename: (String) -> Unit = {},
   private val delete: (File) -> Boolean = File::delete,
 ) {
-  /** Durable on return: the file and its directory entry are synced, so the watch may delete its copy. */
+  /**
+   * Durable on return: the file and its directory entry are synced, so the watch may delete its copy.
+   * [renamed] runs once the new bytes have replaced the old, so a caller of a call that throws can tell
+   * which copy is stored without reading it, which an unusable key would not allow.
+   */
   @Synchronized
-  fun stage(id: String, bytes: ByteArray) {
+  fun stage(id: String, bytes: ByteArray, renamed: () -> Unit = {}) {
     requireId(id)
     if (!dir.isDirectory) {
       if (!dir.mkdirs()) throw IOException("cannot create the staging directory")
@@ -45,6 +49,7 @@ class StagingStore(
     }
     beforeRename(id)
     if (!tmp.renameTo(File(dir, "$id.bin"))) throw IOException("cannot rename the staged file")
+    renamed()
     syncDir(dir)
   }
 

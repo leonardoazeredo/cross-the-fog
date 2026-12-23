@@ -203,6 +203,23 @@ class LinkFilesTest {
   }
 
   @Test
+  fun aCountThatMayHaveReachedTheFileIsStillClearedFromIt() {
+    dir.mkdirs()
+    var syncFails = true
+    val counts = SetAsideCounts(dir) { if (syncFails) throw IOException("sync") }
+    // written and renamed, then the directory sync fails
+    counts.set(first, 2)
+    val block = File(dir, "set-aside.v1.tmp")
+    block.mkdirs()
+    counts.set(first, 0)
+    assertThrows(IOException::class.java) { counts.clear(first) }
+    block.delete()
+    syncFails = false
+    counts.clear(first)
+    assertEquals(0, SetAsideCounts(dir, {}).of(first))
+  }
+
+  @Test
   fun setAsideCountsThatCannotBeWrittenAreKeptInMemory() {
     val counts = SetAsideCounts(dir, { throw IOException("sync") })
     counts.set(first, 3)

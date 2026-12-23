@@ -43,6 +43,9 @@ class PhoneLinkOutboxTest {
   private var syncFails = false
   /** Routes whose queued file cannot be deleted. */
   private val undeletable = mutableSetOf<String>()
+  private var linkSyncFails = false
+  /** Run as a route is being stored, before it replaces the old copy. */
+  private var whileStoring: () -> Unit = {}
   private val outboxDir get() = File(tmp.root, "outbox")
   private val aside get() = File(outboxDir, "aside")
 
@@ -61,13 +64,14 @@ class PhoneLinkOutboxTest {
     StoreKind.OUTBOX,
     syncDir = { if (syncFails) throw IOException("sync") },
     delete = { it.name.removeSuffix(".bin") !in undeletable && it.delete() },
+    beforeRename = { whileStoring() },
   )
 
   private fun newLink() = PhoneLink(
     staging = stores.forDir(File(tmp.root, "staging"), StoreKind.STAGING, { key }, {}),
     outbox = newOutbox().also { outbox = it },
     linkDir = File(tmp.root, "link"),
-    syncDir = {},
+    syncDir = { if (linkSyncFails) throw IOException("sync") },
     identityPresent = { true },
     log = { logged += it },
   ) { name, payload -> emitted += name to payload }
@@ -259,6 +263,72 @@ class PhoneLinkOutboxTest {
     syncFails = true
     assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) }
     assertEquals("<gpx>edited</gpx>", link.routes.nextQueued()?.gpx)
+    syncFails = false
+    restart()
+    assertEquals("<gpx>edited</gpx>", link.routes.nextQueued()?.gpx)
+  }
+
+  private fun giveUp() {
+    queue(a, 1)
+    blockTheMove()
+    repeat(3) { session() }
+  }
+
+  private fun assertQueueFails() =
+    assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) }
+
+  private fun assertStillGivenUp() {
+    assertEquals(emptyList<String>(), session(refuse = emptySet()).offered)
+    assertEquals(listOf(notice(a)), setAsides())
+  }
+
+  @Test
+  fun aQueueThatStoresNothingLeavesTheRouteGivenUp() {
+    giveUp()
+    whileStoring = { throw IOException("full") }
+    repeat(2) { assertQueueFails() }
+    assertEquals("<gpx>$a</gpx>", queuedGpx())
+    assertStillGivenUp()
+    restart()
+    assertStillGivenUp()
+  }
+
+  @Test
+  fun aCountThatCannotBePutBackIsHeldAndWrittenAtTheNextOffer() {
+    giveUp()
+    whileStoring = {
+      blockCountWrites()
+      throw IOException("full")
+    }
+    assertQueueFails()
+    assertStillGivenUp()
+    unblockCountWrites()
+    assertStillGivenUp()
+    restart()
+    assertStillGivenUp()
+  }
+
+  @Test
+  fun aClearThatFailsAfterItsRenameIsUndoneInTheFileAtTheNextOffer() {
+    giveUp()
+    linkSyncFails = true
+    assertQueueFails()
+    linkSyncFails = false
+    assertStillGivenUp()
+    restart()
+    assertStillGivenUp()
+  }
+
+  @Test
+  fun theCountOfARouteNoLongerQueuedIsDroppedAtTheNextOffer() {
+    queue(a, 1)
+    queue(b, 2)
+    blockTheMove()
+    repeat(2) { assertFails(session()) }
+    assertEquals(listOf(a, b), session(refuse = emptySet()).offered)
+    queue(b, 2)
+    session(refuse = emptySet())
+    assertEquals("set-aside1\n", File(tmp.root, "link/set-aside.v1").readText())
   }
 
   @Test
@@ -496,6 +566,34 @@ class PhoneLinkOutboxTest {
     logged.clear()
     session()
     assertEquals(listOf("route set-aside failed: IOException"), logged)
+  }
+
+  @Test
+  fun aQueueThatStoresNothingKeepsThePendingDelete() {
+    queue(a, 1)
+    undeletable += a
+    deliver()
+    whileStoring = { throw IOException("full") }
+    repeat(2) { assertQueueFails() }
+    assertEquals("the confirmed copy is not offered again", emptyList<String>(), deliver().offered)
+    undeletable.clear()
+    assertEquals(emptyList<String>(), deliver().offered)
+    assertTrue(!file(a).exists())
+    assertEquals(listOf(saved(a)), emitted)
+  }
+
+  @Test
+  fun aQueueThatFailsAfterTheNewCopyLandedEndsThePendingDelete() {
+    queue(a, 1)
+    undeletable += a
+    deliver()
+    undeletable.clear()
+    emitted.clear()
+    syncFails = true
+    assertQueueFails()
+    syncFails = false
+    assertEquals(listOf(a), deliver().offered)
+    assertEquals(listOf(saved(a, "<gpx>edited</gpx>")), emitted)
   }
 
   @Test

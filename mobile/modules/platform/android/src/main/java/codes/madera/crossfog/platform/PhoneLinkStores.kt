@@ -18,7 +18,7 @@ import codes.madera.crossfog.link.SaveResult
  * The phone's routes for the watch, kept in the outbox [store]. Compound steps hold the store's own
  * monitor, so a route the page queues again between an offer and its confirmation is seen by the
  * compare in [markDelivered] and not lost. A route whose set-aside has failed [GIVEN_UP] times is given
- * up: it stays in the queue's folder and is not offered until it is queued again. [setAsides] and [ledger]
+ * up: it stays in the queue's folder and is not offered until a new copy of it is stored. [setAsides] and [ledger]
  * are used only under that monitor, since neither is thread-safe; what else uses the ledger does so in [locked].
  */
 internal class OutboxRoutes(
@@ -50,11 +50,21 @@ internal class OutboxRoutes(
     synchronized(store) {
       // All cleared before the stage: one that throws after its rename has still queued the new copy, which a
       // pending delete must not remove and old counts must not give up. The count comes first because clearing
-      // it throws when it cannot be written, and then nothing else may have been forgotten.
-      setAsides.clear(id)
-      undeleted.remove(id)
+      // it throws when it cannot be written, and then nothing else may have been forgotten. The ledger's counts
+      // stay forgotten whatever the stage does: they only order the offers.
+      val count = setAsides.clear(id)
+      val deletePending = undeleted.remove(id)
       ledger.forget(id)
-      store.stage(id, bytes)
+      var stored = false
+      try {
+        store.stage(id, bytes) { stored = true }
+      } finally {
+        // The old copy is still the queued one, so it is as given up, and as much to be deleted, as it was.
+        if (!stored) {
+          setAsides.set(id, count)
+          if (deletePending) undeleted += id
+        }
+      }
     }
   }
 
