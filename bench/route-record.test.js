@@ -19,12 +19,10 @@ function fresh(opts) { return new RouteTool(global.fakeMap(), opts || {}); }
 // a tool whose line can be grabbed and dropped through the handlers route.js puts on the map
 function grabbable(opts) {
   const tool = fresh(opts);
-  const on = {};
-  tool.map.on = (ev, fn) => { on[ev] = fn; };
   tool.map.latLngToLayerPoint = (ll) => ({ x: ll.lng, y: ll.lat });
   tool.map.dragging = { disable() {}, enable() {} };
-  tool.grab = () => tool._grabLine(L.latLng(51.001, 13.705), null, false);
-  tool.drop = () => on.mouseup();
+  tool.grab = () => tool._grabLine(L.latLng(51.001, 13.705), null, null);
+  tool.drop = () => global.document.fire("mouseup");
   return tool;
 }
 const tick = () => new Promise((r) => setImmediate(r));

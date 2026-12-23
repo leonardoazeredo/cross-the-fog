@@ -63,6 +63,7 @@
     this._doneToken = null;     // the _reqId of a fixed route that was refined or settled: it takes no more geometry
     this._suppressClick = false;
     this._grabbing = false;
+    this._abortGrab = null;     // set while the line is held: ends the grab without asking for a route
 
     this._onClick = (e) => {
       if (this._suppressClick) { this._suppressClick = false; return; }
@@ -72,13 +73,13 @@
     // Grab the line to insert a waypoint mid-route. mousedown also fires from pointer/touch
     // on modern browsers; the explicit touchstart is a fallback for those without pointer events.
     [this.hit, this.line, this.segNew, this.segOld].forEach((l) => {
-      l.on("mousedown", (e) => this._grabLine(e.latlng, e.originalEvent, false));
+      l.on("mousedown", (e) => this._grabLine(e.latlng, e.originalEvent, null));
       const el = l.getElement && l.getElement();
       if (el) L.DomEvent.on(el, "touchstart", (ev) => {
         if (this._grabbing || this.wps.length < 2) return;
         if (ev.touches && ev.touches.length !== 1) return; // ignore pinch/multi-touch
         L.DomEvent.preventDefault(ev);
-        this._grabLine(this._touchLatLng(ev.touches[0]), ev, true);
+        this._grabLine(this._touchLatLng(ev.touches[0]), ev, ev.touches[0]);
       });
     });
   }
@@ -119,7 +120,7 @@
 
   RouteTool.prototype._remove = function (wp) {
     const i = this.wps.indexOf(wp);
-    if (i < 0) return;
+    if (i < 0 || this._grabbing) return; // the grab's moves write to the pin it inserted
     this.map.removeLayer(wp.marker);
     this.wps.splice(i, 1);
     this._relabel();
@@ -131,6 +132,7 @@
 
   // Replace all waypoints at once (used when adopting a suggested route), in one recalc.
   RouteTool.prototype.setWaypoints = function (latlngs) {
+    this._endGrab();
     this._newRoute();
     this.wps.forEach((w) => this.map.removeLayer(w.marker));
     this.wps = latlngs.map((ll, i) => this._makeWp(L.latLng(ll), i));
@@ -145,6 +147,7 @@
   // nothing until refineFixedRoute or settleFixedRoute is called for the token, or the route is edited,
   // so a Send cannot hand the watch the flat line that the heights then replace.
   RouteTool.prototype.setFixedRoute = function (latlngs, coords, stats, opts) {
+    this._endGrab();
     this._newRoute();
     this.wps.forEach((w) => this.map.removeLayer(w.marker));
     this.wps = latlngs.map((ll, i) => this._makeWp(L.latLng(ll), i));
@@ -185,7 +188,7 @@
   // that are right for the new direction (one-ways, and the correct side of a road that
   // carries a separate path each way).
   RouteTool.prototype.reverse = function () {
-    if (this.wps.length < 2) return false;
+    if (this._grabbing || this.wps.length < 2) return false;
     this.wps.reverse();
     this._relabel();
     this._emitWps();
@@ -194,6 +197,7 @@
   };
 
   RouteTool.prototype.clear = function () {
+    this._endGrab();
     ++this._reqId; // a reply still in flight must not bring the route back
     this.wps.forEach((w) => this.map.removeLayer(w.marker));
     this.wps = [];
@@ -286,10 +290,13 @@
     return best;
   };
 
-  RouteTool.prototype._grabLine = function (latlng, oe, isTouch) {
+  RouteTool.prototype._endGrab = function () { if (this._abortGrab) this._abortGrab(); };
+
+  // touch: the Touch that grabbed, null for the mouse
+  RouteTool.prototype._grabLine = function (latlng, oe, touch) {
     if (this._grabbing || this.wps.length < 2) return;
     this._grabbing = true;
-    if (oe && !isTouch) L.DomEvent.stop(oe); // stop the mousedown so the map doesn't start panning
+    if (oe && !touch) L.DomEvent.stop(oe); // stop the mousedown so the map doesn't start panning
     this._suppressClick = true;
     const wp = this._insertAt(this._insertionIndex(latlng), latlng);
     this.stats = null; // the pins changed: routeCoords is the old route until the drop's reply
@@ -303,17 +310,34 @@
 
     const move = (ll) => { wp.latlng = ll; wp.marker.setLatLng(ll); this.line.setLatLngs(this.wps.map((w) => w.latlng)); };
     let cleanup;
-    const finish = () => {
+    const end = () => {
       cleanup();
       map.dragging.enable();
       this._grabbing = false;
-      setTimeout(() => { this._suppressClick = false; }, 0);
+      this._abortGrab = null;
+    };
+    // deferred: the click that follows a mouseup must still be swallowed
+    const unsuppress = () => setTimeout(() => { this._suppressClick = false; }, 0);
+    const finish = () => {
+      end();
+      unsuppress();
       this._recalc();
     };
+    this._abortGrab = () => {
+      end();
+      // a held button still releases and clicks, which would add a pin; a touch drag ends in no click, so the flag would eat the next tap
+      if (touch) this._suppressClick = false;
+      else document.addEventListener("mouseup", unsuppress, { once: true });
+    };
 
-    if (isTouch) {
-      const tmove = (ev) => { if (ev.touches && ev.touches[0]) { move(this._touchLatLng(ev.touches[0])); ev.preventDefault(); } };
-      const tend = () => finish();
+    if (touch) {
+      const own = (list) => Array.prototype.find.call(list || [], (t) => t.identifier === touch.identifier);
+      const tmove = (ev) => {
+        const t = own(ev.touches);
+        if (t) move(this._touchLatLng(t));
+        ev.preventDefault();
+      };
+      const tend = (ev) => { if (own(ev.changedTouches)) finish(); };
       cleanup = () => {
         container.removeEventListener("touchmove", tmove);
         container.removeEventListener("touchend", tend);
@@ -324,9 +348,10 @@
       container.addEventListener("touchcancel", tend);
     } else {
       const mmove = (ev) => move(ev.latlng);
-      const mup = () => finish();
-      cleanup = () => { map.off("mousemove", mmove); map.off("mouseup", mup); };
-      map.on("mousemove", mmove); map.on("mouseup", mup);
+      // on the document: the button may be released outside the map
+      cleanup = () => { map.off("mousemove", mmove); document.removeEventListener("mouseup", finish); };
+      map.on("mousemove", mmove);
+      document.addEventListener("mouseup", finish);
     }
   };
 
