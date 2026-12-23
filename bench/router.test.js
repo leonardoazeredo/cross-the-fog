@@ -115,5 +115,12 @@ const A = pt(0, 0), B = pt(1000, 0);
   const r = router(straight).route([A, pt(500, 0), B]);
   assert.ok(r.coords.every((c, i) => i === 0 || c[0] !== r.coords[i - 1][0] || c[1] !== r.coords[i - 1][1]), "repeated vertex");
 }
-assert.equal(LocalRouter.SNAP_M, 600, "main.js words the off-network hint with it");
+assert.equal(LocalRouter.SNAP_M, 600, "main.js words the off-network hints with it");
+{ // a pin snaps anywhere along a street, so neither hint may send the user to a junction or type the distance by hand
+  const main = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "app", "src", "main.js"), "utf8");
+  const hints = main.split("\n").filter((l) => l.includes('"off-network" ?'));
+  assert.equal(hints.length, 2, "the suggestion card and the route hint each word off-network");
+  for (const l of hints)
+    assert.match(l, /is more than \$\{fmtDist\(LocalRouter\.SNAP_M \/ 1000\)\} from any walkable street\. Move it closer to a street\./, l.trim());
+}
 console.log("router.test.js ok");

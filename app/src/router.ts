@@ -411,7 +411,7 @@ LocalRouter.prototype.route = function (this: Self, points: any, opts: any) {
   return { coords, lenM, legs };
 };
 
-LocalRouter.SNAP_M = SNAP_M; // main.js words the off-network hint with it
+LocalRouter.SNAP_M = SNAP_M; // main.js words its off-network hints with it
 
 // The constructor itself, not a copy: other files build it with `new`, and `LocalRouter.prototype.route` is patched by a test.
 export { LocalRouter };
