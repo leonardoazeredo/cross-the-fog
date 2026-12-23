@@ -205,14 +205,21 @@ it("loads every entry when the directory claims fewer than it holds", async () =
 const pakoOf = () =>
   (window as unknown as { pako: { inflateRaw(data: Uint8Array): Uint8Array | undefined } }).pako;
 
+// The first entry's data: after its local header, which has no extra field.
+const firstData = (dv: DataView, central: number) =>
+  dv.getUint32(central + 42, true) + 30 + dv.getUint16(central + 28, true);
+
 it.each([
   ["an unknown method", 99, undefined],
-  // the stored tile's first byte, 0x78, reads as a reserved deflate block type, which fflate throws on
   ["a damaged deflate stream", 8, undefined],
   ["a stream cut short", 8, () => undefined],
 ])("counts a tile with %s and loads the other", async (_what, method, inflateRaw) => {
   if (inflateRaw) pakoOf().inflateRaw = inflateRaw;
-  const bytes = patched((dv, central) => dv.setUint16(central + 10, method, true));
+  const bytes = patched((dv, central) => {
+    dv.setUint16(central + 10, method, true);
+    // 0x07 opens a final block of the reserved type, which the inflater throws on
+    if (method === 8) dv.setUint8(firstData(dv, central), 0x07);
+  });
   expect(await load(bytes)).toEqual({ ok: true, tiles: 1, corrupt: 1 });
 });
 

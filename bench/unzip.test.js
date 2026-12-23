@@ -57,8 +57,9 @@ assert.throws(() => read(plain(Buffer.concat([central({ local: AT + 46 }), zeros
 assert.throws(() => read(file(zeros(10))), { message: "Not a zip file", reason: "unzip" });
 assert.throws(() => read(file(zeros(40))), { message: "No zip end-of-directory found", reason: "unzip" });
 
-// an archive as a zip writer lays it out; `entries` are {name, data, method, count and signature overrides}
-function archive(entries, count = entries.length) {
+// an archive as a zip writer lays it out; `entries` are {name, data, method, signature overrides}, `count` is what the
+// end record claims and `after` stands between the directory and it
+function archive(entries, count = entries.length, after = Buffer.alloc(0)) {
   const locals = [], directory = [];
   let at = 0;
   for (const { name, data = Buffer.from(name), method = 0, localSig, centralSig } of entries) {
@@ -71,7 +72,7 @@ function archive(entries, count = entries.length) {
     directory.push(record);
     at += local.length;
   }
-  return file(...locals, ...directory, eocd(count, at));
+  return file(...locals, ...directory, after, eocd(count, at));
 }
 const two = [{ name: "a" }, { name: "b" }];
 const names = (bytes) => read(bytes).map((e) => e.name);
@@ -81,6 +82,12 @@ assert.throws(() => read(archive([two[0], { ...two[1], centralSig: 0 }])), damag
 assert.throws(() => read(archive([two[0], { ...two[1], localSig: 0 }])), damaged, "a wrong local header signature");
 assert.deepEqual(names(archive(two, 1)), ["a", "b"], "a count that is too low leaves nothing out");
 assert.deepEqual(names(archive(two, 1000)), ["a", "b"], "a count that is too high stops at the end record");
+// past a count that is too low the directory must end as a directory does, or an entry may be lost unsaid
+assert.throws(() => read(archive(two, 1, zeros(4))), damaged, "something else after the entries past the count");
+for (const [what, record] of [["a ZIP64 end record", sig.eocd64], ["a digital signature", u32(0x05054b50)]]) {
+  assert.deepEqual(names(archive(two, 1, Buffer.concat([record, zeros(8)]))), ["a", "b"], `${what} ends the entries past the count`);
+}
+assert.deepEqual(names(archive(two, 2, zeros(4))), ["a", "b"], "at the count, whatever follows is not looked at");
 
 { // an entry that cannot be unpacked is handed on by name; the inflater is the one the page ships
   const pako = require("../app/vendor/pako.min.js");
