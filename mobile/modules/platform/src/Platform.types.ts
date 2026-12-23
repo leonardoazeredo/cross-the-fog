@@ -10,6 +10,6 @@ export type PlatformNativeEvents = {
   linkStatus(event: { paired: boolean; reachable: boolean }): void;
   /** `revision` is the one of the route the watch saved, as the 64 hex characters the wire carries. */
   routeSaved(event: { routeId: string; revision: string }): void;
-  /** A route the phone no longer offers to the watch, not deleted: moved out of the queue or, when the move has failed three times, left in it. */
+  /** A route the phone no longer offers to the watch, not deleted: moved out of the queue or, when it cannot be, left in it (a refused route after the third failure, one that failed on the phone at once). */
   routeSetAside(event: { routeId: string; revision?: string }): void;
 };

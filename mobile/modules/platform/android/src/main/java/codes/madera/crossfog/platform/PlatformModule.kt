@@ -29,7 +29,7 @@ class PlatformModule : Module() {
 
   private val link by lazy {
     // sendEvent is a no-op while no JS runtime is attached; JS then finds the item through the stores on start.
-    PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, KeystoreIdentity::exists) { name, payload ->
+    PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, KeystoreIdentity::exists, { Log.w(TAG, it) }) { name, payload ->
       sendEvent(name, payload)
     }
   }

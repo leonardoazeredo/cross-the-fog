@@ -18,6 +18,7 @@ internal class PhoneLink(
   linkDir: File,
   syncDir: (File) -> Unit,
   identityPresent: () -> Boolean,
+  log: (String) -> Unit,
   emit: (name: String, payload: Map<String, Any?>) -> Unit,
 ) {
   private val ledger = ItemLedger(FileLedgerStore(linkDir, syncDir), ItemKind.ROUTE)
@@ -26,7 +27,7 @@ internal class PhoneLink(
     emit("linkStatus", mapOf("paired" to status.paired, "reachable" to status.reachable))
   })
 
-  val routes = OutboxRoutes(outbox, ledger, SetAsideCounts(linkDir, syncDir)) { id, revision ->
+  val routes = OutboxRoutes(outbox, ledger, SetAsideCounts(linkDir, syncDir), log) { id, revision ->
     emit("routeSaved", mapOf("routeId" to id, "revision" to revision))
   }
 
