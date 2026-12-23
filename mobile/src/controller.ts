@@ -71,11 +71,15 @@ export function createController(deps: ControllerDeps): Controller {
     }
   }
 
+  function stopPageRequests(): void {
+    activeAbort?.abort();
+    activeAbort = null;
+  }
+
   async function doRemount(): Promise<void> {
-    if (activeAbort) {
-      activeAbort.abort();
-      activeAbort = null;
-    }
+    stopPageRequests();
+    // Until the new page's `ready` names a copy, a late `needBytes` is the old page's.
+    activeFingerprint = null;
     pageReady = false;
     deps.remount();
   }
@@ -335,6 +339,8 @@ export function createController(deps: ControllerDeps): Controller {
 
     async onProcessGone() {
       await started;
+      // First: a stream failing while the import is being dropped would end it a second time.
+      stopPageRequests();
       await importFlow.processGone();
       await doRemount();
     },

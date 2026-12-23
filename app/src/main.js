@@ -227,7 +227,8 @@
       }
     } catch (e) {
       importStats.failed = importFailure(e);
-      console.warn("import stopped:", importStats.failed);
+      const kind = (e && e.name) || typeof e;
+      console.warn("import stopped:", importStats.failed, kind);
       setLoad("Couldn't open that folder.");
       return;
     }
@@ -264,7 +265,8 @@
     } catch (e) {
       // published before anything can yield: the phone's hook reads it in the task unzip queued
       importStats.failed = importFailure(e);
-      console.warn("import stopped:", importStats.failed);
+      const kind = (e && e.name) || typeof e;
+      console.warn("import stopped:", importStats.failed, kind);
       setLoad("Couldn't open that .zip.");
       return;
     }

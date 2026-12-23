@@ -1833,6 +1833,39 @@ it("sends a reloaded page its copy when it asks again", async () => {
   expect(chunks(h)).toBe(1);
 });
 
+it("says once that an import failed when its stream fails as the dead page is cleaned up", async () => {
+  const h = await savedThenImportingB();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const stream = deferred<Uint8Array>();
+  h.fs.readBytes = () => stream.promise;
+
+  const streaming = h.c.onWebMessage(needBytesB);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const read = holdNextRead(h);
+  const gone = h.c.onProcessGone();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  stream.reject(new Error("path detail"));
+  await streaming;
+  read.resolve();
+  await gone;
+  h.sent.length = 0;
+  await h.c.onWebMessage(ready);
+
+  expect(h.notified).toEqual([]);
+  expect(h.sent.filter((m) => m.type === "notice")).toHaveLength(1);
+  warn.mockRestore();
+});
+
+it("sends nothing for a late request of the page that was reloaded", async () => {
+  const h = await savedThenImportingB();
+  await h.c.onWebMessage({ v: 1, type: "retryReload" });
+  h.sent.length = 0;
+
+  await h.c.onWebMessage(needBytesB);
+
+  expect(chunks(h)).toBe(0);
+});
+
 // The flow that words a restore's outcome and decides the reload (`createBackupFlows`) over the real store; the
 // restore's own steps are scripted and the backup half is a stub.
 function realRestoreFlow(h: Harness, run: () => Promise<"restored">) {
