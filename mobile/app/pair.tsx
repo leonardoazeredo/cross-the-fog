@@ -19,8 +19,9 @@ export default function PairScreen() {
   return (
     <View style={styles.screen}>
       <View style={styles.words}>
-        {/* Always mounted: TalkBack speaks a change in a live region, not a region that appears. */}
-        <View accessibilityLiveRegion="polite">
+        {/* Always mounted: TalkBack speaks a change in a live region, not a region that appears. React Native drops a
+            view that only holds others, live region or not, unless it is told to keep it. */}
+        <View accessibilityLiveRegion="polite" collapsable={false}>
           {text === null ? null : <Text style={styles.text}>{text}</Text>}
           {note === null ? null : <Text style={styles.note}>{note}</Text>}
         </View>

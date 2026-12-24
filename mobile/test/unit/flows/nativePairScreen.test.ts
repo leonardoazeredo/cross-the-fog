@@ -114,6 +114,7 @@ it("the route reads no parameter, and gives each scan a view of its own", () => 
   );
   expect(route).toMatch(/<QrScanView\n[^<]*\bkey=\{camera\.id\}/);
   expect(route.match(/nativeEvent/g)).toHaveLength(1);
+  expect(route).toContain('<View accessibilityLiveRegion="polite" collapsable={false}>');
   expect(read("_layout.tsx")).toMatch(/name="pair"\n[^<]*\bdangerouslySingular\n/);
 });
 
