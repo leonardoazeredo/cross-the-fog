@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { LIVE_DB, REPLACED_DB } from "../../../src/backup/replace.js";
+import type { HistoryDatabase } from "../../../src/db/openHistory.js";
 import type { ParsedGpx } from "../../../src/history/gpx.js";
 import {
   type Behaviour,
@@ -86,6 +87,14 @@ const BEFORE: Record<string, Before> = {
     disk: { [LIVE_DB]: old({ of: "made", walks: [] }), [REPLACED_DB]: old() },
     opened: false,
   },
+  "a file that never opens, and the history beside it": {
+    disk: {
+      [LIVE_DB]: old({ of: "stuck", walks: [] }),
+      [REPLACED_DB]: old(),
+      [WAL(REPLACED_DB)]: oldLog,
+    },
+    opened: true,
+  },
   "a history whose key is lost": {
     disk: { [LIVE_DB]: old({ key: GONE }) },
     opened: true,
@@ -94,6 +103,8 @@ const BEFORE: Record<string, Before> = {
 };
 
 const FINE: Behaviour = { opens: true, verdict: "intact" };
+/** Nothing tells whether such a file will open one day. */
+const STUCK: Behaviour = { opens: false, verdict: "unknown" };
 /** The restored file, in the process of the restore and in the ones after it. */
 const RESTORED: Record<string, { now: Behaviour; later: Behaviour }> = {
   "is fine": { now: FINE, later: FINE },
@@ -106,6 +117,7 @@ const RESTORED: Record<string, { now: Behaviour; later: Behaviour }> = {
     now: { opens: false, verdict: "damaged" },
     later: { opens: false, verdict: "damaged" },
   },
+  "never opens, and cannot be checked": { now: STUCK, later: STUCK },
   "cannot be checked at first": { now: { opens: true, verdict: "unknown" }, later: FINE },
   "cannot be checked at first and is damaged": {
     now: { opens: true, verdict: "unknown" },
@@ -122,11 +134,13 @@ interface Run {
   opens: boolean;
   /** What that start has to tell the owner. */
   notice?: string | undefined;
+  /** It said that the key is lost, and not that the history did not open. */
+  keyLost: boolean;
   touchedWhileOpen: string[];
 }
 
 /** What is kept of a run in which nothing failed. */
-type Healthy = Pick<Run, "end" | "opens" | "notice">;
+type Healthy = Pick<Run, "end" | "opens" | "notice" | "keyLost">;
 
 const PARSED: ParsedGpx = {
   points: [],
@@ -171,18 +185,20 @@ function phoneWith(state: PhoneState, restored: Behaviour, oldFailsToOpen = fals
   phone.behaviour = (of, name) => {
     // The build opens the restored file under another name, and closes it whole.
     if (of === "restored") return name === LIVE_DB ? restored : FINE;
+    if (of === "stuck") return STUCK;
     return of === "old" && oldFailsToOpen ? { ...FINE, opens: false } : FINE;
   };
   held.phone = phone;
   return phone;
 }
 
-const ended = (phone: MemoryPhone, plan: Plan, opens: boolean, notice?: string): Run => ({
+const ended = (phone: MemoryPhone, plan: Plan, history?: HistoryDatabase): Run => ({
   plan,
-  notice,
+  opens: history?.kind === "ready",
+  notice: history?.kind === "ready" ? history.restoreNotice : undefined,
+  keyLost: history?.kind === "keyLost",
   steps: phone.steps,
   end: JSON.stringify(phone.state),
-  opens,
   touchedWhileOpen: phone.touchedWhileOpen,
 });
 
@@ -211,7 +227,7 @@ async function restore(
       () => "failed" as const,
     );
   await handOff.run();
-  return ended(phone, plan, true);
+  return ended(phone, plan);
 }
 
 /** A start of the app on the phone that `left` describes, and a walk after it. */
@@ -225,8 +241,7 @@ async function start(left: string, restored: Behaviour, plan: Plan): Promise<Run
   arrived.push(walk);
   waiting.push(walk);
   await handOff.run();
-  const ready = history?.kind === "ready" ? history : undefined;
-  return ended(phone, plan, ready !== undefined, ready?.restoreNotice);
+  return ended(phone, plan, history);
 }
 
 // Two faults at most. A look that throws ends the restore or the start as other faults do, so it is not paired with
@@ -294,7 +309,11 @@ function leftBy({ plan, steps, end }: Run): Map<string, string> {
 }
 
 /** What is wrong with the phone after `end`, a start in which nothing failed; empty when nothing is. */
-function problems(before: Before, restored: Behaviour, { end, opens, notice }: Healthy): string[] {
+function problems(
+  before: Before,
+  restored: Behaviour,
+  { end, opens, notice, keyLost }: Healthy,
+): string[] {
   const phone = new MemoryPhone(JSON.parse(end));
   const { disk, waiting, arrived, told, key } = phone.state;
   const hadOld = Object.values(before.disk).some((f) => "of" in f && f.of === "old");
@@ -311,18 +330,24 @@ function problems(before: Before, restored: Behaviour, { end, opens, notice }: H
   const keyGone = before.key === null && told !== "done" && key === null;
   // A new phone has nothing to go back to when the restored file cannot be opened.
   const nothingOpens = !oldOpens && !restored.opens && live?.of === "restored";
-  if (!opens && !keyGone && !nothingOpens) found.push("no history opens");
+  // Both files stay then, for as long as nothing says which of them is the history.
+  const undecided = live?.of === "stuck" || (live?.of === "restored" && restored === STUCK);
+  if (!opens && !keyGone && !nothingOpens && !undecided) found.push("no history opens");
+  if (keyLost && key !== null) found.push("the key is said to be lost");
 
   const allowed = new Set<string>();
   if (restoredIsGood || !oldOpens) allowed.add("restored");
+  if (undecided && told !== "done") allowed.add(live.of);
   if (told !== "done" || !allowed.has("restored")) allowed.add(hadOld ? "old" : "made");
   if (!live || (live.part && oldOpens) || !allowed.has(live.of)) {
     found.push(`told ${told}, and ${live?.part ? "a part of " : ""}${live?.of} is live`);
   }
-  if (live?.of === "old") {
-    if (!live.walks.includes("an old walk")) found.push("an old walk is lost");
+  const history = undecided && oldOpens ? phone.read(REPLACED_DB) : live;
+  if (undecided && oldOpens && history?.of !== "old") found.push("the history beside it is gone");
+  if (history?.of === "old") {
+    if (!history.walks.includes("an old walk")) found.push("an old walk is lost");
     const hadLog = Object.values(before.disk).some((f) => "log" in f);
-    if (hadLog && !live.walks.includes("a walk in the log"))
+    if (hadLog && !history.walks.includes("a walk in the log"))
       found.push("the rows of the log are lost");
   }
   // Nobody has read a notice in any of these starts, so the last one has it whatever became of the ones before it.
@@ -380,8 +405,8 @@ async function grid(
   const once = async (what: string, run: () => Promise<Run>) => {
     let result = healthy.get(what);
     if (!result) {
-      const { end, opens, notice } = await run().then(ran);
-      result = { end, opens, notice };
+      const { end, opens, notice, keyLost } = await run().then(ran);
+      result = { end, opens, notice, keyLost };
       healthy.set(what, result);
     }
     return result;
@@ -426,6 +451,11 @@ async function grid(
       const { told, waiting }: PhoneState = JSON.parse(during.end);
       if (budgetLeft === BUDGET && told === "done" && restored.now === FINE && waiting.length > 0) {
         note("a walk stays waiting after a restore that worked", "restore: nothing");
+      }
+      if (budgetLeft === BUDGET && told === "failed" && before.key === undefined) {
+        const live = new MemoryPhone(JSON.parse(during.end)).read(LIVE_DB)?.of;
+        const had = Object.keys(before.disk).length > 0 ? "old" : "made";
+        if (live !== had) note(`a restore that failed leaves ${live} live`, "restore: nothing");
       }
       for (const [phone, how] of leftBy(during)) {
         if ((explored.get(phone) ?? -1) >= budgetLeft) continue;

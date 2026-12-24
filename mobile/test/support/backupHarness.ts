@@ -110,7 +110,7 @@ export async function createHarness(opts: { free?: number } = {}): Promise<Harne
         // As the app's, for files that a start has nothing to settle in.
         prepare: async () => {
           recoverInterruptedReplace(over.files ?? files);
-          return (over.files ?? files).exists(REPLACED_DB);
+          return (over.files ?? files).exists(REPLACED_DB) ? "copy" : "nothing";
         },
         reopen: async () => {
           db = createNodeSqliteDriver(join(sqliteDir, LIVE_DB));

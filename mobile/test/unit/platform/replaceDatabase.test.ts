@@ -28,7 +28,7 @@ vi.mock("../../../src/platform/database.js", () => ({
   },
   prepareRestore: async () => {
     calls.push("prepare");
-    return false;
+    return "nothing";
   },
   createDatabase: async (swappedIn?: "swappedIn") => {
     calls.push(`open ${swappedIn}`);

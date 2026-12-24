@@ -903,6 +903,69 @@ describe("what the owner has to read about a damaged restored file", () => {
   });
 });
 
+describe("the file that makes room for the one a restore sets aside", () => {
+  let warn: MockInstance;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    disk.set(LIVE_DB, "restored");
+    openFile = async () => driver();
+    checkFile = async (contents) => {
+      if (contents === "restored") throw new Error("a page could not be read");
+      return "intact";
+    };
+  });
+  afterEach(() => {
+    warn.mockRestore();
+  });
+
+  const doesNotOpen = () => {
+    openFile = async (contents) => {
+      if (contents === "restored") throw new Error("Error code 1: SQL logic error");
+      return driver();
+    };
+  };
+  async function prepareRestore() {
+    vi.resetModules();
+    ({ NotADatabaseError: NotADb } = await import("../../../src/db/driver.js"));
+    const makesRoom = await (await import("../../../src/platform/database.js")).prepareRestore();
+    return [makesRoom, disk.has(LIVE_DB), disk.has(REPLACED_DB)];
+  }
+
+  it("is none without a copy, whether the live file opens or not", async () => {
+    expect(await prepareRestore()).toEqual(["nothing", true, false]);
+    doesNotOpen();
+    expect(await prepareRestore()).toEqual(["nothing", true, false]);
+  });
+
+  it("is the copy while the live file opens", async () => {
+    disk.set(REPLACED_DB, "old");
+    expect(await prepareRestore()).toEqual(["copy", true, true]);
+  });
+
+  it("is a live file that does not open, but only beside a copy that is a history", async () => {
+    disk.set(REPLACED_DB, "old");
+    doesNotOpen();
+    expect(await prepareRestore()).toEqual(["live", true, true]);
+
+    checkFile = async () => {
+      throw new Error("a page could not be read");
+    };
+    expect(await prepareRestore()).toEqual(["copy", true, true]);
+    checkFile = async (contents) => {
+      if (contents === "old") throw wrongKey();
+      throw new Error("a page could not be read");
+    };
+    expect(await prepareRestore()).toEqual(["copy", true, true]);
+  });
+
+  it("is a copy that holds no walk and no route", async () => {
+    disk.set(REPLACED_DB, "nothing in it");
+    empty.add("nothing in it");
+    doesNotOpen();
+    expect(await prepareRestore()).toEqual(["copy", true, true]);
+  });
+});
+
 describe("a start on a phone whose history is only at the replaced name", () => {
   let warn: MockInstance;
   beforeEach(() => {

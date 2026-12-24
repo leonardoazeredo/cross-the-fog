@@ -4,6 +4,7 @@ import {
   discardReplacedCopy,
   isThere,
   LIVE_DB,
+  type MakesRoom,
   putBackReplacedCopy,
   REPLACED_DB,
   recoverInterruptedReplace,
@@ -310,14 +311,15 @@ async function settle(files: DatabaseFiles, history: ReadyHistory): Promise<Outc
 }
 
 /**
- * What a restore starts from: everything an earlier one left is settled, and nothing is open. True when a replaced copy
- * was seen and stays beside the live file. Rejects when a file could not be looked for, moved or deleted; a history that
- * does not open is no reason not to restore one.
+ * What a restore starts from: everything an earlier one left is settled, and nothing is open. Rejects when a file could
+ * not be looked for, moved or deleted; a history that does not open is no reason not to restore one.
  */
-export async function prepareRestore(): Promise<boolean> {
+export async function prepareRestore(): Promise<MakesRoom> {
   const { history, copyStays } = await openAndSettle();
   if (history.kind === "ready") await history.db.close();
-  return copyStays;
+  if (!copyStays) return "nothing";
+  // A start keeps both, since the live file may open one day. A restore can keep one, and only the copy opens today.
+  return history.kind === "failed" && (await judgeCopy()) === "history" ? "live" : "copy";
 }
 
 /**

@@ -1229,6 +1229,49 @@ describe("database replacer", () => {
       await target.db.close();
       expect(onDisk()).toEqual([LIVE_DB]);
     });
+
+    describe("beside a live file that does not open", () => {
+      beforeEach(() => {
+        for (const name of [LIVE_DB, `${LIVE_DB}-wal`]) {
+          writeFileSync(target.files.pathOf(name), "not a history that opens");
+        }
+      });
+      const prepare = async () => "live" as const;
+
+      it("replaces both when the restore works, and leaves no log for the new file to find", async () => {
+        let logs: boolean | undefined;
+        const files = {
+          ...target.files,
+          move(from: string, to: string) {
+            if (from === RESTORING_DB) logs = target.files.exists(`${LIVE_DB}-wal`);
+            target.files.move(from, to);
+          },
+        };
+        await createDatabaseReplacer(closed({ prepare, files }))(await openedBackup());
+        expect(logs).toBe(false);
+        expect(await ids()).toEqual([activity().id]);
+        await target.db.close();
+        expect(onDisk()).toEqual([LIVE_DB]);
+      });
+
+      it.each(["the new file cannot be moved in", "the new file is damaged"])(
+        "has it live when %s, since the other file made room",
+        async (what) => {
+          const files = {
+            ...target.files,
+            move(from: string, to: string) {
+              if (what.includes("moved") && from === RESTORING_DB) throw new Error("cannot move");
+              target.files.move(from, to);
+            },
+          };
+          const deps = closed({ prepare, files, verifyLive: async () => "damaged" });
+          await expect(createDatabaseReplacer(deps)(await openedBackup())).rejects.toThrow();
+          expect(await ids()).toEqual([OLD]);
+          await target.db.close();
+          expect(onDisk()).toEqual([LIVE_DB]);
+        },
+      );
+    });
   });
 
   it("marks the file it builds, and takes the mark away once the file was checked", async () => {
