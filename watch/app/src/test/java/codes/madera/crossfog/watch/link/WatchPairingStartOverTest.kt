@@ -197,10 +197,16 @@ class WatchPairingStartOverTest {
         rig.assertStored(HandOffKeys.other)
     }
 
-    /** The real identity over a Keystore that fails as Android's does. Only the making of a key is left out. */
     @Test
-    fun aRealKeyThatIsBrokenIsReplaced() {
-        var key: () -> Key? = { throw UnrecoverableKeyException("broken") }
+    fun aRealKeyThatIsBrokenIsReplaced() = assertReplaced { throw UnrecoverableKeyException("broken") }
+
+    /** Nothing but its use says so, and starting over must not end with the same key. */
+    @Test
+    fun aRealKeyThatLoadsAndCannotSignIsReplaced() = assertReplaced { DeadKey }
+
+    /** The real identity over a Keystore that fails as Android's does. Only the making of a key is left out. */
+    private fun assertReplaced(broken: () -> Key) {
+        var key = broken
         rig.close()
         withKeystore({ key() }, HandOffKeys.watch.chain.toTypedArray()) {
             val keys =

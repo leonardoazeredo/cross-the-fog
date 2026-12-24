@@ -23,6 +23,7 @@ import java.net.Inet4Address
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.security.Signature
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -556,16 +557,29 @@ internal class WatchPairing(
 }
 
 /**
- * The key when no pin is stored: one that is there but does not load is replaced, since a process killed while the
- * first key was made (Android 10 and 11) leaves a key without a certificate, which would fail every pairing from then
- * on. Nothing on this watch relies on a key with no pin beside it, and no pin can come meanwhile: only the one running
- * attempt stores one. A Keystore that is down fails at the making too. An [Error] says nothing of the key, so it makes
- * none.
+ * The key, once it has signed. From Android 12 on a load reads only what is stored about a key and does not open it, so
+ * a broken one would be found out by each phone's handshake alone, with the code still up. Also with no pin stored, or
+ * starting over would end with the same key.
+ */
+private fun LinkIdentity.loadAndTry(): Identity =
+    load().also {
+        Signature.getInstance("SHA256withECDSA").run {
+            initSign(it.key)
+            sign()
+        }
+    }
+
+/**
+ * The key when no pin is stored: one that is there but does not load or sign is replaced, since a process killed while
+ * the first key was made (Android 10 and 11) leaves a key without a certificate, which would fail every pairing from
+ * then on. Nothing on this watch relies on a key with no pin beside it, and no pin can come meanwhile: only the one
+ * running attempt stores one. A Keystore that is down fails at the making too. An [Error] says nothing of the key, so
+ * it makes none.
  */
 private inline fun LinkIdentity.withoutAPin(notUsable: (Exception) -> Unit): Identity {
     val found =
         try {
-            if (isPresent()) load() else null
+            if (isPresent()) loadAndTry() else null
         } catch (e: Exception) {
             notUsable(e)
             return replace()
@@ -574,7 +588,7 @@ private inline fun LinkIdentity.withoutAPin(notUsable: (Exception) -> Unit): Ide
 }
 
 /**
- * The key when a pin is stored, or null when the look for it or its load throws. From Android 12 on the look throws for
+ * The key when a pin is stored, or null when the look for it, its load or its first use throws. From Android 12 on the look throws for
  * a key that is there and broken, as it does for a Keystore that is down, so the two cannot be told apart. Only an
  * "absent" may lead to a new key here. A load that finds none after a "present" is a Keystore that failed, and a new
  * key would replace a good one and leave the old pin reading as paired. An [Error] says nothing of the key.
@@ -605,7 +619,7 @@ private inline fun LinkIdentity.besideAPin(
     }
     return try {
         lookFailed?.let { throw it }
-        load()
+        loadAndTry()
     } catch (e: Exception) {
         notUsable(e)
         null

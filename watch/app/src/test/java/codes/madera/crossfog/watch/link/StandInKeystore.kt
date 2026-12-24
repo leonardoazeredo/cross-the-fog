@@ -4,6 +4,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.Key
 import java.security.KeyStoreSpi
+import java.security.PrivateKey
 import java.security.Provider
 import java.security.Security
 import java.security.cert.Certificate
@@ -84,6 +85,17 @@ private class Keystore(
             },
         )
     }
+}
+
+/** A key that is there and cannot be used: no provider signs with it, as Android's does not with a broken one. */
+internal object DeadKey : PrivateKey {
+    private fun readResolve(): Any = DeadKey
+
+    override fun getAlgorithm() = "EC"
+
+    override fun getFormat(): String? = null
+
+    override fun getEncoded(): ByteArray? = null
 }
 
 /** Runs [block] with a Keystore whose every lookup of a key is [key]. */

@@ -1,10 +1,12 @@
 package codes.madera.crossfog.watch.link
 
+import codes.madera.crossfog.link.Identity
 import codes.madera.crossfog.link.spkiHash
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -15,9 +17,14 @@ import java.security.KeyStoreException
 class WatchPairingKeyTest {
     @get:Rule val tmp: TemporaryFolder = TemporaryFolder()
 
-    private val rig by lazy { PairingRig(tmp.newFolder()) }
+    private lateinit var rig: PairingRig
     private val names = listOf("get", "clear", "key?", "load", "make", "replace", "wifi")
     private val keySteps get() = rig.steps.filter { it in names }
+
+    @Before
+    fun before() {
+        rig = PairingRig(tmp.newFolder())
+    }
 
     @After
     fun after() = rig.close()
@@ -94,6 +101,18 @@ class WatchPairingKeyTest {
         rig.at["load"] = ::notLoading
         assertPairs("get", "key?", "load", "replace")
         assertEquals("pairing key not usable: IllegalStateException", rig.logged.first())
+    }
+
+    @Test
+    fun withNoPinAKeyThatCannotSignIsReplaced() {
+        rig.close()
+        val dead =
+            object : Identity by HandOffKeys.watch {
+                override val key = DeadKey
+            }
+        rig = PairingRig(tmp.newFolder(), keys = LinkIdentity({ true }, { dead }, { dead }, { HandOffKeys.watch }))
+        assertPairs("get", "key?", "load", "replace")
+        assertEquals("pairing key not usable: InvalidKeyException", rig.logged.first())
     }
 
     @Test
