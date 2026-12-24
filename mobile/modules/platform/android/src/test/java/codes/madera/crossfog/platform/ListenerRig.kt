@@ -87,6 +87,9 @@ internal class ListenerEnd(
   @Volatile var onRefused: () -> Unit = {}
   @Volatile var acceptCalls = 0
 
+  /** Whether the last look at the queue found it empty. */
+  @Volatile var foundNoRoute = false
+
   inner class HookedSocket : LoopbackSocket() {
     override fun getInputStream() = notUnderLock("streams").let { onStreams() }.let { super.getInputStream() }
 
@@ -161,7 +164,7 @@ internal class ListenerEnd(
       override fun get() = notUnderLock("pin").let { link.pins.get() }
     },
     routes = object : PhoneRouteStore {
-      override fun nextQueued() = notUnderLock("nextQueued").let { link.routes.nextQueued() }
+      override fun nextQueued() = notUnderLock("nextQueued").let { link.routes.nextQueued() }.also { foundNoRoute = it == null }
 
       override fun markDelivered(routeId: String, revision: String) =
         notUnderLock("markDelivered").let { link.routes.markDelivered(routeId, revision) }

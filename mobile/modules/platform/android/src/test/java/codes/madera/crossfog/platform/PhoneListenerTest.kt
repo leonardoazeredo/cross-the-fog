@@ -226,7 +226,8 @@ class PhoneListenerTest {
     told.within("its ready passed on")
     phone.listener.wake()
     phone.event("routeSaved", ROUTE_A)
-    // Something it could offer.
+    // Something it could offer. Not before the ready session has looked at the queue again, or that one could take it.
+    eventually("the ready session's look at an empty queue") { phone.foundNoRoute }
     phone.queue(ROUTE_B)
     goOn.countDown()
     phone.session(1).reason()
