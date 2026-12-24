@@ -1,6 +1,9 @@
 export interface FileStore {
+  /** Also empty when the folder could not be listed. */
   list(): Promise<string[]>;
+  /** Also false when the look itself fails, so a "no" alone must never lead to a delete; `remove` then leaves the file. */
   exists(name: string): Promise<boolean>;
+  /** Null when `exists` says no. */
   readText(name: string): Promise<string | null>;
   createText(name: string, text: string): Promise<void>;
   readBytes(name: string): Promise<Uint8Array>;
