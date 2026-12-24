@@ -178,12 +178,14 @@ class PairingInTheAppTest {
     private fun awaitNode(id: Int) = eventually("\"${context.getString(id)}\" on the screen") { node(id) != null }
 
     /** By the button itself and not by its place, which may still be moving. */
-    private fun tap(id: Int) =
-        eventually("\"${context.getString(id)}\" to tap") {
-            generateSequence(node(id)) { it.parent }
-                .firstOrNull { it.isClickable }
-                ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
-        }
+    private fun tap(
+        id: Int,
+        times: Int = 1,
+    ) = eventually("\"${context.getString(id)}\" to tap") {
+        val button = generateSequence(node(id)) { it.parent }.firstOrNull { it.isClickable }
+        // Only the first has to find it there.
+        (1..times).map { button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false }.first()
+    }
 
     private fun eventually(
         what: String,
@@ -247,7 +249,7 @@ class PairingInTheAppTest {
     @Test
     fun aSwipeBackLeavesWhileItWaitsForWifi() {
         wifi = Wifi.NOT_YET
-        tap(R.string.settings_link)
+        tap(R.string.settings_link, times = 2)
         awaitNode(R.string.pairing_connecting)
         assertEquals(PairingState.Starting, pairing.state.value)
         swipeBack()
@@ -288,7 +290,7 @@ class PairingInTheAppTest {
         awaitNode(R.string.pairing_paired)
         // The phone hangs up once it has the last message.
         phones.single().close()
-        tap(R.string.common_done)
+        tap(R.string.common_done, times = 2)
         // Leaving ends in the state that a screen shown anew begins with, which this one must not show on its way out.
         eventually("Link chip") {
             assertTrue("it seems to begin again", node(R.string.pairing_connecting) == null)
