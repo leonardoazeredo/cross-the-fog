@@ -2813,6 +2813,178 @@ it("logs a request for a copy that is not the one being served, without its fing
   warn.mockRestore();
 });
 
+describe("the notice of a failed import", () => {
+  const loadedA = { v: 1, type: "loaded", fingerprint: sha(A), ok: true, tiles: 2 } as const;
+  const needBytesA = { v: 1, type: "needBytes", fingerprint: sha(A) } as const;
+  const SHOWN_MS = 3_000;
+  const told = (h: Harness) => h.sent.flatMap((m) => (m.type === "notice" ? [m.text] : []));
+
+  // Page 2 is made and has not said that it is ready; the notice waits for it.
+  const failed = async (saved = true) => {
+    const h = createHarness();
+    if (saved) await saveToStore(h.store, aSrc, "a.zip");
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    await h.c.start();
+    await h.c.onWebMessage(pickBackup, 0);
+    await h.c.onWebMessage(ready, 1);
+    await h.c.onWebMessage(badVerdict(sha(B)), 1);
+    h.sent.length = 0;
+    return h;
+  };
+
+  // The last step is a page that dies with everything sent to it and no verdict given.
+  it.each([
+    ["with a saved copy", true],
+    ["with nothing saved", false],
+  ])(
+    "is told once on the page that lives, wherever the one before it dies (%s)",
+    async (_w, saved) => {
+      let steps = 0;
+      for (let held = true; held; steps++) {
+        expect(steps).toBeLessThan(60);
+        const h = await failed(saved);
+        const { reached, release } = holdOperation(h, steps + 1);
+        const serving = h.c
+          .onWebMessage(ready, 2)
+          .then(() => (saved ? h.c.onWebMessage(needBytesA, 2) : undefined));
+        held = (await Promise.race([reached, serving])) === true;
+        const gone = h.c.onProcessGone(2);
+        release();
+        await Promise.all([serving, gone]);
+        h.sent.length = 0; // whatever it was sent, nobody saw
+        await h.c.onWebMessage(ready, 3);
+        expect(told(h), `step ${steps}`).toEqual([COPY.importFailed]);
+
+        if (saved) await h.c.onWebMessage(loadedA, 3);
+        else h.clock.value += SHOWN_MS;
+        await h.c.onWebMessage({ v: 1, type: "retryReload" }, 3);
+        await h.c.onWebMessage(ready, 4);
+        expect(told(h), `step ${steps}`).toEqual([COPY.importFailed]);
+        expect(h.notified).toEqual([]);
+      }
+      expect(steps).toBeGreaterThan(saved ? 8 : 2);
+    },
+  );
+
+  it("is told once on one page, which says twice that it is ready", async () => {
+    const h = await failed();
+    await h.c.onWebMessage(ready, 2);
+    await h.c.onWebMessage(ready, 2);
+    expect(told(h)).toEqual([COPY.importFailed]);
+  });
+
+  it("waits for the next page however long a page had it, when that page dies before its verdict", async () => {
+    const h = await failed();
+    await h.c.onWebMessage(ready, 2);
+    h.clock.value += 100 * SHOWN_MS;
+    await h.c.onProcessGone(2);
+    h.sent.length = 0;
+    await h.c.onWebMessage(ready, 3);
+    expect(told(h)).toEqual([COPY.importFailed]);
+  });
+
+  it("is over with the page's verdict, one that comes just after its death too", async () => {
+    for (const deadFirst of [false, true]) {
+      const h = await failed();
+      await h.c.onWebMessage(ready, 2);
+      const both = deadFirst
+        ? [h.c.onProcessGone(2), h.c.onWebMessage(loadedA, 2)]
+        : [h.c.onWebMessage(loadedA, 2), h.c.onProcessGone(2)];
+      await Promise.all(both);
+      h.sent.length = 0;
+      await h.c.onWebMessage(ready, 3);
+      expect(told(h)).toEqual([]);
+    }
+  });
+
+  // Each has no verdict to give, so the time that it had the notice on the screen decides.
+  const NO_VERDICT: [string, () => Promise<Harness>][] = [
+    [
+      "nothing saved",
+      async () => {
+        const h = await failed(false);
+        await h.c.onWebMessage(ready, 2);
+        expect(h.sent[0]).toEqual({ v: 1, type: "none" });
+        return h;
+      },
+    ],
+    [
+      "a saved copy that is suspended",
+      async () => {
+        const h = await failed();
+        const guard = createReloadGuard(h.fs);
+        await guard.beforeReload(sha(A));
+        await guard.beforeReload(sha(A));
+        await h.c.onWebMessage(ready, 2);
+        expect(h.sent[0]).toMatchObject({ type: "reloadSuspended" });
+        return h;
+      },
+    ],
+    [
+      "a saved copy that cannot be read",
+      async () => {
+        const h = await failed();
+        vi.spyOn(h.store, "pending").mockRejectedValueOnce(new Error("path detail"));
+        await h.c.onWebMessage(ready, 2);
+        return h;
+      },
+    ],
+    [
+      "a saved copy that cannot be sent",
+      async () => {
+        const h = await failed();
+        await h.c.onWebMessage(ready, 2);
+        vi.spyOn(h.store, "pending").mockRejectedValueOnce(new Error("path detail"));
+        await h.c.onWebMessage(needBytesA, 2);
+        return h;
+      },
+    ],
+    [
+      "a saved copy that is gone when it is asked for",
+      async () => {
+        const h = await failed();
+        await h.c.onWebMessage(ready, 2);
+        await h.store.clear();
+        await h.c.onWebMessage(needBytesA, 2);
+        return h;
+      },
+    ],
+  ];
+  it.each(NO_VERDICT)(
+    "is not told for ever by a page with no verdict to give: %s",
+    async (_w, page2) => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      for (const end of ["death", "reload"] as const) {
+        for (const [ms, again] of [
+          [SHOWN_MS - 1, [COPY.importFailed]],
+          [SHOWN_MS, []],
+        ] as const) {
+          const h = await page2();
+          expect(told(h)).toEqual([COPY.importFailed]);
+          h.clock.value += ms;
+          if (end === "death") await h.c.onProcessGone(2);
+          else await h.c.onWebMessage({ v: 1, type: "retryReload" }, 2);
+          h.sent.length = 0;
+          await h.c.onWebMessage(ready, 3);
+          expect(told(h), `${end} after ${ms} ms`).toEqual(again);
+        }
+      }
+      vi.restoreAllMocks();
+    },
+  );
+
+  it("is not told again by the page of the next import, once it was on the screen", async () => {
+    const h = await failed();
+    await h.c.onWebMessage(ready, 2); // still loading the saved copy
+    h.clock.value += SHOWN_MS;
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup, 2);
+    h.sent.length = 0;
+    await h.c.onWebMessage(ready, 3);
+    expect(h.sent).toEqual([expect.objectContaining({ role: "pending", fingerprint: sha(B) })]);
+  });
+});
+
 it("ends the import when the copy cannot be sent to the page", async () => {
   const h = await savedThenImportingB();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

@@ -54,6 +54,8 @@ interface ServedCopy {
   waiting: RunningImport | null;
   /** The guard counted this start and none of the copy has been sent, so a copy that cannot be read is taken back. */
   countedUnsent: boolean;
+  /** The page still has to say how it loaded; no longer once it did, or when the copy could not be sent. */
+  verdictDue: boolean;
   /** Aborted when the page dies, is reloaded or gives its verdict: every request for the copy stops, at any point. */
   requests: AbortController;
 }
@@ -67,9 +69,23 @@ interface Page {
   ready: boolean;
   over: boolean;
   copy: ServedCopy | null;
+  /** How many of the waiting notices it was sent, from the first on, and when. They stay in the queue until it showed them. */
+  told: number;
+  toldAt: number;
 }
 
-const newPage = (load: number): Page => ({ load, ready: false, over: false, copy: null });
+const newPage = (load: number): Page => ({
+  load,
+  ready: false,
+  over: false,
+  copy: null,
+  told: 0,
+  toldAt: 0,
+});
+
+// A page can be dead for a moment before the phone hears of it, so one that ends without a verdict has shown a notice only
+// if it was there for a while after it.
+const SHOWN_MS = 3_000;
 
 // The messages that say something of the page itself or of what it was served. The others are what the user asked for, and
 // hold whichever page posted them.
@@ -95,14 +111,22 @@ export function createController(deps: ControllerDeps): Controller {
     noticeQueue.push(text);
   }
 
-  function flushNotices(): void {
-    for (const text of noticeQueue.splice(0)) {
-      deps.send({ v: 1, type: "notice", text });
-    }
+  function flushNotices(p: Page): void {
+    const untold = noticeQueue.slice(p.told);
+    if (!untold.length) return;
+    for (const text of untold) deps.send({ v: 1, type: "notice", text });
+    p.told = noticeQueue.length;
+    p.toldAt = deps.now();
+  }
+
+  function noticesShown(p: Page): void {
+    noticeQueue.splice(0, p.told);
+    p.told = 0;
   }
 
   // The guard is for a page that dies of its copy, which one that never got it cannot have done.
-  async function takeBackAttempt(copy: ServedCopy): Promise<void> {
+  async function notSent(copy: ServedCopy): Promise<void> {
+    copy.verdictDue = false;
     if (!copy.countedUnsent) return;
     copy.countedUnsent = false;
     try {
@@ -127,6 +151,9 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   async function doRemount(): Promise<void> {
+    // One that died with a verdict due may have died of its copy at once, however late the phone heard of it.
+    const diedLoading = page.over && page.copy?.verdictDue;
+    if (!diedLoading && deps.now() - page.toldAt >= SHOWN_MS) noticesShown(page);
     endPage();
     page = newPage(page.load + 1);
     deps.remount(page.load);
@@ -170,7 +197,7 @@ export function createController(deps: ControllerDeps): Controller {
     if (p.over) return;
     // Runs after a failed read too: the history, unreadable count and link status wait on it, and the page sends
     // no verdict to wait for (`none` would clear its cached fog, so none is sent).
-    flushNotices();
+    flushNotices(p);
     // Beside the flows, not before them: a share queued behind the import asks its question before `copyGone` ends.
     // While a restore runs the pending copy is the restore's, and the `ready` after it looks again.
     await Promise.all([
@@ -193,6 +220,7 @@ export function createController(deps: ControllerDeps): Controller {
         pending: pending !== null,
         waiting: pending ? waiting : null,
         countedUnsent: pending === null,
+        verdictDue: true,
         requests: new AbortController(),
       };
       deps.send({
@@ -224,7 +252,7 @@ export function createController(deps: ControllerDeps): Controller {
     // Once stopped, the import is the new page's, the verdict's or `processGone`'s to end.
     const failed = async (what: string, e: unknown): Promise<void> => {
       if (signal.aborted) warnClass("controller", what, e);
-      else await Promise.all([storeReadFailed(p, what, e, copy.waiting), takeBackAttempt(copy)]);
+      else await Promise.all([storeReadFailed(p, what, e, copy.waiting), notSent(copy)]);
     };
     let meta: CopyMeta | null;
     try {
@@ -247,7 +275,7 @@ export function createController(deps: ControllerDeps): Controller {
       // An import that waits on another copy is not over, and while a restore runs the pending copy is the restore's.
       await Promise.all([
         copy.waiting && !restoring ? importFlow.copyGone(copy.waiting) : null,
-        takeBackAttempt(copy),
+        notSent(copy),
       ]);
       return;
     }
@@ -278,7 +306,11 @@ export function createController(deps: ControllerDeps): Controller {
     const copy = p.copy?.fingerprint === msg.fingerprint ? p.copy : null;
     // The page has its verdict, so a stream still sending to it has nothing left to fail. Before the store is read too:
     // a throw from it meanwhile would end the import a second time.
-    copy?.requests.abort();
+    if (copy) {
+      copy.requests.abort();
+      copy.verdictDue = false;
+      noticesShown(p);
+    }
     try {
       const pending = await store.pending();
       if (!copy?.pending || pending?.sha256 !== msg.fingerprint) {
