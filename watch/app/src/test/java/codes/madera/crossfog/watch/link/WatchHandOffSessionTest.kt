@@ -108,6 +108,7 @@ class WatchHandOffSessionTest {
         assertWentOut()
         assertEquals(listOf(last.address, first.address, phone.address), rig.dialled.toList())
         assertEquals(listOf(phone.address), rig.stored.toList())
+        assertEquals("the run of discovery goes on", 1, rig.count("+disc"))
         assertFalse("a wrong host was given a walk", (last.stored + first.stored).isNotEmpty())
         assertEquals("nothing counts against the walk", emptyList<String>(), rig.ledgerTexts.filter { ID_A in it })
     }

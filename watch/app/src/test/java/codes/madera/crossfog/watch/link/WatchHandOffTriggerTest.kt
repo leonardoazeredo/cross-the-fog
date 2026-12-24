@@ -127,9 +127,23 @@ class WatchHandOffTriggerTest {
 
     /** From the first step to the one before the session: the walk goes out in the session this attempt gets to. */
     @Test
-    fun aWalkSavedBeforeTheSessionGoesOutInIt() {
-        val steps = listOf("key?", "load", "+wake", "+net", "await", "get", "dial", "start", "before ready")
+    fun aWalkSavedBeforeTheSessionGoesOutInIt() =
+        assertAWalkSavedAtGoesOut("key?", "load", "+wake", "+net", "await", "get", "dial", "start", "before ready")
+
+    /** With no last address. The session runs already at the last three. */
+    @Test
+    fun aWalkSavedOnTheWayOverDiscoveryGoesOutInTheSameAttempt() =
+        assertAWalkSavedAtGoesOut("+multi", "+disc", "next", "dial", "-disc", "-multi", "put") {
+            rig.address = null
+            rig.found += phone.address
+        }
+
+    private fun assertAWalkSavedAtGoesOut(
+        vararg steps: String,
+        prepare: () -> Unit = {},
+    ) {
         for ((n, step) in steps.withIndex()) {
+            prepare()
             val gate = rig.holdAt(step)
             rig.handOff.walkSaved()
             gate.awaitArrival(step)
@@ -208,15 +222,34 @@ class WatchHandOffTriggerTest {
         rig.unreadable = true
         rig.handOff.walkSaved()
         rig.awaitStep("ready")
+        val gate = rig.holdAt("-wake")
+        phone.hangUp()
+        // Set once the session is over, or the hold could catch a read of the session's.
+        gate.awaitArrival("the release of the wake lock")
         rig.walk(ID_A)
         rig.handOff.appOpened()
-        rig.awaitStep("read")
-        val gate = rig.holdAt("read")
-        phone.hangUp()
-        gate.awaitArrival("the look at the queue")
-        rig.handOff.walkSaved()
+        val look = rig.holdAt("read")
         gate.open()
+        look.awaitArrival("the look at the queue")
+        rig.handOff.walkSaved()
+        look.open()
         rig.awaitStep("ready", 2)
+        phone.hangUp()
+        rig.awaitIdle()
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun aWalkSavedInASessionWhoseNetworkIsLostGoesOutInOneMore() {
+        val gate = rig.gate()
+        phone.onStore = { gate.hold() }
+        rig.walk(ID_A)
+        rig.handOff.walkSaved()
+        gate.awaitArrival("the walk at the phone")
+        rig.handOff.walkSaved()
+        rig.requests.single().onLost()
+        gate.open()
+        eventually("the confirmation in the second session") { rig.link.outbox.queuedCount() == 0 }
         phone.hangUp()
         rig.awaitIdle()
         assertEquals(2, attempts)
