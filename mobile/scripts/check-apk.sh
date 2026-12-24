@@ -43,7 +43,9 @@ echo "OK zipalign"
 TMPDIR_EXTRACT="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_EXTRACT"' EXIT
 
-unzip -q "$APK" "lib/arm64-v8a/*.so" "lib/x86_64/*.so" -d "$TMPDIR_EXTRACT" 2>/dev/null || true
+unzip -q "$APK" "lib/arm64-v8a/*.so" "lib/x86_64/*.so" -d "$TMPDIR_EXTRACT" 2>/dev/null ||
+  # No library for one of the two.
+  [[ $? == 11 ]] || fail "16k-elf (the libraries could not be unpacked)"
 
 LIBRARIES=0
 UNALIGNED=""
