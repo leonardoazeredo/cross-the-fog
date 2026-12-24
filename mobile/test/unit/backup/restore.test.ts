@@ -361,7 +361,7 @@ describe("restore flow", () => {
   });
 
   it("discards the pending import when staging it fails halfway", async () => {
-    const discard = vi.fn(async () => {});
+    const discard = vi.fn(async () => undefined);
     const r = restore({
       fogStore: {
         ...target.fogStore,

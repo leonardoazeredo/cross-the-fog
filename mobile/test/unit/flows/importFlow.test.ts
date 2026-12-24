@@ -349,6 +349,21 @@ describe("import flow failures", () => {
     onlyNamesLogged();
   });
 
+  it("says once that a leftover import failed when nobody was told of it", async () => {
+    const told = setup({ discardPending: async () => "untold" });
+    await told.flow.loaded(LOADED_OK);
+    expect(told.remounts()).toBe(1);
+    expect(told.queued).toEqual([COPY.importFailed]);
+    expect(told.notified).toEqual([]);
+
+    // No page comes that could show a notice.
+    const stuck = setup({ discardPending: async () => "untold" }, fail);
+    await stuck.flow.loaded(LOADED_OK);
+    expect(stuck.queued).toEqual([]);
+    expect(stuck.notified).toEqual([COPY.importFailed]);
+    onlyNamesLogged();
+  });
+
   it("drops a bad verdict's leftover copy with no 'not a backup' notice", async () => {
     const calls: string[] = [];
     const { flow, queued, notified, remounts } = setup({
@@ -878,8 +893,8 @@ describe("an import whose staged copy is gone", () => {
   // Starts an import and holds the discard of its end open until `finish`.
   async function endingImport(over: Partial<FogStore> = {}) {
     let finish!: () => void;
-    const discarding = new Promise<void>((resolve) => {
-      finish = resolve;
+    const discarding = new Promise<undefined>((resolve) => {
+      finish = () => resolve(undefined);
     });
     const s = setup({ discardPending: () => discarding, ...over });
     await s.flow.pick();
@@ -914,8 +929,8 @@ describe("an import whose staged copy is gone", () => {
 
   it("is not told a second time while a dead page's import is being dropped", async () => {
     let finish: () => void = () => undefined;
-    const discarding = new Promise<void>((resolve) => {
-      finish = resolve;
+    const discarding = new Promise<undefined>((resolve) => {
+      finish = () => resolve(undefined);
     });
     const { flow, notified, queued } = setup({
       pending: async () => null,

@@ -499,6 +499,65 @@ describe("a pointer that is really damaged, or whose zip is really gone", () => 
   });
 });
 
+describe("an import that was left staged", () => {
+  const blind: [string, (p: Phone) => void][] = [
+    ["lists nothing", (p) => (p.fs.list = async () => [])],
+    ["cannot read a file", (p) => (p.fs.readText = async () => null)],
+  ];
+  const startBlind = async (p: Phone, harm: (p: Phone) => void) => {
+    const { list, readText } = p.fs;
+    harm(p);
+    await p.store.recover();
+    Object.assign(p.fs, { list, readText });
+  };
+
+  it.each(blind)("is untold when it is dropped after a start that %s, once", async (_w, harm) => {
+    const p = phone();
+    await save(p, "a");
+    await stage(p, "b");
+    await startBlind(p, harm);
+    const { remove } = p.fs;
+    p.fs.remove = async () => {
+      throw new Error("locked");
+    };
+    await expect(p.store.discardPending()).rejects.toThrow("locked");
+    p.fs.remove = remove;
+    expect(await p.store.discardPending()).toBe("untold");
+    expect(await p.store.discardPending()).toBeUndefined();
+    expect(await afterRestart(p)).toBe("a");
+  });
+
+  it.each(blind)("is not untold when a start %s and it was staged after that", async (_w, harm) => {
+    const p = phone();
+    await save(p, "a");
+    await stage(p, "b");
+    await startBlind(p, harm);
+    await stage(p, "old");
+    expect(await p.store.discardPending()).toBeUndefined();
+  });
+
+  it("is not untold when no start was blind, or when it is the saved copy", async () => {
+    const p = phone();
+    await save(p, "a");
+    await p.store.recover();
+    await stage(p, "b");
+    expect(await p.store.discardPending()).toBeUndefined();
+
+    const pending = await stage(p, "b");
+    await p.store.promotePending();
+    p.fs.files.set("pending.json", text(pending));
+    await startBlind(p, (q) => (q.fs.list = async () => []));
+    expect(await p.store.discardPending()).toBeUndefined();
+    expect(await afterRestart(p)).toBe("b");
+
+    // The same file again is another import: that one failed.
+    await stage(p, "b");
+    await startBlind(p, (q) => (q.fs.list = async () => []));
+    expect(await p.store.discardPending()).toBe("untold");
+    expect(await afterRestart(p)).toBe("b");
+  });
+});
+
 describe("a folder with zips and no pointer", () => {
   it("keeps the zips that nothing names, and loses the one of a first import that is dropped", async () => {
     for (const drop of ["recover", "discardPending"] as const) {
@@ -527,8 +586,9 @@ describe("a folder with zips and no pointer", () => {
     expect(names(p)).toEqual([]);
   });
 
-  it.each<[string, (p: Phone) => Promise<unknown>, "recover" | "discardPending"]>([
+  it.each<[string, (p: Phone) => Promise<unknown>, "recover" | "discardPending" | "clear"]>([
     ["a first import is dropped", (p) => stage(p, "b"), "discardPending"],
+    ["the user clears a first import", (p) => stage(p, "b"), "clear"],
     ["a start drops a first import", (p) => stage(p, "b"), "recover"],
     [
       "a start clears a damaged pointer",
@@ -555,6 +615,27 @@ describe("a folder with zips and no pointer", () => {
         expect(k).toBeGreaterThan(2);
         return;
       }
+    }
+  });
+
+  it("gets none from a Clear that could not delete the zip of a first import, or not see it", async () => {
+    const locked = phone();
+    await stage(locked, "b");
+    locked.fs.remove = async (name) => {
+      if (name.endsWith(".zip")) throw new Error("locked");
+      locked.fs.files.delete(name);
+    };
+    await expect(locked.store.clear()).rejects.toThrow("locked");
+
+    const unlisted = phone();
+    await stage(unlisted, "b");
+    unlisted.fs.list = async () => [];
+    await unlisted.store.clear();
+
+    for (const p of [locked, unlisted]) {
+      const next = phone(p.fs.files);
+      await next.store.recover();
+      expect(names(next)).toEqual([]);
     }
   });
 
@@ -588,6 +669,7 @@ describe("a folder with zips and no pointer", () => {
       return remove(name);
     };
     await expect(stage(p, "b")).rejects.toThrow("disk full");
+    expect(lines()).toEqual([["crossfog: fog store could not clear a failed import", "Error"]]);
   });
 });
 

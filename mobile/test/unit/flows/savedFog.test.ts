@@ -256,6 +256,46 @@ describe.each(HOW)("an import while a look at the fog folder fails (%s)", (how) 
   });
 });
 
+describe.each(HOW)(
+  "an import that the app was killed in, when a look at the next start fails (%s)",
+  (how) => {
+    it.each([
+      ["is told once and dropped", "a", false],
+      ["is told once and dropped", null, false],
+      ["is not told as failed when it was kept", "a", true],
+      ["is not told as failed when it was kept", null, true],
+    ] as const)("%s (saved before: %s)", async (_w, saved, kept) => {
+      const before = await phone(saved);
+      await before.store.beginImport({ uri: bSrc, name: "b.zip" }, "picker");
+      if (kept) {
+        // Killed before pending.json goes, the last step.
+        const { remove } = before.fs;
+        before.fs.remove = async (name) => {
+          if (name === "pending.json") throw new Error("killed");
+          return remove(name);
+        };
+        await expect(before.store.promotePending()).rejects.toThrow("killed");
+      }
+      await eachLook(
+        how,
+        () => phone(null, new Map(before.fs.files)),
+        async (p) => {
+          await p.c.start();
+          await settlePage(p);
+        },
+        async (p, at) => {
+          await settlePage(p);
+          await settlePage(p);
+          expect(p.said, at).toEqual(kept ? [] : [SAID.importFailed]);
+          expect([...p.fs.files.keys()], at).not.toContain("pending.json");
+          expect(await afterRestart(p), at).toBe(kept ? "b.zip" : saved && "a.zip");
+          expectNoDetailLogged();
+        },
+      );
+    });
+  },
+);
+
 const backup = (p: Phone) => p.c.onWebMessage({ v: 1, type: "backup" }, p.load.now);
 const restore = (p: Phone) => p.c.onWebMessage({ v: 1, type: "restore" }, p.load.now);
 

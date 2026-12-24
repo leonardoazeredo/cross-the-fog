@@ -9,7 +9,7 @@ import type { PassphraseAnswer, Scratch } from "./types.js";
 /**
  * `restoredFogStays`, `restoredNoFog`: the backup holds no fog, and the phone has a saved copy, or has none or cannot tell.
  * `fogNotReplaced`: the history is the backup's but the store does not show the saved fog import as swapped.
- * `settingsNotApplied`: everything else is the backup's, but the page never confirmed its settings.
+ * `settingsNotApplied`: all else that the backup holds is restored, but the page never confirmed its settings.
  * `noSpace`: refused before the live database changed; a copy already made is removed.
  */
 export type RestoreResult =
@@ -148,7 +148,8 @@ export function createRestoreFlow(deps: RestoreDeps): { run(): Promise<RestoreRe
           // Only a copy that was staged can have been served to a page.
           throw staged ? new RestoreFailedAfterStagingError(e) : e;
         }
-        // A pending.json that stays is served as a pending copy and dropped on the page's verdict.
+        // After a promote, a pending.json that stays names the saved zip: it is served as a pending copy and dropped on the
+        // page's verdict. A leftover import's zip can be gone by then, and the page waits for it until the next start.
         const dropLeftover = () =>
           fogStore.discardPending().catch((e: unknown) => {
             warnClass("restore", "could not clear a leftover import", e);
