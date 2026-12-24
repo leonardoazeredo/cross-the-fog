@@ -65,7 +65,9 @@ export function createSession(deps: SessionDeps): { onMessage(msg: NativeToWeb):
 
   // The phone waits for a verdict with no time limit of its own, so a throw on the way to one still sends it.
   function fail(copy: Copy, e: unknown): void {
-    console.warn("crossfog: load failed", errorClass(e));
+    // A throw after the verdict (while the copy is cached, or its status shown) does not undo it.
+    const what = copy.answered ? "crossfog: failed after the verdict" : "crossfog: load failed";
+    console.warn(what, errorClass(e));
     if (active === copy) active = null;
     if (copy.answered) return;
     answer(copy, { ok: false, reason: e instanceof RangeError ? "memory" : "unknown" });
