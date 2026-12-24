@@ -28,8 +28,10 @@ vi.mock("../../../src/platform/backupPlatform.js", () => ({
     pathOf: (name: string) => name,
     exists: (name: string) => disk.has(name),
     remove: (name: string) => disk.delete(name),
+    // As Expo's `File.moveSync` without options does.
     move(from: string, to: string) {
       events.push(`move ${from}`);
+      if (disk.has(to)) throw new Error("the destination already exists");
       disk.set(to, disk.get(from) ?? "");
       disk.delete(from);
     },

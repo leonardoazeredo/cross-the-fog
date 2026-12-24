@@ -74,9 +74,14 @@ export async function createHarness(opts: { free?: number } = {}): Promise<Harne
     pathOf: (name) => join(sqliteDir, name),
     exists: (name) => existsSync(join(sqliteDir, name)),
     remove: (name) => rmSync(join(sqliteDir, name), { force: true }),
-    move: (from, to) => renameSync(join(sqliteDir, from), join(sqliteDir, to)),
+    // As Expo's `File.moveSync` without options does; a plain rename would replace the target.
+    move(from, to) {
+      if (existsSync(join(sqliteDir, to))) throw new Error("the destination already exists");
+      renameSync(join(sqliteDir, from), join(sqliteDir, to));
+    },
   };
   const gate = createGate();
+  let open = true;
 
   return {
     dir,
@@ -90,11 +95,16 @@ export async function createHarness(opts: { free?: number } = {}): Promise<Harne
       return {
         files,
         exclusive: gate.exclusive,
-        closeLive: () => db.close(),
+        // As the app's `closeDatabase`: nothing to do when no open succeeded since the last close.
+        closeLive: async () => {
+          if (open) await db.close();
+          open = false;
+        },
         markSwapped: () => {},
         reopen: async () => {
           db = createNodeSqliteDriver(join(sqliteDir, LIVE_DB));
           await migrate(db);
+          open = true;
         },
         databaseKeyHex: async () => checkedKeyHex("ab".repeat(32)),
         keyState: async () => "existing" as const,
