@@ -1,0 +1,725 @@
+package codes.madera.crossfog.platform
+
+import codes.madera.crossfog.link.CloseReason
+import codes.madera.crossfog.link.LinkConfig
+import codes.madera.crossfog.link.QrPayload
+import codes.madera.crossfog.link.SessionDriver
+import codes.madera.crossfog.link.Sessions
+import codes.madera.crossfog.link.spkiHash
+import java.io.IOException
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.security.KeyStoreException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/** The phone's pairing against a real watch end over loopback. [after] checks every way out for what it may leave. */
+class PhonePairingTest {
+  @get:Rule val tmp: TemporaryFolder = TemporaryFolder()
+
+  private val watchHash = PairingKeys.watch.spkiHash()
+  private val oldPin = ByteArray(32) { 9 }
+  private val opened = mutableListOf<AutoCloseable>()
+  private lateinit var phone: PhoneEnd
+
+  @Before
+  fun before() {
+    phone = PhoneEnd(tmp.newFolder())
+  }
+
+  private fun <T : AutoCloseable> opened(it: T) = it.also(opened::add)
+
+  private fun watch() = opened(PairingWatch())
+
+  /** With an old pairing there, so each test shows what becomes of it. */
+  private fun withOldPin() = phone.pins.put(oldPin)
+
+  private fun assertOldPinStays() {
+    assertArrayEquals(oldPin, phone.pins.get())
+    assertEquals("nothing changed, so nothing is said", emptyList<Boolean>(), phone.events.toList())
+  }
+
+  @After
+  fun after() {
+    phone.pairsAgain()
+    opened.forEach { it.close() }
+    phone.close()
+  }
+
+  // How a pairing can end.
+
+  @Test
+  fun aPairingStoresTheWatchesKeyAndThePageHearsPaired() {
+    val watch = watch()
+    assertNull(phone.outcomeOf(watch.qr))
+    assertArrayEquals(watchHash, phone.pins.get())
+    assertArrayEquals(PairingKeys.phone.spkiHash(), watch.pin)
+    assertEquals("the page hears the status before the call returns", listOf("key", "connect", "emit true", "report"), phone.steps.toList())
+  }
+
+  @Test
+  fun aPairingReplacesTheOldPin() {
+    withOldPin()
+    assertNull(phone.outcomeOf(watch().qr))
+    assertArrayEquals(watchHash, phone.pins.get())
+    assertEquals(listOf(true), phone.events.toList())
+  }
+
+  @Test
+  fun aCodeTheWatchDoesNotTakeIsRefused() {
+    withOldPin()
+    val watch = watch()
+    val wrong = Listener.qr(watchHash, ByteArray(16) { 1 }, watch.port)
+    assertEquals(PairFailureKind.REFUSED, phone.outcomeOf(wrong))
+    assertOldPinStays()
+    watch.clock.ahead = PATIENT.session.pairingWindowMs
+    assertEquals("expired", PairFailureKind.REFUSED, phone.outcomeOf(watch.qr))
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aUsedCodeIsRefusedAndThePairingItMadeStays() {
+    val watch = watch()
+    assertNull(phone.outcomeOf(watch.qr))
+    assertEquals(PairFailureKind.REFUSED, phone.outcomeOf(watch.qr))
+    assertArrayEquals(watchHash, phone.pins.get())
+    assertEquals(listOf(true), phone.events.toList())
+  }
+
+  @Test
+  fun aWatchWithAnotherKeyIsTheWrongWatch() {
+    withOldPin()
+    val watch = watch()
+    assertEquals(PairFailureKind.WRONG_WATCH, phone.outcomeOf(Listener.qr(ByteArray(32) { 3 }, ByteArray(16), watch.port)))
+    assertOldPinStays()
+    assertNull(watch.pin)
+  }
+
+  @Test
+  fun aWatchThatIsNotThereIsUnreachable() {
+    withOldPin()
+    val port = Listener {}.use { it.port }
+    assertEquals(PairFailureKind.UNREACHABLE, phone.outcomeOf(Listener.qr(watchHash, ByteArray(16), port)))
+    phone.onConnect = { throw SocketTimeoutException("no answer from 127.0.0.1") }
+    assertEquals(PairFailureKind.UNREACHABLE, phone.outcomeOf(Listener.qr(watchHash, ByteArray(16), port)))
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aWatchThatSaysNothingRunsOutOfTime() {
+    phone = PhoneEnd(tmp.newFolder(), PairingLimits(session = LinkConfig(handshakeTimeoutMs = 50)))
+    withOldPin()
+    assertEquals(PairFailureKind.TIMEOUT, phone.outcomeOf(silent().qr))
+    assertOldPinStays()
+    // The limit is for the silent watch only: the call after it needs time for a real handshake.
+    phone.close()
+    phone = PhoneEnd(tmp.newFolder())
+  }
+
+  @Test
+  fun aWatchThatHangsUpIsAFailure() {
+    withOldPin()
+    val listener = opened(Listener { it.close() })
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(Listener.qr(watchHash, ByteArray(16), listener.port)))
+    assertOldPinStays()
+  }
+
+  /** One refusal is no proof that the pairing is gone. */
+  @Test
+  fun aTlsRefusalIsAFailureAndClearsNothing() {
+    withOldPin()
+    // A TLS server that trusts another phone.
+    val clock = WatchClock()
+    val listener = opened(Listener { socket ->
+      val ended = CountDownLatch(1)
+      SessionDriver(
+        socket.getInputStream(), socket.getOutputStream(), socket::shutdownOutput, socket::close,
+        clock, PATIENT.session, {}, ended::countDown,
+      ) { raw ->
+        val link = PhoneLinkStandIn(PairingKeys.other.spkiHash())
+        Sessions.normalPhone(raw, PairingKeys.watch, link, link, link, clock, PATIENT.session, PairingWatch.Quiet)
+      }.start()
+      ended.await(WAIT_S, TimeUnit.SECONDS)
+    })
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(Listener.qr(watchHash, ByteArray(16), listener.port)))
+    assertEquals(listOf(CloseReason.TLS_REFUSED), phone.reasons.toList())
+    assertOldPinStays()
+  }
+
+  // What cannot start.
+
+  @Test
+  fun aCodeThatCannotBeUsedIsRefusedWithNoKeyAndNoConnect() {
+    withOldPin()
+    fun qr(hint: String) = QrPayload(watchHash, ByteArray(16), hint).encode()
+    for (hint in listOf("tcp:999.1.1.1:80", "tcp:127.0.0.256:80", "tcp:127.0.0.1:0", "tcp:127.0.0.1:65536", "tcp:127.0.0.1:99999")) {
+      assertEquals(hint, PairFailureKind.INVALID_QR, phone.outcomeOf(qr(hint)))
+    }
+    assertEquals(PairFailureKind.INVALID_QR, phone.outcomeOf("no code at all"))
+    assertEquals(PairFailureKind.NO_TRANSPORT, phone.outcomeOf(qr("rfcomm")))
+    assertEquals(List(7) { "report" }, phone.steps.toList())
+    assertEquals(0, phone.sockets.size)
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aPairingThatCannotStartClosesItsSocketAndFails() {
+    withOldPin()
+    val watch = watch()
+    phone.onMakeKey = { throw KeyStoreException("busy") }
+    assertEquals("no key", PairFailureKind.FAILED, phone.outcomeOf(watch.qr))
+    assertEquals(0, phone.sockets.size)
+    phone.onMakeKey = { throw OutOfMemoryError() }
+    assertEquals("an Error", PairFailureKind.FAILED, phone.outcomeOf(watch.qr))
+    phone.onMakeKey = {}
+    phone.onStreams = { throw IOException("no stream") }
+    assertEquals("no streams", PairFailureKind.FAILED, phone.outcomeOf(watch.qr))
+    phone.onStreams = {}
+    phone.onStart = { throw OutOfMemoryError() }
+    assertEquals("no driver", PairFailureKind.FAILED, phone.outcomeOf(watch.qr))
+    assertEquals(listOf(true, true), phone.sockets.map { it.isClosed })
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aSessionThatCannotBeMadeIsAFailure() {
+    withOldPin()
+    phone.newSession = { _, _, _, _, _, _, _ -> throw IllegalStateException("no TLS") }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertOldPinStays()
+  }
+
+  // One at a time.
+
+  @Test
+  fun aSecondCallWhileOneRunsIsBusyAndDoesNotDisturbIt() {
+    val watch = watch()
+    val connecting = CountDownLatch(1)
+    val go = CountDownLatch(1)
+    phone.onConnect = {
+      connecting.countDown()
+      go.within("the connect's turn")
+      it()
+    }
+    val first = phone.call(watch.qr)
+    connecting.within("the connect")
+    assertEquals(PairFailureKind.BUSY, phone.outcomeOf(watch.qr))
+    assertFalse(first.isOver)
+    go.countDown()
+    assertNull(first.outcome())
+    assertEquals(1, phone.sockets.size)
+  }
+
+  @Test
+  fun thePairingIsBusyUntilTheDriverHasEnded() {
+    val watch = watch()
+    val closing = CountDownLatch(1)
+    val go = CountDownLatch(1)
+    phone.onCloseSocket = {
+      closing.countDown()
+      go.within("the close's turn")
+    }
+    val first = phone.call(watch.qr)
+    closing.within("the end of the session")
+    assertArrayEquals("the pin is stored", watchHash, phone.pins.get())
+    assertFalse("reported before the driver's end", first.isOver)
+    assertEquals(PairFailureKind.BUSY, phone.outcomeOf(watch.qr))
+    go.countDown()
+    assertNull(first.outcome())
+  }
+
+  // Cancel.
+
+  @Test
+  fun aCancelWhenNothingRunsDoesNothing() {
+    withOldPin()
+    phone.pairing.cancel()
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aCancelBeforeTheConnectConnectsNothing() {
+    withOldPin()
+    phone.onMakeKey = { phone.pairing.cancel() }
+    assertEquals(PairFailureKind.CANCELLED, phone.outcomeOf(watch().qr))
+    assertFalse("connect" in phone.steps)
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aCancelEndsAConnectThatHangs() {
+    withOldPin()
+    val connecting = CountDownLatch(1)
+    val closed = CountDownLatch(1)
+    phone.onCloseSocket = { closed.countDown() }
+    phone.onConnect = {
+      connecting.countDown()
+      closed.within("the close of the socket")
+      throw IOException("closed under the connect to 127.0.0.1")
+    }
+    val call = phone.call(watch().qr)
+    connecting.within("the connect")
+    phone.pairing.cancel()
+    assertEquals("the cancel did not close the socket", 0L, closed.count)
+    assertEquals(PairFailureKind.CANCELLED, call.outcome())
+    assertEquals("the failure this end made is not logged", emptyList<String>(), phone.logged.toList())
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aCancelBetweenTheConnectAndTheStartStartsNothing() {
+    withOldPin()
+    var started = false
+    phone.onConnect = {
+      it()
+      phone.pairing.cancel()
+    }
+    phone.onStart = {
+      started = true
+      it()
+    }
+    // The socket is closed by the cancel, so what fails next is a look at a closed socket: still a cancel.
+    assertEquals(PairFailureKind.CANCELLED, phone.outcomeOf(watch().qr))
+    assertFalse(started)
+    assertOldPinStays()
+  }
+
+  /** The cancel's close of the socket fails, so the streams still open and only the look at the outcome stops the start. */
+  @Test
+  fun aCancelWhileTheStreamsAreOpenedStartsNothing() {
+    withOldPin()
+    var started = false
+    phone.onStreams = {
+      phone.onStreams = {}
+      phone.onCloseSocket = { throw IOException("cannot close") }
+      phone.pairing.cancel()
+      phone.onCloseSocket = {}
+    }
+    phone.onStart = {
+      started = true
+      it()
+    }
+    assertEquals(PairFailureKind.CANCELLED, phone.outcomeOf(watch().qr))
+    assertFalse(started)
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aCancelAsTheDriverStartsEndsTheSession() {
+    withOldPin()
+    val watch = watch()
+    phone.onStart = {
+      phone.pairing.cancel()
+      it()
+    }
+    assertEquals(PairFailureKind.CANCELLED, phone.outcomeOf(watch.qr))
+    assertNull(watch.pin)
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aCancelDuringTheHandshakeEndsIt() {
+    withOldPin()
+    val silent = silent()
+    val call = phone.call(silent.qr)
+    silent.spoken.within("the phone's first bytes")
+    phone.pairing.cancel()
+    assertEquals(PairFailureKind.CANCELLED, call.outcome())
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aCancelJustBeforeTheStoreStoresNothing() {
+    withOldPin()
+    val watch = watch()
+    val go = CountDownLatch(1)
+    val storing = CountDownLatch(1)
+    watch.beforeStore = {
+      storing.countDown()
+      go.within("the watch's turn")
+    }
+    val call = phone.call(watch.qr)
+    storing.within("the watch's store")
+    phone.justBeforeTheStore(go) { phone.pairing.cancel() }
+    assertEquals(PairFailureKind.CANCELLED, call.outcome())
+    assertEquals("the session must not think it paired", listOf(CloseReason.STORE_FAILED), phone.reasons.toList())
+    assertOldPinStays()
+    assertArrayEquals("the watch holds this phone's key all the same", PairingKeys.phone.spkiHash(), watch.pin)
+  }
+
+  @Test
+  fun aCancelAfterTheStoreComesTooLate() {
+    withOldPin()
+    phone.onPut = {
+      it()
+      // On the session's thread, inside the store: the first moment after the pin is written.
+      phone.onPut = { put -> put() }
+      thread { phone.pairing.cancel() }.also { _ -> phone.awaitQueued() }
+    }
+    assertNull(phone.outcomeOf(watch().qr))
+    assertArrayEquals(watchHash, phone.pins.get())
+    assertEquals(listOf(true), phone.events.toList())
+  }
+
+  @Test
+  fun aCancelAfterTheSessionsEndStillReportsPaired() {
+    val call = heldAtItsEnd { phone.pairing.cancel() }
+    assertNull(call.outcome())
+    assertArrayEquals(watchHash, phone.pins.get())
+    phone.pairing.cancel()
+    assertArrayEquals(watchHash, phone.pins.get())
+    assertEquals(listOf(true), phone.events.toList())
+  }
+
+  /** The first to decide wins, a failure too. */
+  @Test
+  fun aCancelAfterTheSessionFailedReportsTheFailure() {
+    val watch = watch()
+    val call = heldAtItsEnd(Listener.qr(watchHash, ByteArray(16) { 1 }, watch.port)) { phone.pairing.cancel() }
+    assertEquals(PairFailureKind.REFUSED, call.outcome())
+  }
+
+  // Unpair.
+
+  @Test
+  fun anUnpairWhileThePinIsBeingStoredLeavesNone() {
+    val watch = watch()
+    var unpair: Thread? = null
+    phone.onPut = {
+      it()
+      unpair = thread { phone.state.unpair() }
+      phone.awaitQueued()
+    }
+    assertEquals(PairFailureKind.CANCELLED, phone.outcomeOf(watch.qr))
+    unpair!!.join()
+    assertNull(phone.pins.get())
+    assertFalse(phone.events.last())
+  }
+
+  @Test
+  fun anUnpairJustBeforeTheStoreLetsNoPinIn() {
+    withOldPin()
+    val watch = watch()
+    val go = CountDownLatch(1)
+    val storing = CountDownLatch(1)
+    watch.beforeStore = {
+      storing.countDown()
+      go.within("the watch's turn")
+    }
+    val call = phone.call(watch.qr)
+    storing.within("the watch's store")
+    // The pairing's own unpair: the state's would emit, and this thread holds the lock.
+    phone.justBeforeTheStore(go) { phone.pairing.unpair() }
+    assertEquals(PairFailureKind.CANCELLED, call.outcome())
+    assertEquals("the session must not think it paired", listOf(CloseReason.STORE_FAILED), phone.reasons.toList())
+    assertNull(phone.pins.get())
+  }
+
+  @Test
+  fun anUnpairBetweenTheStoreAndTheDriversEndIsACancel() {
+    val call = heldAtItsEnd {
+      assertArrayEquals(watchHash, phone.pins.get())
+      phone.state.unpair()
+    }
+    assertEquals(PairFailureKind.CANCELLED, call.outcome())
+    assertNull(phone.pins.get())
+    assertEquals(listOf(false, false), phone.events.toList())
+  }
+
+  /** In between, the session could store its pin after the clear. */
+  @Test
+  fun anUnpairClearsInOneStepWithTheEndOfTheAttempt() {
+    withOldPin()
+    var held = false
+    phone.onClear = {
+      held = phone.pairing.lock.isHeldByCurrentThread
+      it()
+    }
+    phone.state.unpair()
+    assertTrue(held)
+  }
+
+  @Test
+  fun anUnpairEndsTheConnectAndTheHandshake() {
+    withOldPin()
+    phone.onConnect = {
+      it()
+      phone.state.unpair()
+    }
+    assertEquals(PairFailureKind.CANCELLED, phone.outcomeOf(watch().qr))
+    assertNull(phone.pins.get())
+    phone.onConnect = { it() }
+    val silent = silent()
+    val call = phone.call(silent.qr)
+    silent.spoken.within("the phone's first bytes")
+    phone.state.unpair()
+    assertEquals(PairFailureKind.CANCELLED, call.outcome())
+    assertEquals(listOf(false, false), phone.events.toList())
+  }
+
+  @Test
+  fun anUnpairWhoseClearFailsStillEndsThePairing() {
+    withOldPin()
+    val silent = silent()
+    val call = phone.call(silent.qr)
+    silent.spoken.within("the phone's first bytes")
+    phone.onClear = { throw IOException("cannot delete the pin") }
+    assertTrue(runCatching { phone.state.unpair() }.exceptionOrNull() is IOException)
+    assertEquals(PairFailureKind.CANCELLED, call.outcome())
+    assertOldPinStays()
+  }
+
+  // The status the page hears.
+
+  @Test
+  fun aStoreThatFailsAfterItsRenameIsAFailureAndThePageHearsWhatIsStored() {
+    phone.onPut = {
+      it()
+      throw IOException("cannot sync")
+    }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertArrayEquals(watchHash, phone.pins.get())
+    assertEquals(listOf(true), phone.events.toList())
+  }
+
+  @Test
+  fun aStoreThatFailsBeforeItsRenameKeepsTheOldPin() {
+    withOldPin()
+    phone.onPut = { throw IOException("disk full") }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertArrayEquals(oldPin, phone.pins.get())
+    assertEquals(listOf(true), phone.events.toList())
+  }
+
+  /** Android's sync throws an `ErrnoException`, which is no `IOException`. */
+  private class NoIOException : Exception("a path")
+
+  @Test
+  fun aFailedSyncOfAnyClassIsAFailureAndThePageHearsWhatIsStored() {
+    phone.onSync = { throw NoIOException() }
+    assertEquals("the folder's own sync comes before the write", PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertNull(phone.pins.get())
+    phone.onSync = {}
+    withOldPin()
+    phone.onSync = { throw NoIOException() }
+    assertEquals("this one comes after the rename", PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertArrayEquals(watchHash, phone.pins.get())
+    assertEquals(listOf(false, true), phone.events.toList())
+    assertEquals(listOf(CloseReason.STORE_FAILED, CloseReason.STORE_FAILED), phone.reasons.toList())
+  }
+
+  @Test
+  fun aFailedSyncOfAStaleClearEndsThePairingBeforeAKeyIsMade() {
+    withOldPin()
+    phone.hasKey = false
+    phone.onSync = { throw NoIOException() }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertNull("the pin went before the sync", phone.pins.get())
+    assertEquals(listOf("emit false", "report"), phone.steps.toList())
+  }
+
+  @Test
+  fun anUnpairInsideTheEventMakesTheLastOneTrue() {
+    phone.onEmit = { paired ->
+      phone.onEmit = {}
+      // Another thread's unpair, whose own event comes before this one is delivered.
+      if (paired) thread { phone.state.unpair() }.join()
+    }
+    assertNull(phone.outcomeOf(watch().qr))
+    assertNull(phone.pins.get())
+    assertEquals("the unpair's, then this one's second look", listOf(true, false, false), phone.events.toList())
+  }
+
+  @Test
+  fun aPageThatCannotBeToldStillGetsItsAnswer() {
+    phone.onEmit = { throw IllegalStateException("torn down") }
+    assertNull(phone.outcomeOf(watch().qr))
+    assertArrayEquals(watchHash, phone.pins.get())
+  }
+
+  // A lost key.
+
+  @Test
+  fun anOldPinWithoutItsKeyIsClearedAndAnnouncedBeforeANewKeyIsMade() {
+    withOldPin()
+    phone.hasKey = false
+    val port = Listener {}.use { it.port }
+    assertEquals(PairFailureKind.UNREACHABLE, phone.outcomeOf(Listener.qr(watchHash, ByteArray(16), port)))
+    assertNull(phone.pins.get())
+    assertEquals(listOf("emit false", "key", "connect", "report"), phone.steps.toList())
+    assertFalse(phone.state.status().paired)
+  }
+
+  @Test
+  fun aFirstPairingHasNoStalePinToAnnounce() {
+    phone.hasKey = false
+    assertNull(phone.outcomeOf(watch().qr))
+    assertEquals(listOf(true), phone.events.toList())
+  }
+
+  @Test
+  fun aKeystoreThatCannotAnswerEndsThePairingBeforeAKeyIsMade() {
+    withOldPin()
+    phone.onAskKey = { throw KeyStoreException("busy") }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertEquals(listOf("report"), phone.steps.toList())
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aStalePinThatCannotBeClearedEndsThePairingBeforeAKeyIsMade() {
+    withOldPin()
+    phone.hasKey = false
+    phone.onClear = { throw IOException("cannot delete the pin") }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertFalse("key" in phone.steps)
+    assertArrayEquals(oldPin, phone.pins.get())
+    assertEquals(listOf(false), phone.events.toList())
+    phone.onClear = { it() }
+  }
+
+  /** The order of the locks: a status holds the pin store's monitor and asks for the key while the pairing stores its pin. */
+  @Test
+  fun aStatusThatAsksForTheKeyWhileThePinIsStoredHoldsUpNothingForGood() {
+    withOldPin()
+    val watch = watch()
+    val asked = CountDownLatch(1)
+    val go = CountDownLatch(1)
+    var looks = 0
+    val watchMay = CountDownLatch(1)
+    watch.beforeStore = { watchMay.within("the status's question") }
+    val call = phone.call(watch.qr)
+    eventually("the session") { phone.sockets.isNotEmpty() }
+    phone.onAskKey = {
+      // The second look of a status is the one under the monitor.
+      if (looks++ == 0) phone.hasKey = false else {
+        asked.countDown()
+        go.within("the key's answer")
+        phone.hasKey = true
+      }
+    }
+    val status = thread { phone.state.status() }
+    asked.within("the question under the monitor")
+    watchMay.countDown()
+    eventually("the store waiting for the monitor") { phone.pairing.lock.isLocked }
+    go.countDown()
+    assertNull(call.outcome())
+    status.join()
+    assertArrayEquals(watchHash, phone.pins.get())
+  }
+
+  // Secrets.
+
+  @Test
+  fun noTextOfAFailureHoldsWhatTheCodeHolds() {
+    val watch = watch()
+    val told = CopyOnWriteArrayList<String>()
+    phone.onConnect = { throw IOException("failed to connect to /127.0.0.1:${watch.port} with ${watch.qr}") }
+    phone.outcomeOf(watch.qr)?.let { told += it.text }
+    phone.onConnect = { it() }
+    phone.onMakeKey = { throw IllegalStateException(watch.qr) }
+    phone.outcomeOf(watch.qr)?.let { told += it.text }
+    phone.onMakeKey = {}
+    phone.newSession = { _, _, _, _, _, _, _ -> throw IllegalStateException(watch.qr) }
+    phone.outcomeOf(watch.qr)?.let { told += it.text }
+    assertEquals(listOf(PairFailureKind.UNREACHABLE.text, PairFailureKind.FAILED.text, PairFailureKind.FAILED.text), told.toList())
+    assertEquals(listOf("pairing: IOException", "pairing: IllegalStateException", "link session: IllegalStateException"), phone.logged.toList())
+  }
+
+  // Races.
+
+  @Test
+  fun aCancelAtAnyMomentLeavesAPinOnlyIfItReportsPaired() = race({ phone.pairing.cancel() }) { outcome ->
+    assertTrue("$outcome", outcome == null || outcome == PairFailureKind.CANCELLED)
+    assertEquals(outcome == null, phone.pins.get() != null)
+    assertEquals(if (outcome == null) listOf(true) else emptyList(), phone.events.toList())
+  }
+
+  @Test
+  fun anUnpairAtAnyMomentLeavesNoPinAndTheLastEventSaysSo() = race({ phone.state.unpair() }) { outcome ->
+    assertTrue("$outcome", outcome == null || outcome == PairFailureKind.CANCELLED)
+    assertNull(phone.pins.get())
+    assertEquals(false, phone.events.last())
+  }
+
+  /** A pairing, and [act] on another thread from each step on that the phone's end passes. */
+  private fun race(act: () -> Unit, check: (PairFailureKind?) -> Unit) {
+    for (step in 0 until 6) {
+      val watch = watch()
+      val together = CyclicBarrier(2)
+      val meet = { together.await(WAIT_S, TimeUnit.SECONDS).let { } }
+      fun at(n: Int) = { if (n == step) meet() }
+      phone.onMakeKey = at(0)
+      phone.onConnect = {
+        at(1)()
+        it()
+        at(2)()
+      }
+      phone.onStart = {
+        it()
+        at(3)()
+      }
+      watch.beforeStore = at(4)
+      phone.onCloseSocket = {
+        // Only the driver's close: the act may close the socket itself, and would wait here for itself.
+        if (step == 5 && Thread.currentThread().name == "link-session") {
+          phone.onCloseSocket = {}
+          meet()
+        }
+      }
+      val acting = thread {
+        meet()
+        act()
+      }
+      val outcome = phone.outcomeOf(watch.qr)
+      acting.join()
+      check(outcome)
+      phone.pins.clear()
+      phone.events.clear()
+    }
+  }
+
+  /** A call whose driver is held at the close of its socket, after the session's end, while [act] runs. */
+  private fun heldAtItsEnd(qr: String = watch().qr, act: () -> Unit): PhoneEnd.Call {
+    val closing = CountDownLatch(1)
+    val go = CountDownLatch(1)
+    phone.onCloseSocket = {
+      closing.countDown()
+      go.within("the close's turn")
+    }
+    val call = phone.call(qr)
+    closing.within("the end of the session")
+    act()
+    assertFalse(call.isOver)
+    go.countDown()
+    return call
+  }
+
+  private class Silent : AutoCloseable {
+    val spoken = CountDownLatch(1)
+    private val listener = Listener { socket: Socket ->
+      val input = socket.getInputStream()
+      while (input.read() >= 0) spoken.countDown()
+      socket.close()
+    }
+    val qr = Listener.qr(PairingKeys.watch.spkiHash(), ByteArray(16), listener.port)
+
+    override fun close() = listener.close()
+  }
+
+  /** A peer that takes the connection and every byte, and never answers. */
+  private fun silent() = opened(Silent())
+}

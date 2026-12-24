@@ -1,0 +1,276 @@
+package codes.madera.crossfog.platform
+
+import codes.madera.crossfog.link.ByteStream
+import codes.madera.crossfog.link.Clock
+import codes.madera.crossfog.link.CloseInfo
+import codes.madera.crossfog.link.CloseReason
+import codes.madera.crossfog.link.Identity
+import codes.madera.crossfog.link.LinkConfig
+import codes.madera.crossfog.link.LinkEvents
+import codes.madera.crossfog.link.PinStore
+import codes.madera.crossfog.link.QrPayload
+import codes.madera.crossfog.link.SecureSession
+import codes.madera.crossfog.link.SessionDriver
+import codes.madera.crossfog.link.Sessions
+import codes.madera.crossfog.link.TlsFailure
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/**
+ * How long each step of a pairing may take, about 50 s in all. Guesses until a real device has run it. The
+ * defaults of [LinkConfig] leave room for a 16 MiB walk, and a user is watching this.
+ */
+internal class PairingLimits(
+  val connectTimeoutMs: Int = 5_000,
+  val session: LinkConfig = LinkConfig(
+    handshakeTimeoutMs = 10_000,
+    helloTimeoutMs = 10_000,
+    confirmTimeoutMs = 10_000,
+    closeTimeoutMs = 5_000,
+  ),
+)
+
+internal typealias NewPairingSession = (ByteStream, Identity, QrPayload, PinStore, Clock, LinkConfig, LinkEvents) -> SecureSession
+
+/**
+ * Pairs with a watch that listens, one attempt at a time. [cancel], [unpair], the calling thread and the session's
+ * thread meet in one place, the attempt's outcome, which only changes under [lock]:
+ *
+ * - the first of a cancel, a failure and the session's end decides it, and a cancel no longer counts once the pin
+ *   is stored;
+ * - an [unpair] overrides any of them until the attempt has ended;
+ * - a decided attempt can store no pin.
+ *
+ * Neither end can take back what the other holds: the watch stores this phone's key first, so after a cancel or a
+ * failure it may trust this phone although this phone does not trust it (`link/README.md`, "Pairing").
+ *
+ * Lock order: [lock] first, the [pins]' monitor second. The pin store asks the Keystore while it holds its monitor
+ * ([PinStore.clearIfStale]), so [identityPresent] must not come back here. Nothing is emitted, connected or waited
+ * for under [lock], but a store that waits for its monitor makes a [cancel] wait too.
+ *
+ * @param pins the process's one pin store.
+ * @param identityPresent whether this phone's key is there; throws when the Keystore cannot say.
+ * @param identity this phone's key, made if there is none; throws when the Keystore cannot say.
+ * @param announce tells the page the link status as it is stored now.
+ * @param log gets a role and the class of what was thrown, nothing else: a connect error's text holds the watch's address.
+ */
+internal class PhonePairing(
+  private val pins: PinStore,
+  private val identityPresent: () -> Boolean,
+  private val identity: () -> Identity,
+  private val announce: () -> Unit,
+  private val log: (String) -> Unit,
+  private val limits: PairingLimits = PairingLimits(),
+  private val clock: Clock = MonotonicClock,
+  private val newSocket: () -> Socket = ::Socket,
+  private val newSession: NewPairingSession = Sessions::pairingPhone,
+  private val startDriver: (SessionDriver) -> Unit = SessionDriver::start,
+) {
+  /** Visible so that a test can hold a thread at it and see who holds it. */
+  internal val lock = ReentrantLock()
+  private var current: Attempt? = null
+
+  /**
+   * Pairs with the watch whose code is [qr], and tells [onOutcome] once how it went: null when paired. It returns when
+   * the session runs or the attempt is over, so it blocks for the Keystore and the connect, and [onOutcome] is called
+   * on this thread or on the session's. An attempt that ended has freed the slot by then, and the page has heard the
+   * status if the pin store was asked to write.
+   */
+  fun pair(qr: String, onOutcome: (PairFailureKind?) -> Unit) {
+    val payload = QrPayload.parse(qr) ?: return onOutcome(PairFailureKind.INVALID_QR)
+    if (payload.hint == BLUETOOTH_HINT) return onOutcome(PairFailureKind.NO_TRANSPORT)
+    val address = tcpAddress(payload.hint) ?: return onOutcome(PairFailureKind.INVALID_QR)
+    val attempt = Attempt(onOutcome)
+    val taken = lock.withLock {
+      if (current == null) current = attempt
+      current === attempt
+    }
+    if (!taken) return onOutcome(PairFailureKind.BUSY)
+    try {
+      attempt.start(payload, address)
+    } catch (t: Throwable) {
+      attempt.abandon(t)
+    }
+  }
+
+  /** Ends the running attempt, if any, without waiting for its end. One that has stored its pin still reports paired. */
+  fun cancel() {
+    val attempt = lock.withLock {
+      current?.also { if (!it.stored) it.decide(PairFailureKind.CANCELLED) }
+    }
+    attempt?.shut()
+  }
+
+  /**
+   * Ends the running attempt, if any, and clears the pin in one step, so an attempt cannot store its pin after the
+   * clear. Throws what the clear throws; the attempt is ended all the same.
+   */
+  fun unpair() {
+    var ended: Attempt? = null
+    try {
+      lock.withLock {
+        ended = current?.also { it.outcome = Outcome(PairFailureKind.CANCELLED) }
+        pins.clear()
+      }
+    } finally {
+      ended?.shut()
+    }
+  }
+
+  private class Outcome(val failure: PairFailureKind?)
+
+  /** Goes no further than [Attempt.abandon]: the attempt was cancelled or unpaired between two steps. */
+  private class DecidedException : Exception()
+
+  private class UnreachableException(cause: Exception) : Exception(cause)
+
+  private inner class Attempt(private val onOutcome: (PairFailureKind?) -> Unit) : LinkEvents, PinStore by pins {
+    // All but the session are read and written under the lock.
+    var outcome: Outcome? = null
+    var stored = false
+    private var writeAsked = false
+    private var socket: Socket? = null
+    private var driver: SessionDriver? = null
+
+    // Only the session's thread uses it.
+    private var session: SecureSession? = null
+
+    fun start(qr: QrPayload, address: InetSocketAddress) {
+      clearStalePin()
+      val key = identity()
+      val socket = newSocket()
+      goOn { this.socket = socket }
+      try {
+        socket.connect(address, limits.connectTimeoutMs)
+      } catch (e: Exception) {
+        throw UnreachableException(e)
+      }
+      val driver = SessionDriver(
+        socket.getInputStream(), socket.getOutputStream(), socket::shutdownOutput, socket::close,
+        clock, limits.session, log, onEnd = ::finish,
+      ) { raw -> newSession(raw, key, qr, this, clock, limits.session, this).also { session = it } }
+      // Known before it runs: a cancel from here on goes to the driver, which hears a close asked for before its start.
+      goOn { this.driver = driver }
+      // Last, because once it has returned only the driver's end may end the attempt.
+      startDriver(driver)
+    }
+
+    /**
+     * With this phone's key gone the old pin is a pairing in name only, and the key made next would make it read as a
+     * working one. Not under the lock, as it waits for the Keystore. Throws, and so ends the attempt before a key is
+     * made, when the Keystore cannot say or the clear fails.
+     */
+    private fun clearStalePin() {
+      if (pins.get() == null) return
+      var keyIsGone = false
+      try {
+        pins.clearIfStale { (!identityPresent()).also { keyIsGone = it } }
+      } finally {
+        // Also after a clear that threw: it may have removed the pin before that.
+        if (keyIsGone) announce()
+      }
+    }
+
+    /** Notes what [step] has made, so that a cancel or the cleanup finds it, and stops here if the attempt is decided. */
+    private inline fun goOn(step: () -> Unit) = lock.withLock {
+      step()
+      if (outcome != null) throw DecidedException()
+    }
+
+    /** The first to decide wins. Under the lock. */
+    fun decide(failure: PairFailureKind?) {
+      if (outcome == null) outcome = Outcome(failure)
+    }
+
+    /** Ends whatever runs, from any thread and without waiting for the end. Not under the lock: a socket's close may block. */
+    fun shut() {
+      val (driver, socket) = lock.withLock { driver to socket }
+      if (driver != null) driver.close() else close(socket)
+    }
+
+    /** The end of an attempt whose driver does not run. */
+    fun abandon(why: Throwable) {
+      val news = lock.withLock {
+        (outcome == null).also { decide(if (why is UnreachableException) PairFailureKind.UNREACHABLE else PairFailureKind.FAILED) }
+      }
+      // Not after a cancel: the connect fails then because this end closed the socket.
+      if (news) note(if (why is UnreachableException) why.cause!! else why)
+      close(lock.withLock { socket })
+      finish()
+    }
+
+    /** Frees the slot and reports. Called once: by the driver's end if the driver ran, else by [abandon]. */
+    private fun finish() {
+      val ended = lock.withLock {
+        // An end that no closedWith came before is a failure.
+        decide(PairFailureKind.FAILED)
+        current = null
+        outcome!!
+      }
+      try {
+        // Asked, and not stored: a store can fail after its rename.
+        if (lock.withLock { writeAsked }) announce()
+      } catch (t: Throwable) {
+        note(t)
+      }
+      onOutcome(ended.failure)
+    }
+
+    /**
+     * What the session stores its pin through. One step with the look at the outcome, so no pin comes after a cancel
+     * or an unpair. It throws then, because a return would end the session as paired.
+     */
+    override fun put(pin: ByteArray) = lock.withLock {
+      if (outcome != null) throw IOException("the pairing is over")
+      writeAsked = true
+      pins.put(pin)
+      stored = true
+    }
+
+    override fun ready() = Unit
+
+    override fun closed(reason: CloseReason, itemId: String?) = Unit
+
+    /** Notes how the session ended. The last message may still be in the driver's queue, so nothing is reported yet. */
+    override fun closedWith(info: CloseInfo) {
+      val failure = when (info.reason) {
+        CloseReason.PAIRING_COMPLETE -> null
+        CloseReason.PAIRING_REFUSED -> PairFailureKind.REFUSED
+        CloseReason.TIMEOUT -> PairFailureKind.TIMEOUT
+        else -> if (session?.failure == TlsFailure.PIN) PairFailureKind.WRONG_WATCH else PairFailureKind.FAILED
+      }
+      lock.withLock { decide(failure) }
+    }
+
+    private fun close(socket: Socket?) {
+      try {
+        socket?.close()
+      } catch (e: Exception) {
+        note(e)
+      }
+    }
+
+    private fun note(t: Throwable) = log("pairing: ${t.javaClass.simpleName}")
+  }
+
+  private object MonotonicClock : Clock {
+    override fun nowMillis() = System.nanoTime() / 1_000_000
+  }
+
+  private companion object {
+    const val BLUETOOTH_HINT = "rfcomm"
+
+    /** The address of a `tcp:` hint whose shape [QrPayload] has checked, or null for a number out of range. Made from the four bytes, so no name is ever looked up. */
+    fun tcpAddress(hint: String): InetSocketAddress? {
+      val (host, portText) = hint.removePrefix("tcp:").split(':')
+      val octets = host.split('.').map { it.toInt() }
+      val port = portText.toInt()
+      if (octets.any { it > 255 } || port !in 1..65_535) return null
+      return InetSocketAddress(InetAddress.getByAddress(ByteArray(4) { octets[it].toByte() }), port)
+    }
+  }
+}
