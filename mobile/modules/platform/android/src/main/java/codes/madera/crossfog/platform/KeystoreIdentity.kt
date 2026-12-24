@@ -31,10 +31,14 @@ internal class KeystoreIdentity private constructor(
      */
     fun exists(alias: String = Keys.LINK_IDENTITY_ALIAS): Boolean = keyStore().getKey(alias, null) != null
 
-    /** The identity under [alias], made on first use; a second call returns the same key. */
+    /**
+     * The identity under [alias], made on first use; a second call returns the same key. Throws, and makes nothing,
+     * when the Keystore fails. Like [exists] it asks for the key itself, and on Android 10 and 11 it has the same limit:
+     * a Keystore that cannot be reached there reads as one without the key.
+     */
     fun loadOrCreate(alias: String = Keys.LINK_IDENTITY_ALIAS): Identity {
       val store = keyStore()
-      if (!store.containsAlias(alias)) generate(alias)
+      if (store.getKey(alias, null) == null) generate(alias)
       val chain = store.getCertificateChain(alias)?.map { it as X509Certificate }
         ?: throw IllegalStateException("the link identity has no certificate")
       val key = store.getKey(alias, null) as? PrivateKey ?: throw IllegalStateException("the link identity has no key")
