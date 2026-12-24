@@ -91,25 +91,27 @@ internal class WatchClock : Clock {
 internal class Listener(private val serve: (Socket) -> Unit) : AutoCloseable {
   private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
   private val open = CopyOnWriteArrayList<Socket>()
+  @Volatile private var closing = false
   val port = server.localPort
   private val acceptor = thread(name = "test-listener") {
     while (true) {
-      val socket = try {
-        server.accept()
-      } catch (e: java.io.IOException) {
-        break
-      }
+      val socket = server.accept()
       open += socket
+      if (closing) break
       // A peer cut off by the test is no failure of its own.
       runCatching { serve(socket) }
     }
   }
 
   override fun close() {
-    server.close()
+    closing = true
     open.forEach { it.close() }
+    // Ends the accept. Closing the server under it instead can hang in the kernel on macOS, with no limit.
+    Socket(server.inetAddress, port).close()
     acceptor.join(TimeUnit.SECONDS.toMillis(WAIT_S))
     assertFalse("the listener still runs", acceptor.isAlive)
+    open.forEach { it.close() }
+    server.close()
   }
 
   companion object {
