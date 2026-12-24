@@ -211,8 +211,12 @@ internal class ListenerEnd(
 
         override fun closedWith(info: CloseInfo) {
           seen.info = info
-          seen.closed.countDown()
-          events.closedWith(info)
+          try {
+            events.closedWith(info)
+          } finally {
+            // Last, so that a test that waits for it can look at what the ledger did.
+            seen.closed.countDown()
+          }
         }
       })
     },
@@ -247,6 +251,8 @@ internal class ListenerEnd(
     return sessions[index]
   }
 
+  val readySessions get() = sessions.count { it.ready.count == 0L }
+
   fun event(name: String, id: String) = eventually("$name of an item") { (name to id) in emitted }
 
   /** Until the accept thread waits for a stranger's place, or in its pause. */
@@ -266,6 +272,8 @@ internal class ListenerEnd(
     assertTrue("the server socket is open", server.isClosed)
     assertEquals("open sockets", 0, accepted.count { !it.isClosed })
     assertEquals("called under the lock", emptyList<String>(), underLock.toList())
+    // Whatever else let the test pass, a hook that ran out of its time was not held as long as the test says.
+    assertEquals("hooks that were let go by the time limit", 0, logged.count { "AssertionError" in it })
     assertClassesOnly("listener", logged, listOf("link session: ended with something unsent"))
   }
 }
@@ -296,7 +304,6 @@ internal class WatchEnd(
   identity: Identity = PairingKeys.watch,
   vanishAt: Long = Long.MAX_VALUE,
 ) : AutoCloseable {
-  val ready = CountDownLatch(1)
   val vanished = CountDownLatch(1)
   private val ended = CountDownLatch(1)
   private val released = CountDownLatch(1)
@@ -319,15 +326,13 @@ internal class WatchEnd(
   ) { raw ->
     val pins = PhoneLinkStandIn(PairingKeys.phone.spkiHash())
     Sessions.normalWatch(raw, identity, pins, stores, stores, clock, PATIENT.session, object : LinkEvents {
-      override fun ready() = ready.countDown()
+      override fun ready() = Unit
 
       override fun closed(reason: CloseReason, itemId: String?) {
         closed += reason
       }
     })
   }.apply { start() }
-
-  fun awaitReady() = also { ready.within("the watch's ready") }
 
   /** Ends the session from the watch's side. */
   fun hangUp() = driver.close()

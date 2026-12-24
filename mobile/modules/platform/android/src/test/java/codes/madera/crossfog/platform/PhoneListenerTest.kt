@@ -52,6 +52,12 @@ class PhoneListenerTest {
   private fun watch(stores: WatchStores = this.stores, vanishAt: Long = Long.MAX_VALUE) =
     WatchEnd(phone, stores, vanishAt = vanishAt).also(opened::add)
 
+  /** A watch whose session is ready on the phone, which can come after the watch's own ready. */
+  private fun readyWatch(): WatchEnd {
+    val before = phone.readySessions
+    return watch().also { eventually("the phone's ready") { phone.readySessions > before } }
+  }
+
   /** A host that connects and says nothing. */
   private fun silentHost() = phone.connect().also(opened::add)
 
@@ -120,7 +126,7 @@ class PhoneListenerTest {
     phone.start()
     stores.refused += ROUTE_A
     phone.queue(ROUTE_A)
-    val watch = watch().awaitReady()
+    val watch = readyWatch()
     phone.event("routeSetAside", ROUTE_A)
     assertFalse(phone.isQueued(ROUTE_A))
     assertServed(ROUTE_B)
@@ -139,6 +145,7 @@ class PhoneListenerTest {
     watch()
     assertEquals(CloseReason.STORE_FAILED, phone.session(0).reason())
     assertTrue(phone.isQueued(ROUTE_A))
+    assertTrue("the ledger heard of the close", phone.ledgerTexts.any { ROUTE_A in it })
   }
 
   // The newest watch wins.
@@ -170,8 +177,7 @@ class PhoneListenerTest {
     val stale = WatchStores()
     val first = watch(stale)
     there.within("the first one's ready")
-    watch()
-    phone.session(1).ready.within("the second one's ready")
+    readyWatch()
     phone.queue(ROUTE_A)
     go.countDown()
     assertEquals(CloseReason.LOCAL, phone.session(0).reason())
@@ -187,7 +193,7 @@ class PhoneListenerTest {
   @Test
   fun aConnectionThatTurnsReadyAfterItWasToldToCloseReplacesNothing() {
     phone.start()
-    watch().awaitReady()
+    readyWatch()
     val (there, go) = holdNextReady()
     val late = watch(WatchStores())
     there.within("the late one's ready")
@@ -248,7 +254,7 @@ class PhoneListenerTest {
   @Test
   fun aHostWithAnotherKeyAndASilentOneLeaveTheReadySessionAlone() {
     phone.start()
-    watch().awaitReady()
+    readyWatch()
     silentHost()
     val stranger = WatchEnd(phone, WatchStores(), PairingKeys.other).also(opened::add)
     assertEquals(CloseReason.TLS_REFUSED, stranger.reason())
@@ -277,7 +283,7 @@ class PhoneListenerTest {
     assertEquals("a driver too many at a start", emptyList<String>(), phone.logged.filter { "AssertionError" in it })
     eventually("three drivers") { threads("link-session") == PhoneListener.MAX_STRANGERS }
     assertEquals("the newest stay", List(3) { false }, phone.accepted.takeLast(3).map { it.isClosed })
-    watch().awaitReady()
+    readyWatch()
     assertServed()
   }
 
@@ -286,14 +292,27 @@ class PhoneListenerTest {
   @Test
   fun theReadySessionTakesNoStrangersPlaceAndIsNotTheOneToGo() {
     withAClockThatStandsStill()
-    watch().awaitReady()
+    readyWatch()
     repeat(3) { silentHost() }
     phone.awaitStarts(4)
     assertEquals(List(4) { false }, phone.accepted.map { it.isClosed })
     silentHost()
     phone.awaitStarts(5)
     assertEquals("only the oldest stranger went", listOf(false, true, false, false, false), phone.accepted.map { it.isClosed })
+    assertEquals("this end's own doing, not a failure of the link", CloseReason.LOCAL, phone.session(1).reason())
     assertServed()
+  }
+
+  /** Its session is over, but its driver waits for the end of the stream, with its threads and its socket. */
+  @Test
+  fun aHostThatWasRefusedAndStaysKeepsItsPlaceUntilItsDriverHasEnded() {
+    withAClockThatStandsStill()
+    repeat(3) { silentHost().getOutputStream().write(ByteArray(64) { 'x'.code.toByte() }) }
+    repeat(3) { assertEquals(CloseReason.TLS_FAILED, phone.session(it).reason()) }
+    assertEquals(List(3) { false }, phone.accepted.map { it.isClosed })
+    silentHost()
+    phone.awaitStarts(4)
+    assertEquals("the oldest went", listOf(true, false, false, false), phone.accepted.map { it.isClosed })
   }
 
   // The key.
@@ -304,7 +323,7 @@ class PhoneListenerTest {
     val (there, go) = holdNextLoads(1)
     silentHost()
     there.within("the first load")
-    watch().awaitReady()
+    readyWatch()
     assertServed()
     go.countDown()
   }
@@ -353,7 +372,7 @@ class PhoneListenerTest {
     }
     silentHost()
     eventually("the end of the first connection") { phone.accepted.firstOrNull()?.isClosed == true }
-    watch().awaitReady()
+    readyWatch()
     assertServed()
     assertEquals(listOf("link session: KeyStoreException"), phone.logged.toList())
   }
@@ -376,7 +395,7 @@ class PhoneListenerTest {
     phone.awaitStarts(4 + 4 + 3)
     assertEquals("all three have a place", List(3) { false }, phone.accepted.takeLast(3).map { it.isClosed })
     assertEquals(List(8) { "listener: OutOfMemoryError" } + List(4) { "link session: OutOfMemoryError" }, phone.logged.toList())
-    watch().awaitReady()
+    readyWatch()
     assertServed()
   }
 
@@ -389,7 +408,7 @@ class PhoneListenerTest {
     // Not even the log may end it.
     phone.onLog = { throw IllegalStateException("no log") }
     phone.start()
-    watch().awaitReady()
+    readyWatch()
     assertServed()
     assertEquals(listOf("listener: IOException", "listener: OutOfMemoryError", "listener: IOException"), phone.logged.toList())
   }
@@ -409,7 +428,7 @@ class PhoneListenerTest {
   @Test
   fun aServerSocketClosedByAnotherEndsTheListenerOnceItsSessionHasEnded() {
     phone.start()
-    val watch = watch().awaitReady()
+    val watch = readyWatch()
     phone.server.close()
     eventually("the end of the accept thread") { threads("link-listener") == 0 }
     assertServed()
@@ -440,8 +459,7 @@ class PhoneListenerTest {
   @Test
   fun aStopInASessionClosesItInOrder() {
     phone.start()
-    val watch = watch().awaitReady()
-    phone.session(0).ready.within("the phone's ready")
+    val watch = readyWatch()
     phone.listener.stop()
     assertEquals("the watch hears a close, not a cut", CloseReason.PEER_CLOSED, watch.reason())
     assertEquals(CloseReason.LOCAL, phone.session(0).reason())
