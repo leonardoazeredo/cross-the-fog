@@ -20,6 +20,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -46,6 +47,7 @@ class PhoneLinkStoresTest {
   private val ledgerStore = MemoryLedger()
   private val saved = mutableListOf<Pair<String, String>>()
   private val staged = mutableListOf<String>()
+  private val logged = mutableListOf<String>()
 
   private fun outboxStore() = StagingStore(outboxDir, key, StoreKind.OUTBOX, {})
   private fun stagingStore() = StagingStore(stagingDir, key, StoreKind.STAGING, {})
@@ -53,7 +55,7 @@ class PhoneLinkStoresTest {
   private fun setAsides() = SetAsideCounts(File(tmp.root, "link"), {})
 
   private fun routes(store: StagingStore = outboxStore(), ledger: ItemLedger = ledger()) =
-    OutboxRoutes(store, ledger, setAsides(), {}) { id, rev -> saved += id to rev }
+    OutboxRoutes(store, ledger, setAsides(), { logged += it }) { id, rev -> saved += id to rev }
 
   private fun routeJson(id: String, gpx: String = "<gpx/>") =
     """{"routeId":"$id","name":"Route","createdAt":"2026-11-16T10:00:00Z","gpx":"$gpx"}""".toByteArray()
@@ -195,6 +197,44 @@ class PhoneLinkStoresTest {
     val revision = r.nextQueued()!!.revision
     StagingStore(outboxDir, SecretKeySpec(ByteArray(32) { 9 }, "AES"), StoreKind.OUTBOX, {}).stage(a, routeJson(a))
     assertFalse(r.markDelivered(a, revision))
+    assertTrue(saved.isEmpty())
+  }
+
+  /** The outbox folder cannot be searched, so whether a file is in it cannot be told. */
+  private fun <T> whileNothingCanBeLookedUp(block: () -> T): T {
+    assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+    check(outboxDir.setExecutable(false))
+    try {
+      return block()
+    } finally {
+      outboxDir.setExecutable(true)
+    }
+  }
+
+  // Throwing instead would count a route the watch has as one that keeps failing to send.
+  @Test
+  fun aConfirmedRouteWhoseFileCannotBeReadIsNotMarkedDeliveredAndDoesNotThrow() {
+    assumeFalse("root reads any file", System.getProperty("user.name") == "root")
+    val r = routes()
+    r.queue(a, routeJson(a))
+    val revision = r.nextQueued()!!.revision
+    val file = File(outboxDir, "$a.bin")
+    check(file.setReadable(false))
+    try {
+      assertFalse(r.markDelivered(a, revision))
+    } finally {
+      file.setReadable(true)
+    }
+    assertTrue(saved.isEmpty())
+    assertEquals(listOf("confirmed route not read: FileNotFoundException"), logged)
+  }
+
+  @Test
+  fun aConfirmedRouteThatCannotBeLookedUpIsNotMarkedDelivered() {
+    val r = routes()
+    r.queue(a, routeJson(a))
+    val revision = r.nextQueued()!!.revision
+    whileNothingCanBeLookedUp { assertFalse(r.markDelivered(a, revision)) }
     assertTrue(saved.isEmpty())
   }
 
@@ -405,6 +445,24 @@ class PhoneLinkStoresTest {
   }
 
   @Test
+  fun aRouteTheLedgerGivesUpThatCannotBeLookedUpIsNotOfferedAgain() {
+    val l = ledger()
+    val r = routes(ledger = l)
+    val asides = mutableListOf<Pair<String, String?>>()
+    val events = LedgerEvents(l, r) { id, revision -> asides += id to revision }
+    r.queue(a, routeJson(a))
+    whileNothingCanBeLookedUp {
+      repeat(3) {
+        events.closedWith(CloseInfo(CloseReason.STORE_FAILED, ItemRef(ItemKind.ROUTE, a), ItemRef(ItemKind.ROUTE, a)))
+      }
+    }
+    assertNull(r.nextQueued())
+    assertEquals(3, setAsides().of(a))
+    assertEquals(listOf<Pair<String, String?>>(a to null), asides)
+    assertTrue("still in the queue's folder", File(outboxDir, "$a.bin").isFile)
+  }
+
+  @Test
   fun aDemotionAnnouncesNothingAndKeepsTheRouteQueued() {
     val l = ledger()
     val r = routes(ledger = l)
@@ -490,6 +548,24 @@ class PhoneLinkStoresTest {
     assertThrows(java.io.IOException::class.java) {
       events.itemRefused(Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, "0".repeat(64)))
     }
+  }
+
+  @Test
+  fun aRefusedRouteThatCannotBeLookedUpIsGivenUpAtTheThirdFailure() {
+    val l = ledger()
+    val r = routes(ledger = l)
+    val asides = mutableListOf<Pair<String, String?>>()
+    val events = LedgerEvents(l, r) { id, revision -> asides += id to revision }
+    r.queue(a, routeJson(a))
+    val revision = r.nextQueued()!!.revision
+    val refusal = Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, revision)
+    whileNothingCanBeLookedUp {
+      repeat(2) { assertThrows(java.io.IOException::class.java) { events.itemRefused(refusal) } }
+      assertTrue(asides.isEmpty())
+      events.itemRefused(refusal)
+    }
+    assertEquals(listOf<Pair<String, String?>>(a to revision), asides)
+    assertNull(r.nextQueued())
   }
 
   @Test
