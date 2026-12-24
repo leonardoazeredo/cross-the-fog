@@ -458,16 +458,34 @@ class KeysTest {
   }
 
   @Test
-  fun aKeystoreThatFailsWithNoKeyFileMakesNoKey() {
+  fun aKeystoreThatFailsWithNoKeyFileGivesNoStateAndMakesNoKey() {
     val reads = Reads().apply { mode = Reads.Mode.BUSY }
     val keys = keysWith(reads)
-    assertEquals(KeyState.LOST, keys.keyPresence())
-    assertThrows(KeyLostException::class.java) { keys.databaseKey() }
-    val e = assertThrows(IllegalStateException::class.java) { keys.resetKeys() }
-    assertEquals("the old database key could not be dropped", e.message)
+    val calls = mapOf<String, () -> Unit>(
+      "keyPresence" to { keys.keyPresence() },
+      "keyState" to { keys.keyState() },
+      "databaseKey" to { keys.databaseKey() },
+      "resetKeys" to { keys.resetKeys() },
+      "replaceLostDatabaseKey" to { keys.replaceLostDatabaseKey(ByteArray(32)) },
+    )
+    for ((name, call) in calls) assertThrows(name, java.security.UnrecoverableKeyException::class.java) { call() }
     assertFalse(aliasPresent())
     reads.mode = Reads.Mode.REAL
     assertEquals(KeyState.FRESH, keys.keyState())
+  }
+
+  @Test
+  fun aResetWhoseLastLookFailsKeepsTheFailureToDropTheEntry() {
+    val reads = Reads()
+    val drop = java.security.KeyStoreException("cannot drop")
+    val keys = Keys(context, sqliteDir, readKek = reads::read) {
+      reads.mode = Reads.Mode.BUSY
+      throw drop
+    }
+    keys.databaseKey()
+    reads.mode = Reads.Mode.NO_KEY
+    val e = assertThrows(java.security.UnrecoverableKeyException::class.java) { keys.resetKeys() }
+    assertSame(drop, e.suppressed.single())
   }
 
   private fun sealedUnder(key: javax.crypto.SecretKey) = KeyWrap(key, "id").wrap(byteArrayOf(1, 2, 3))
@@ -483,16 +501,35 @@ class KeysTest {
     File(sqliteDir, "waiting.bin").writeBytes(blob)
     reads.mode = Reads.Mode.NO_KEY_ONCE
     reads.looks = 0
-    val took = millisOf { keys.stagingKey(listOf(sqliteDir)) }
+    keys.stagingKey(listOf(sqliteDir))
     assertEquals(2, reads.looks)
-    assertTrue("a pause between the looks, not $took ms", took >= 200)
     assertTrue(opens(keys, blob))
   }
 
-  private fun millisOf(block: () -> Unit): Long {
-    val start = System.nanoTime()
-    block()
-    return (System.nanoTime() - start) / 1_000_000
+  /** Whether [block] sleeps on this thread, with no clock: a sleep of an interrupted thread throws at once. */
+  private fun sleeps(block: () -> Unit): Boolean {
+    Thread.currentThread().interrupt()
+    return try {
+      block()
+      false
+    } catch (e: InterruptedException) {
+      true
+    } finally {
+      Thread.interrupted()
+    }
+  }
+
+  @Test
+  fun offTheMainThreadAPauseComesBeforeTheSecondLook() {
+    val reads = Reads()
+    val keys = keysWith(reads)
+    val blob = sealedUnder(keys.stagingKey())
+    File(sqliteDir, "waiting.bin").writeBytes(blob)
+    reads.mode = Reads.Mode.NO_KEY_ONCE
+    reads.looks = 0
+    assertTrue(sleeps { keys.stagingKey(listOf(sqliteDir)) })
+    assertEquals(1, reads.looks)
+    assertTrue("a pause that is cut short makes no key", opens(keys, blob))
   }
 
   @Test
@@ -503,10 +540,10 @@ class KeysTest {
     File(sqliteDir, "waiting.bin").writeBytes(blob)
     reads.mode = Reads.Mode.NO_KEY_ONCE
     reads.looks = 0
-    var took = 0L
-    InstrumentationRegistry.getInstrumentation().runOnMainSync { took = millisOf { keys.stagingKey(listOf(sqliteDir)) } }
+    var slept = true
+    InstrumentationRegistry.getInstrumentation().runOnMainSync { slept = sleeps { keys.stagingKey(listOf(sqliteDir)) } }
+    assertFalse(slept)
     assertEquals(2, reads.looks)
-    assertTrue("no pause, so not $took ms", took < 200)
     assertTrue(opens(keys, blob))
   }
 

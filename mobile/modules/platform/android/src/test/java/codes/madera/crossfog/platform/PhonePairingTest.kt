@@ -750,6 +750,15 @@ class PhonePairingTest {
   }
 
   @Test
+  fun aPinThatCannotBeLookedUpMakesNoNewKeyAndStays() {
+    withOldPin()
+    phone.onLoad = { throw IllegalStateException("the link identity has no certificate") }
+    whileNotSearchable(File(phone.dir, "link")) { assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr)) }
+    assertEquals(listOf("report"), phone.steps.toList())
+    assertOldPinStays()
+  }
+
+  @Test
   fun aStalePinThatCannotBeClearedEndsThePairingBeforeAKeyIsMade() {
     withOldPin()
     phone.hasKey = false

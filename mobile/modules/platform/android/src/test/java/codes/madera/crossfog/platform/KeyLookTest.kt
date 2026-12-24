@@ -1,15 +1,17 @@
 package codes.madera.crossfog.platform
 
+import java.security.KeyStore
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
-/** What a look for a Keystore key that finds it, finds none or fails leads to: [presenceOf] and [findOrMakeStagingKey]. */
+/** What a look for a Keystore key that finds it, finds none or fails leads to: [existingKey], [presenceOf] and [findOrMakeStagingKey]. */
 class KeyLookTest {
   private val key = SecretKeySpec(ByteArray(32), "AES")
   private val made = SecretKeySpec(ByteArray(32) { 1 }, "AES")
@@ -27,8 +29,24 @@ class KeyLookTest {
   fun aKeystoreThatFailsIsNotAKeyThatIsGone() {
     for (failure in listOf(UnrecoverableKeyException("busy"), ProviderException("busy"))) {
       assertEquals(KeyState.EXISTING, presenceOf(file = true) { throw failure })
-      assertEquals("no file, so no database key either way", KeyState.LOST, presenceOf(file = false) { throw failure })
     }
+  }
+
+  @Test
+  fun withNoFileAKeystoreThatFailsGivesNoState() {
+    for (failure in listOf(UnrecoverableKeyException("busy"), ProviderException("busy"))) {
+      assertSame(failure, assertThrows(Exception::class.java) { presenceOf(file = false) { throw failure } })
+    }
+  }
+
+  private fun lookedUp(answer: () -> SecretKey?) =
+    withKeystore(answer) { existingKey(KeyStore.getInstance("AndroidKeyStore").apply { load(null) }, "alias") }
+
+  @Test
+  fun aLookIsAnsweredByTheKeyItselfSoAFailureIsNotAnAbsentKey() {
+    assertSame(key, lookedUp { key })
+    assertNull(lookedUp { null })
+    assertThrows(UnrecoverableKeyException::class.java) { lookedUp { throw UnrecoverableKeyException("busy") } }
   }
 
   @Test
