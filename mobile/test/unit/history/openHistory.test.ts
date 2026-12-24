@@ -241,6 +241,21 @@ describe("openHistory", () => {
     expect(d.openDriver).not.toHaveBeenCalled();
   });
 
+  // What the native side answers when the Keystore fails and there is no key file.
+  for (const exists of [true, false]) {
+    it(`passes a failed look for the key halves on, ${exists ? "with" : "without"} a database file`, async () => {
+      const d = deps({
+        databaseExists: () => exists,
+        keyPresence: async () => {
+          throw new Error("keystore busy");
+        },
+      });
+      await expect(openHistory(d)).rejects.toThrow("keystore busy");
+      expect(d.resetKeys).not.toHaveBeenCalled();
+      expect(d.openDriver).not.toHaveBeenCalled();
+    });
+  }
+
   it("passes other key errors on without asking the state", async () => {
     const d = deps({
       getDatabaseKeyHex: async () => {

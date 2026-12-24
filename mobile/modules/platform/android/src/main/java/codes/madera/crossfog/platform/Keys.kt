@@ -41,9 +41,11 @@ enum class KeyLoss { MAY_RECOVER, ABSENT, PERMANENT }
 class KeyRefusedException(message: String) : IllegalStateException(message)
 
 /**
- * FRESH: neither the Keystore key nor the file. LOST: exactly one of them. UNREADABLE: both, but the key can never be read (bad tag, invalidated
- * Keystore key, wrong length). EXISTING: both, and a read just now did not fail for good (a later
- * one may still fail, e.g. on a busy Keystore).
+ * FRESH: neither the Keystore key nor the file. LOST: exactly one of them. UNREADABLE: both, but the
+ * key can never be read (bad tag, invalidated Keystore key, wrong length). EXISTING: both, and a read
+ * just now did not fail for good (a later one may still fail, e.g. on a busy Keystore); also the file
+ * beside a Keystore that failed when asked for its key. With no file such a Keystore gives no state: the
+ * failure goes out.
  */
 enum class KeyState(val wire: String) {
   FRESH("fresh"),
@@ -84,9 +86,10 @@ class Keys(
    * EXISTING, which may still be unreadable. A caller that is about to read the key anyway uses
    * this and asks `keyState()` only when that read fails, so a start unwraps the key once.
    *
-   * A Keystore that fails counts as one that has its key, so beside the file it reads EXISTING and the read of the
-   * key says what is wrong. On Android 10 and 11 that is not certain: `getKey` answers null there also when its lookup
-   * fails, which cannot be told from a key that is gone, so such a moment still reads LOST. From 12 on it throws.
+   * A Keystore that fails has not said that its key is gone. Beside the file that reads EXISTING, and the read of the
+   * key says what is wrong; with no file the failure goes out, here and from `keyState()` and `databaseKey()`. On
+   * Android 10 and 11 that is not certain: `getKey` answers null there also when its lookup fails, which cannot be told
+   * from a key that is gone, so such a moment still reads LOST beside the file and FRESH without it. From 12 on it throws.
    */
   fun keyPresence(): KeyState = synchronized(LOCK) { presence() }
 
@@ -111,7 +114,8 @@ class Keys(
    * builds the new database with `dek` first, so a failed build never costs the old key. The old
    * Keystore key and file go before `dek` is stored, so a failure in between leaves no usable key:
    * the state reads as lost or fresh, never existing, and openHistory treats both as a lost key while
-   * the database file exists.
+   * the database file exists. When the Keystore cannot say which state it is, that failure goes out and nothing
+   * is dropped.
    */
   fun replaceLostDatabaseKey(dek: ByteArray): Unit = synchronized(LOCK) {
     require(dek.size == DATABASE_KEY_BYTES) { "database key has the wrong length" }
@@ -130,8 +134,8 @@ class Keys(
    * Drops a lost or unreadable database key so the next `databaseKey()` mints a new one. Refuses
    * while a database file exists, which only the old key may open, and refuses a key that still
    * works or may work on a later read. A fresh state is accepted and only loses a stray `.new` file.
-   * Throws when the Keystore key or its file survives, since the state would then not read fresh;
-   * JS gets that as an unavailable key.
+   * Throws when the Keystore key or its file survives, or when the Keystore cannot say so, since the
+   * state would then not read fresh; JS gets that as an unavailable key.
    */
   fun resetKeys(): Unit = synchronized(LOCK) {
     refuseUnless(DATABASE_FILES.none { File(sqliteDir, it).exists() }) { "a database file exists" }
@@ -140,7 +144,14 @@ class Keys(
       "the database key is in the existing state"
     }
     val dropFailure = discardDatabaseKey()
-    if (presence() != KeyState.FRESH) {
+    val left = try {
+      presence()
+    } catch (e: Exception) {
+      // The same Keystore's failure to drop the entry may be the one that tells more.
+      if (dropFailure != null) e.addSuppressed(dropFailure)
+      throw e
+    }
+    if (left != KeyState.FRESH) {
       throw IllegalStateException("the old database key could not be dropped", dropFailure)
     }
   }
@@ -171,9 +182,9 @@ class Keys(
    * so with a `.bin` waiting it is asked twice, a pause apart. That makes the window smaller and does not close it: a
    * Keystore that fails at both looks and works again right after still loses those items.
    *
-   * The pause holds the lock, so every other call on a key waits for it, and so do the callers of a store or a link
-   * that is being made with this key. On the main thread there is no pause, only the second look; the module's own
-   * calls run on Expo's queue and `Dispatchers.IO`, never there.
+   * The pause holds the lock, so every other call of this class waits for it (the link's identity takes no part in
+   * the lock), and so do the callers of a store or a link that is being made with this key. On the main thread there is
+   * no pause, only the second look; the module's own calls run on Expo's queue and `Dispatchers.IO`, never there.
    */
   fun stagingKey(sealedDirs: List<File> = emptyList()): SecretKey = synchronized(LOCK) {
     findOrMakeStagingKey(
@@ -232,10 +243,8 @@ class Keys(
     return unwrapDatabaseKey(kek, KEK_ALIAS, databaseKeyFile.readBytes())
   }
 
-  private fun look(alias: String): SecretKey? = (readKek ?: ::existingKey)(alias)
-
-  // Not containsAlias: that answers false for a Keystore that fails, as for a key that is not there.
-  private fun existingKey(alias: String): SecretKey? = keyStore.getKey(alias, null) as SecretKey?
+  private fun look(alias: String): SecretKey? =
+    if (readKek != null) readKek(alias) else existingKey(keyStore, alias)
 
   private fun generateKey(alias: String): SecretKey {
     // No user authentication and no StrongBox: a biometric change must not brick the database,
@@ -277,14 +286,23 @@ private inline fun refuseUnless(allowed: Boolean, message: () -> String) {
 private val KeyState.replaceable get() = this == KeyState.LOST || this == KeyState.UNREADABLE
 
 /**
+ * The key under `alias`, null when there is none; throws when the Keystore fails. Not `containsAlias`: that answers
+ * false for a Keystore that fails, as for a key that is not there.
+ */
+internal fun existingKey(store: KeyStore, alias: String): SecretKey? = store.getKey(alias, null) as SecretKey?
+
+/**
  * Which halves are there, from whether the `file` is and one `read` of the Keystore key. Only a null from `read` says
- * that its half is gone: a failure is a Keystore that cannot say, and "gone" would let a good key be replaced. An
- * `Error` (out of memory) goes out.
+ * that its half is gone: a failure is a Keystore that cannot say. Beside the file it counts as there, since "gone" would
+ * let a good key be replaced. With no file it goes out: neither FRESH nor LOST is known to be true, and a restore that
+ * took it for LOST would swap its file in for a key that the same Keystore then cannot keep. An `Error` (out of memory)
+ * always goes out.
  */
 internal fun presenceOf(file: Boolean, read: () -> SecretKey?): KeyState {
   val key = try {
     read() != null
   } catch (e: Exception) {
+    if (!file) throw e
     true
   }
   return when {

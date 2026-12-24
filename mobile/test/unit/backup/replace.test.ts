@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBackupFlow } from "../../../src/backup/backup.js";
@@ -13,6 +13,8 @@ import {
   recoverInterruptedReplace,
 } from "../../../src/backup/replace.js";
 import { checkedKeyHex } from "../../../src/db/keyHex.js";
+import { type HistoryDatabase, openHistory } from "../../../src/db/openHistory.js";
+import { migrate } from "../../../src/db/schema.js";
 import { createActivityStore } from "../../../src/history/activityStore.js";
 import { createHarness, type Harness } from "../../support/backupHarness.js";
 import { createNodeSqliteDriver, openNodeBackup } from "../../support/nodeSqliteDriver.js";
@@ -579,6 +581,26 @@ describe("database replacer", () => {
     ]);
   });
 
+  it("keeps the live file when the swap cannot ask whether there is one", async () => {
+    await createActivityStore(target.db).add(
+      activity({ id: "33333333-3333-4333-8333-333333333333" }),
+    );
+    const deps = target.replacerDeps();
+    const files = {
+      ...target.files,
+      exists(name: string) {
+        if (name === LIVE_DB) throw new Error("cannot look");
+        return target.files.exists(name);
+      },
+    };
+    await expect(createDatabaseReplacer({ ...deps, files })(await openedBackup())).rejects.toThrow(
+      "cannot look",
+    );
+    expect((await createActivityStore(target.db).list()).map((a) => a.id)).toEqual([
+      "33333333-3333-4333-8333-333333333333",
+    ]);
+  });
+
   it("refuses a restored database that does not match the backup", async () => {
     await createActivityStore(target.db).add(
       activity({ id: "33333333-3333-4333-8333-333333333333" }),
@@ -621,6 +643,148 @@ describe("database replacer", () => {
     expect((await createActivityStore(target.db).list()).map((a) => a.id)).toEqual([
       "33333333-3333-4333-8333-333333333333",
     ]);
+  });
+
+  describe("on a phone with no history", () => {
+    const onDisk = () => readdirSync(join(target.dir, "SQLite"));
+    /** What was on disk at each start the replacer made. */
+    let atStart: string[][];
+
+    beforeEach(async () => {
+      atStart = [];
+      await target.db.close();
+      for (const name of onDisk()) target.files.remove(name);
+    });
+
+    /** Closes only what a start has opened, as the app does. */
+    function withoutHistory(deps: ReplaceDeps): ReplaceDeps {
+      let open = false;
+      return {
+        ...deps,
+        closeLive: async () => {
+          if (open) await deps.closeLive();
+          open = false;
+        },
+        reopen: async () => {
+          atStart.push(onDisk());
+          await deps.reopen();
+          open = true;
+        },
+      };
+    }
+
+    it("removes the new file when its key cannot be kept, so the next start is ready and empty", async () => {
+      let state: "lost" | "existing" = "lost";
+      const starts: HistoryDatabase[] = [];
+      const { deps } = lostKeyDeps({
+        replaceLostDatabaseKey: async () => {
+          throw new Error("keystore refused");
+        },
+        // A start as the app makes one, over a Keystore key without its file.
+        reopen: async () => {
+          starts.push(
+            await openHistory({
+              keyPresence: async () => state,
+              keyState: async () => state,
+              getDatabaseKeyHex: async () => {
+                if (state === "lost") throw lost;
+                return checkedKeyHex("ab".repeat(32));
+              },
+              databaseExists: () => [LIVE_DB, REPLACED_DB].some((n) => target.files.exists(n)),
+              resetKeys: async () => {
+                state = "existing";
+              },
+              openDriver: async () => createNodeSqliteDriver(target.files.pathOf(LIVE_DB)),
+              migrate,
+              isKeyLostError: (e) => e === lost,
+            }),
+          );
+        },
+      });
+      await expect(
+        createDatabaseReplacer(withoutHistory(deps))(await openedBackup()),
+      ).rejects.toThrow("keystore refused");
+      expect(atStart).toEqual([[]]);
+      const [start] = starts;
+      if (start?.kind !== "ready") throw new Error(`the next start is ${start?.kind}`);
+      expect(await createActivityStore(start.db).list()).toEqual([]);
+      await start.db.close();
+    });
+
+    it("removes the new file when it does not reopen", async () => {
+      const deps = target.replacerDeps();
+      let opens = 0;
+      const replace = createDatabaseReplacer(
+        withoutHistory({
+          ...deps,
+          reopen: async () => {
+            if (++opens === 1) {
+              // What an open that fails can leave beside the file.
+              for (const s of ["-wal", "-shm"]) writeFileSync(target.files.pathOf(LIVE_DB + s), "");
+              throw new Error("does not open");
+            }
+            await deps.reopen();
+          },
+        }),
+      );
+      await expect(replace(await openedBackup())).rejects.toThrow("does not open");
+      expect(atStart).toEqual([[LIVE_DB], []]);
+      expect(await createActivityStore(target.db).list()).toEqual([]);
+    });
+
+    it("removes the new file when it is damaged", async () => {
+      const deps = target.replacerDeps({ verifyLive: async () => "damaged" });
+      await expect(
+        createDatabaseReplacer(withoutHistory(deps))(await openedBackup()),
+      ).rejects.toThrow("integrity");
+      expect(atStart).toEqual([[LIVE_DB], []]);
+      expect(await createActivityStore(target.db).list()).toEqual([]);
+    });
+
+    it("keeps the new file when it is damaged and its replacement key is kept", async () => {
+      const { deps } = lostKeyDeps({ verifyLive: async () => "damaged" });
+      await expect(
+        createDatabaseReplacer(withoutHistory(deps))(await openedBackup()),
+      ).rejects.toThrow("integrity");
+      expect(atStart).toEqual([[LIVE_DB]]);
+      expect((await createActivityStore(target.db).list()).map((a) => a.id)).toEqual([
+        activity().id,
+      ]);
+    });
+
+    it("puts back a replaced copy that the swap could not remove", async () => {
+      writeFileSync(target.files.pathOf(REPLACED_DB), "old");
+      const deps = target.replacerDeps({
+        reopen: async () => {
+          throw new Error("does not open");
+        },
+      });
+      const files = {
+        ...target.files,
+        remove(name: string) {
+          if (name === REPLACED_DB) throw new Error("cannot delete");
+          target.files.remove(name);
+        },
+      };
+      await expect(
+        createDatabaseReplacer(withoutHistory({ ...deps, files }))(await openedBackup()),
+      ).rejects.toThrow("cannot delete");
+      expect(onDisk()).toEqual([LIVE_DB]);
+      expect(readFileSync(target.files.pathOf(LIVE_DB), "utf8")).toBe("old");
+    });
+
+    it("leaves no file when the native side cannot reach the key", async () => {
+      const unavailable = new Error("cannot reach the database key");
+      const fail = async () => {
+        throw unavailable;
+      };
+      const deps = target.replacerDeps({ databaseKeyHex: fail, reopen: fail });
+      await expect(createDatabaseReplacer(withoutHistory(deps))(await openedBackup())).rejects.toBe(
+        unavailable,
+      );
+      expect(atStart).toEqual([[]]);
+      expect(onDisk()).toEqual([]);
+    });
   });
 
   it("waits for a running store call before it closes the database", async () => {

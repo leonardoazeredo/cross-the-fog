@@ -9,6 +9,7 @@ const disk = new Map<string, string>();
 const opened: string[] = [];
 let openFile: (contents: string) => Promise<SqlDriver>;
 let readKey: () => Promise<string>;
+let readPresence: () => Promise<string>;
 
 vi.mock("expo-file-system", () => ({
   Paths: { document: "doc" },
@@ -42,7 +43,7 @@ const { resetKeys, KeyUnavailableError } = vi.hoisted(() => ({
 vi.mock("../../../src/platform/platformModule.js", () => ({
   KeyLostError: class extends Error {},
   KeyUnavailableError,
-  keyPresence: async () => "existing",
+  keyPresence: () => readPresence(),
   keyState: async () => "existing",
   getDatabaseKeyHex: () => readKey(),
   databaseFileIsShort: async (name: string) => {
@@ -117,6 +118,7 @@ async function openAgain() {
 
 beforeEach(() => {
   readKey = async () => checkedKeyHex("ab".repeat(32));
+  readPresence = async () => "existing";
   migrateFile = async () => 1;
   checkFile = async () => "intact";
   disk.clear();
@@ -291,6 +293,27 @@ describe("createDatabase after a restore that stopped before the replaced copy w
     expect(opened).toEqual(["restored"]);
     expect(disk.get(LIVE_DB)).toBe("restored");
     expect(disk.has(REPLACED_DB)).toBe(false);
+  });
+
+  it("keeps both files when the Keystore fails and there is no key file to read", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const unavailable = new KeyUnavailableError();
+      const fail = async () => {
+        throw unavailable;
+      };
+      readPresence = fail;
+      readKey = fail;
+      await expect(createDatabase()).rejects.toBe(unavailable);
+      expect(opened).toEqual([]);
+      // The check of the live file ends at the key, which is no verdict on the file.
+      expect(checked).toEqual([]);
+      expect(warn).toHaveBeenCalledWith("crossfog: restore integrity-check", "Error");
+      expect(disk.get(LIVE_DB)).toBe("restored");
+      expect(disk.get(REPLACED_DB)).toBe("old");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("keeps both files when the open fails with a disk error", async () => {
