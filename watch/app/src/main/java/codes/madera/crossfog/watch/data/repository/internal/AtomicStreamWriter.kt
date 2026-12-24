@@ -35,9 +35,20 @@ internal object AtomicStreamWriter {
         val resumeOffset: Long = 0L, // append starting at this offset
         val keepPartialOnCancel: Boolean = false, // keep .part on pause
         val keepPartialOnFailure: Boolean = false, // keep .part on recoverable IO failure
-        // Fresh writes stream SHA-256 inline; resumed writes fall back to a final-file hash.
+        // Hashed while it is written, so only a fresh write has a hash: a resumed one returns none.
         val computeSha256: Boolean = false,
         val diagnosticContext: String? = null,
+        val disk: DiskSteps = DiskSteps(),
+    )
+
+    /**
+     * What a test stands in for: real files cannot make the sync fail, nor the move while an older file is
+     * there, and [log] is Android's.
+     */
+    class DiskSteps(
+        val sync: (FileOutputStream) -> Unit = { it.fd.sync() },
+        val move: (from: File, to: File) -> Unit = ::moveAtomic,
+        val log: (String) -> Unit = { safeLogWarn(TAG, it) },
     )
 
     data class WriteResult(
@@ -146,7 +157,8 @@ internal object AtomicStreamWriter {
                 flushDurationMs = monotonicNowMs() - flushStartedAtMs
                 if (options.fsync) {
                     val fsyncStartedAtMs = monotonicNowMs()
-                    runCatching { fos.fd.sync() }
+                    runCatching { options.disk.sync(fos) }
+                        .onFailure { options.disk.log("event=sync_failure error=${it.javaClass.simpleName}") }
                     fsyncDurationMs = monotonicNowMs() - fsyncStartedAtMs
                 }
             }
@@ -177,14 +189,12 @@ internal object AtomicStreamWriter {
             }
 
             val promotionStartedAtMs = monotonicNowMs()
-            val promotion =
-                if (finalFile.exists() && !finalFile.delete()) {
-                    throw IOException("Cannot delete existing file: ${finalFile.absolutePath}")
-                } else if (moveAtomic(partFile, finalFile)) {
-                    "atomic_move"
-                } else if (copyAndDel(partFile, finalFile)) {
-                    "copy_fallback"
-                } else {
+            // The move replaces an older file in one step. There is no copy for when it fails: a copy that is cut
+            // short, or killed, would leave a damaged file under the final name and take the older one with it.
+            runCatching { options.disk.move(partFile, finalFile) }
+                .onFailure {
+                    options.disk.log("event=move_failure error=${it.javaClass.simpleName}")
+                    // The user can see this text and the owner approves each one: it stays, though nothing is copied.
                     throw IOException("Rename and Copy failed for $safeName")
                 }
             val promotionDurationMs = monotonicNowMs() - promotionStartedAtMs
@@ -196,7 +206,7 @@ internal object AtomicStreamWriter {
                 } ?: "inputReadMs=na outputWriteMs=na"
             val timingSummary =
                 "$timingFields flushMs=$flushDurationMs fsyncMs=$fsyncDurationMs " +
-                    "commitDurationMs=$promotionDurationMs promotion=$promotion"
+                    "commitDurationMs=$promotionDurationMs"
             val diagnosticContext = options.diagnosticContext?.let { "$it " }.orEmpty()
             val logMessage =
                 "Disk write $safeName: written=${writtenSincePart}B durationMs=$writeDurationMs " +
@@ -369,28 +379,12 @@ internal object AtomicStreamWriter {
     private fun moveAtomic(
         src: File,
         dst: File,
-    ): Boolean =
-        runCatching {
-            Files.move(
-                src.toPath(),
-                dst.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-            true
-        }.getOrElse {
-            false
-        }
-
-    private fun copyAndDel(
-        src: File,
-        dst: File,
-    ): Boolean =
-        try {
-            src.copyTo(dst, overwrite = true)
-            src.delete()
-            true
-        } catch (_: Exception) {
-            false
-        }
+    ) {
+        Files.move(
+            src.toPath(),
+            dst.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE,
+        )
+    }
 }

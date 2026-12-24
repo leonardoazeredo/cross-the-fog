@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,6 +19,20 @@ class RecordingSaveStepsTest {
     private val done = mutableListOf<String>()
     private val logs = mutableListOf<String>()
 
+    /** Checked after each test: a step swallows what is thrown in it, a failed assertion too. */
+    private val wrongValues = mutableListOf<String>()
+
+    @After
+    fun eachStepWasGivenTheRightValue() = assertEquals(emptyList<String>(), wrongValues)
+
+    private fun check(
+        step: String,
+        expected: String,
+        given: String?,
+    ) {
+        if (given != expected) wrongValues += "$step: $given"
+    }
+
     private suspend fun save(
         write: () -> String? = { "sha" },
         queue: () -> Boolean = { true },
@@ -28,7 +43,8 @@ class RecordingSaveStepsTest {
     ): Boolean =
         writeRecordingThenFollow(
             write = { write().also { done += "write" } },
-            queue = {
+            queue = { sha256 ->
+                check("queue", "sha", sha256)
                 done += "queue"
                 queue()
             },
@@ -37,29 +53,28 @@ class RecordingSaveStepsTest {
                 afterQueue()
             },
             findPath = { findPath().also { done += "path" } },
-            readBack = { readBack().also { done += "check" } },
-            showOnMap = {
+            readBack = { path ->
+                check("readBack", PATH, path)
+                readBack().also { done += "check" }
+            },
+            showOnMap = { path ->
+                check("showOnMap", PATH, path)
                 showOnMap()
                 done += "map"
             },
             log = { logs += it },
         )
 
-    private suspend fun finish(
-        requestSync: () -> Unit = {},
-        clearDraft: suspend () -> Unit = {},
-    ) = finishRecordingSave(
-        requestSync = {
-            done += "sync"
-            requestSync()
-        },
-        showSaved = { done += "shown" },
-        clearDraft = {
-            clearDraft()
-            done += "cleared"
-        },
-        log = { logs += it },
-    )
+    private suspend fun finish(requestSync: () -> Unit = {}) =
+        finishRecordingSave(
+            requestSync = {
+                done += "sync"
+                requestSync()
+            },
+            showSaved = { done += "shown" },
+            clearDraft = { done += "cleared" },
+            log = { logs += it },
+        )
 
     @Test
     fun theStepsRunInOrder() =
@@ -127,7 +142,7 @@ class RecordingSaveStepsTest {
         runTest {
             save(queue = { throw Boom() }, readBack = { throw Boom() }, showOnMap = { throw Boom() })
             save(findPath = { throw Boom() })
-            finish(requestSync = { throw Boom() }, clearDraft = { throw Boom() })
+            finish(requestSync = { throw Boom() })
             assertEquals(
                 listOf(
                     "event=save_queue_failure error=Boom",
@@ -135,7 +150,6 @@ class RecordingSaveStepsTest {
                     "event=save_map_failure error=Boom",
                     "event=save_path_failure error=Boom",
                     "event=save_sync_failure error=Boom",
-                    "event=draft_clear_failure reason=user_save error=Boom",
                 ),
                 logs,
             )

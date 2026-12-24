@@ -6,19 +6,21 @@ import org.junit.Test
 import java.io.File
 
 /**
- * A waiting walk follows its GPX only if the view model writes and deletes files through the entries
- * object, and no test can build the view model. So the source is read: each such repository call must
- * sit inside `renaming` or `deleting`.
+ * A waiting walk follows its GPX only if the view model and its rename step write and delete files
+ * through the entries object, and no test can build the view model. So the source is read: each such
+ * repository call must sit inside `renaming` or `deleting`.
  */
 class WalkEntriesCallSitesTest {
-    private val source = File("src/main/java/codes/madera/crossfog/watch/presentation/features/gpx/GpxViewModel.kt")
+    private val sources =
+        listOf("GpxViewModel.kt", "GpxRenameStep.kt")
+            .map { File("src/main/java/codes/madera/crossfog/watch/presentation/features/gpx/$it") }
 
     @Test
     fun everyFileWriteAndDeleteGoesThroughTheWaitingWalks() {
-        assertTrue("run from the app module: ${source.absolutePath}", source.isFile)
-        val text = source.readText()
+        sources.forEach { assertTrue("run from the app module: ${it.absolutePath}", it.isFile) }
+        val text = sources.joinToString("\n") { it.readText() }
         val held = calls(text, "unqueuedWalks.renaming(") + calls(text, "unqueuedWalks.deleting(")
-        listOf("gpxRepository.saveGpxFileAtomic(", "gpxRepository.deleteGpxFile(").forEach { call ->
+        listOf("gpxRepository.saveGpx", "gpxRepository.deleteGpxFile(").forEach { call ->
             val found = Regex(Regex.escape(call)).findAll(text).map { it.range.first }.toList()
             assertTrue("no $call was found", found.isNotEmpty())
             assertEquals("$call outside the waiting walks", emptyList<Int>(), found.filterNot { at -> held.any { at in it } })
