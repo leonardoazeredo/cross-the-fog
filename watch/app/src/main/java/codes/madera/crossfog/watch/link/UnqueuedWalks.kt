@@ -128,7 +128,10 @@ internal class UnqueuedWalks(
         renaming.remove(fileName)
     }
 
-    /** Renames the file of a walk: [write] puts [gpx] under [newFileName], then [finish] removes the old one. */
+    /**
+     * Renames the file of a walk: [write] puts [gpx] under [newFileName], then [finish] removes the old file
+     * unless the name is kept. A [write] that fails leaves the walk with its old file.
+     */
     suspend fun <T> renaming(
         fileName: String,
         newFileName: String,

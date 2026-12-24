@@ -261,6 +261,23 @@ class UnqueuedWalksTest {
         }
 
     @Test
+    fun aRenameWhoseWriteFailsLeavesTheWalkWithItsOldFile() =
+        runBlocking {
+            listOf("a.gpx" to ID_A, "b.gpx" to ID_B).forEach { (newName, id) ->
+                val walks = walks()
+                walks.put(walk("a.gpx", save("a.gpx", "old title $id"), id))
+                val rename =
+                    runCatching {
+                        walks.renaming("a.gpx", newName, "new title".toByteArray(), write = { error("no room") }) {}
+                    }
+                assertEquals("no room", rename.exceptionOrNull()?.message)
+                val box = WatchOutbox(File(tmp.root, "outbox-$id"), ItemLedger(MemoryLedger(), ItemKind.ACTIVITY), {})
+                walks.retry { box }
+                assertEquals("old title $id", box.queuedGpx())
+            }
+        }
+
+    @Test
     fun aDeleteForgetsTheWalkOnlyWhenTheFileIsGone() =
         runBlocking {
             val walks = walks()
