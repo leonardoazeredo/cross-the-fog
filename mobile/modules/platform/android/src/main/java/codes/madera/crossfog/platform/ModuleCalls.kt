@@ -29,7 +29,7 @@ internal fun unreadableActivitiesCall(log: (String) -> Unit, dir: File, store: (
 }
 
 internal fun discardUnreadableRoutesCall(log: (String) -> Unit, store: () -> StagingStore): Int {
-  val removed = coded(log) { discardUnreadableRoutes(store, log) }
+  val removed = coded(log) { discardUnreadableRoutes(store, report = log) }
   // Fixed text: nothing of a route reaches the log.
   if (removed > 0) log("outbox routes that could not be read were removed: $removed")
   return removed

@@ -236,6 +236,7 @@ class PhoneLinkStoresTest {
     }
     assertTrue(saved.isEmpty())
     assertEquals(listOf("confirmed route not read: FileNotFoundException"), logged)
+    assertEquals("offered again once it reads", revision, r.nextQueued()?.revision)
   }
 
   @Test
@@ -245,6 +246,7 @@ class PhoneLinkStoresTest {
     val revision = r.nextQueued()!!.revision
     whileNothingCanBeLookedUp { assertFalse(r.markDelivered(a, revision)) }
     assertTrue(saved.isEmpty())
+    assertEquals("offered again once it can be looked up", revision, r.nextQueued()?.revision)
   }
 
   @Test

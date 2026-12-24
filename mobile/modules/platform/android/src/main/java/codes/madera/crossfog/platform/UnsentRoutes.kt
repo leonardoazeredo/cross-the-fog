@@ -19,6 +19,7 @@ import java.security.GeneralSecurityException
  */
 internal fun discardUnreadableRoutes(
   open: () -> StagingStore,
+  read: (StagingStore, String) -> ByteArray? = StagingStore::read,
   report: (String) -> Unit,
 ): Int {
   val store = try {
@@ -27,7 +28,7 @@ internal fun discardUnreadableRoutes(
     if (!isUnusableKey(e)) throw e
     return 0
   }
-  return synchronized(store) { discardUnreadableRoutes(store.list(), store::read, store::release, report) }
+  return synchronized(store) { discardUnreadableRoutes(store.list(), { read(store, it) }, store::release, report) }
 }
 
 internal fun discardUnreadableRoutes(

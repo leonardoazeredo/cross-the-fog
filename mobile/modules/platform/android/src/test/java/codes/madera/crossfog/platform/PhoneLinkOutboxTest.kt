@@ -42,7 +42,7 @@ class PhoneLinkOutboxTest {
   private val logged = mutableListOf<String>()
   private var syncFails = false
   private var outboxKey = key
-  /** Routes whose queued file cannot be deleted. */
+  /** Routes whose queued file cannot be deleted; an id with `.tmp` is that route's temporary file. */
   private val undeletable = mutableSetOf<String>()
   private var linkSyncFails = false
   /** Run as a route is being stored, before it replaces the old copy. */
@@ -537,6 +537,20 @@ class PhoneLinkOutboxTest {
     assertEquals(emptyList<String>(), deliver().offered)
     assertTrue(!file(a).exists())
     assertEquals(listOf(saved(a)), emitted)
+  }
+
+  @Test
+  fun aConfirmedRouteWhoseTemporaryFileCannotBeDeletedIsDeliveredAndNotOfferedAgain() {
+    queue(a, 1)
+    val stale = File(outboxDir, "$a.tmp").apply { writeText("x") }
+    undeletable += stale.name
+    assertEquals(listOf(a), deliver().offered)
+    assertTrue("the queued copy goes last", file(a).isFile)
+    assertEquals(emptyList<String>(), deliver().offered)
+    assertEquals(listOf(saved(a)), emitted)
+    undeletable.clear()
+    assertEquals(emptyList<String>(), deliver().offered)
+    assertTrue(!file(a).exists() && !stale.exists())
   }
 
   @Test
