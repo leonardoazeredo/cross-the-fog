@@ -28,7 +28,8 @@ import java.util.concurrent.Executors
 
 /**
  * The back camera's picture, read for the watch's QR. It begins when it is attached and ends once, as [ScanSession] says:
- * a stopped view stays stopped, and the screen mounts another one to scan again.
+ * a stopped view stays stopped, and the screen mounts another one to scan again. No test reaches this class, so what can
+ * be decided without a camera belongs there.
  *
  * Nothing is set for focus, exposure or light: CameraX focuses and exposes continuously by itself, and more exposure
  * washes out a lit watch screen.
@@ -45,20 +46,14 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
 
   private val picture = PreviewView(context)
   private val main = Handler(Looper.getMainLooper())
-  private val log = PlatformModule.log
   private val session = ScanSession(
     post = { main.post(it) },
     later = { delayMs, block -> main.postDelayed(block, delayMs) },
-    release = ::release,
     onScanned = { onScanned(mapOf("text" to it)) },
     onOtherQr = { onOtherQr(Unit) },
     onCameraFailed = { onCameraFailed(Unit) },
-    log = log,
+    log = PlatformModule.log,
   )
-  private var isBegun = false
-
-  /** What gives back each thing that was taken, noted before it is taken. */
-  private val undo = mutableListOf<() -> Unit>()
 
   /** The brightness of the frame that is read. Only the analysis thread uses it. */
   private var bytes = ByteArray(0)
@@ -69,11 +64,9 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
-    if (isBegun) return
-    isBegun = true
-    orFail {
+    session.step {
       val provider = ProcessCameraProvider.getInstance(context)
-      provider.addListener({ if (!session.isOver) orFail { bind(provider.get()) } }, ContextCompat.getMainExecutor(context))
+      provider.addListener({ session.step { bind(provider.get()) } }, ContextCompat.getMainExecutor(context))
     }
   }
 
@@ -97,7 +90,7 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
       .build()
 
     val analysisThread = Executors.newSingleThreadExecutor()
-    undo += analysisThread::shutdown
+    session.willTake(analysisThread::shutdown)
     preview.surfaceProvider = picture.surfaceProvider
     analysis.setAnalyzer(analysisThread, ::read)
 
@@ -105,59 +98,29 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
       if (event == Lifecycle.Event.ON_START) session.inFront(true)
       if (event == Lifecycle.Event.ON_STOP) session.inFront(false)
     }
-    undo += { activity.lifecycle.removeObserver(inFront) }
+    session.willTake { activity.lifecycle.removeObserver(inFront) }
     activity.lifecycle.addObserver(inFront)
 
-    undo += {
+    session.willTake {
       analysis.clearAnalyzer()
       provider.unbind(preview, analysis)
     }
     val states = provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis).cameraInfo.cameraState
-    // The state is the camera's and not this bind's: the one that is there already may be the error of an earlier scan.
-    // For the same reason it is not observed with the activity, which would hear the last one again on its return.
-    var isNew = false
-    val observer = Observer<CameraState> { if (isNew) session.cameraState(it.type, it.error?.type) }
-    undo += { states.removeObserver(observer) }
-    states.observeForever(observer)
-    isNew = true
+    session.hearStates { hear ->
+      val observer = Observer<CameraState> { hear(it.type, it.error?.type) }
+      session.willTake { states.removeObserver(observer) }
+      // Not with the activity, which would hear the last state again on its return, as a new one.
+      states.observeForever(observer)
+    }
   }
 
-  /** On the analysis thread. A throw out of here would end the app. */
   private fun read(image: ImageProxy) = image.use {
-    try {
+    session.frame {
       val plane = it.planes[0]
       val buffer = plane.buffer
       if (bytes.size != buffer.remaining()) bytes = ByteArray(buffer.remaining())
       buffer.get(bytes)
-      session.frame(LumaFrame(bytes, it.width, it.height, plane.rowStride))
-    } catch (e: Exception) {
-      main.post { fail(e) }
-      Unit
-    }
-  }
-
-  private inline fun orFail(step: () -> Unit) {
-    try {
-      step()
-    } catch (e: Exception) {
-      fail(e)
-    }
-  }
-
-  private fun fail(e: Exception) {
-    if (session.isOver) return
-    log("camera: ${e.javaClass.simpleName}")
-    session.cameraFailed()
-  }
-
-  /** The last thing taken goes first. One that cannot be given back does not keep the others, or the event after them. */
-  private fun release() {
-    for (step in undo.asReversed()) {
-      try {
-        step()
-      } catch (e: Exception) {
-        log("camera: ${e.javaClass.simpleName}")
-      }
+      LumaFrame(bytes, it.width, it.height, plane.rowStride)
     }
   }
 }

@@ -45,34 +45,41 @@ class ScanSessionTest {
     val session = ScanSession(
       post = { posted += it },
       later = { delayMs, block -> waiting += now + delayMs to block },
-      release = { events += "released" },
       onScanned = { events += if (it == code) "code" else "wrong text" },
       onOtherQr = { events += "other" },
       onCameraFailed = { events += "failed at $now" },
-      log = { events += "logged" },
+      log = { events += it },
       read = { frames.removeFirst() },
     )
+
+    val isOver get() = "released" in events
+
+    init {
+      session.willTake { events += "released" }
+    }
   }
+
+  private class Broken : Exception("made-up detail")
 
   @Test
   fun aCodeIsToldOnceTheMainThreadHasReleasedTheCamera() {
     val rig = Rig(code, code)
-    rig.session.frame(frame)
-    rig.session.frame(frame)
+    rig.session.frame { frame }
+    rig.session.frame { frame }
     assertEquals(emptyList<String>(), rig.events)
-    assertFalse(rig.session.isOver)
+    assertFalse(rig.isOver)
     runPosted()
     assertEquals(listOf("released", "code"), rig.events)
-    assertTrue(rig.session.isOver)
+    assertTrue(rig.isOver)
   }
 
   @Test
   fun anotherQrIsToldAndTheScanGoesOn() {
     val rig = Rig("another", null, code)
-    rig.session.frame(frame)
+    rig.session.frame { frame }
     runPosted()
     assertEquals(listOf("other"), rig.events)
-    repeat(2) { rig.session.frame(frame) }
+    repeat(2) { rig.session.frame { frame } }
     runPosted()
     assertEquals(listOf("other", "released", "code"), rig.events)
   }
@@ -82,7 +89,7 @@ class ScanSessionTest {
   fun aStopBeforeThePostHasRunKeepsACodeAndAnotherQrFromBeingTold() {
     for (text in listOf(code, "another")) {
       val rig = Rig(text)
-      rig.session.frame(frame)
+      rig.session.frame { frame }
       rig.session.stop()
       runPosted()
       assertEquals(listOf("released"), rig.events)
@@ -93,14 +100,14 @@ class ScanSessionTest {
   fun aLateReportOfAnOldViewDoesNotReachTheNextOne() {
     for (text in listOf(code, "another")) {
       val old = Rig(text)
-      old.session.frame(frame)
+      old.session.frame { frame }
       old.session.stop()
       val next = Rig(code)
       runPosted()
       assertEquals(listOf("released"), old.events)
       assertEquals(emptyList<String>(), next.events)
-      assertFalse(next.session.isOver)
-      next.session.frame(frame)
+      assertFalse(next.isOver)
+      next.session.frame { frame }
       runPosted()
       assertEquals(listOf("released", "code"), next.events)
     }
@@ -110,14 +117,54 @@ class ScanSessionTest {
   fun itEndsOnce() {
     val stopped = Rig()
     repeat(2) { stopped.session.stop() }
-    stopped.session.cameraFailed()
     assertEquals(listOf("released"), stopped.events)
     val failed = Rig(code)
-    failed.session.frame(frame)
-    failed.session.cameraFailed()
+    failed.session.frame { frame }
+    failed.session.step { throw Broken() }
     failed.session.stop()
     runPosted()
-    assertEquals(listOf("released", "failed at 0"), failed.events)
+    assertEquals(listOf("camera: Broken", "released", "failed at 0"), failed.events)
+  }
+
+  /** The camera provider can answer when the view has long stopped. */
+  @Test
+  fun nothingIsBoundAfterTheEnd() {
+    val rig = Rig()
+    rig.session.step { rig.events += "bound" }
+    rig.session.stop()
+    rig.session.step { rig.events += "bound too late" }
+    assertEquals(listOf("bound", "released"), rig.events)
+  }
+
+  @Test
+  fun aBindThatFailsHalfwayGivesBackWhatItTook() {
+    val rig = Rig()
+    rig.session.step {
+      rig.session.willTake { rig.events += "unbound" }
+      throw Broken()
+    }
+    assertEquals(listOf("camera: Broken", "unbound", "released", "failed at 0"), rig.events)
+  }
+
+  @Test
+  fun theLastThingTakenGoesFirstAndOneThatFailsKeepsNoOther() {
+    val rig = Rig(code)
+    rig.session.willTake { throw Broken() }
+    rig.session.willTake { rig.events += "last" }
+    rig.session.frame { frame }
+    runPosted()
+    assertEquals(listOf("last", "camera: Broken", "released", "code"), rig.events)
+  }
+
+  @Test
+  fun aFrameThatCannotBeTakenIsACameraThatFailedAndNeverAThrow() {
+    for (thrown in listOf(Broken(), OutOfMemoryError("made-up detail"))) {
+      val rig = Rig()
+      repeat(2) { rig.session.frame { throw thrown } }
+      assertEquals(emptyList<String>(), rig.events)
+      runPosted()
+      assertEquals(listOf("camera: ${thrown.javaClass.simpleName}", "released", "failed at 0"), rig.events)
+    }
   }
 
   private class Step(val at: Long, val type: Type, val error: ErrorType? = null)
@@ -128,10 +175,12 @@ class ScanSessionTest {
     waiting.clear()
     val rig = Rig()
     rig.session.inFront(true)
+    lateinit var hear: (Type, ErrorType?) -> Unit
+    rig.session.hearStates { hear = it }
     for (step in steps) {
       passTo(step.at)
       act(rig.session, step.at)
-      rig.session.cameraState(step.type, step.error)
+      hear(step.type, step.error)
     }
     passTo(60_000)
     return rig.events.firstOrNull { it.startsWith("failed at ") }?.removePrefix("failed at ")?.toLong()
@@ -164,6 +213,25 @@ class ScanSessionTest {
       13_000L,
       failedAt(Step(100, PENDING_OPEN, RECOVERABLE), Step(2_000, OPEN), Step(10_000, PENDING_OPEN, RECOVERABLE)),
     )
+  }
+
+  @Test
+  fun theStateThatWasThereBeforeTheBindDoesNotCount() {
+    for (error in listOf(CRITICAL, RECOVERABLE)) {
+      now = 0
+      waiting.clear()
+      val rig = Rig()
+      rig.session.inFront(true)
+      lateinit var hear: (Type, ErrorType?) -> Unit
+      rig.session.hearStates {
+        hear = it
+        it(CLOSED, error)
+      }
+      passTo(60_000)
+      assertEquals(emptyList<String>(), rig.events)
+      hear(CLOSED, CRITICAL)
+      assertEquals(listOf("released", "failed at 60000"), rig.events)
+    }
   }
 
   @Test
