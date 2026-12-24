@@ -127,7 +127,8 @@ class StagingStore(
   @Synchronized
   fun release(id: String) {
     requireId(id)
-    for (name in listOf("$id$BIN", "$id.tmp")) {
+    // The item last: when a call throws, the item is still there for the caller to count or to release again.
+    for (name in listOf("$id.tmp", "$id$BIN")) {
       val file = File(dir, name)
       // delete() cannot tell a missing file from one it failed to remove.
       if (!delete(file) && isThere(file)) throw IOException("cannot delete a staged file")

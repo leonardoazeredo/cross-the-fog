@@ -112,7 +112,7 @@ enum class CloseReason {
    * The peer most likely refused this end: a TLS 1.3 client finishes its handshake before the server has
    * checked the client certificate, so a server that does not pin this end shows as an alert after the client's
    * handshake and before the server has said anything. Likely and not certain: a damaged record or a failed write
-   * at that moment reads the same. An end of stream with no alert is [TLS_TRUNCATED].
+   * at that moment reads the same, and so does a server that could not read its pin (seen on the JVM's TLS only). An end of stream with no alert is [TLS_TRUNCATED].
    */
   TLS_REFUSED,
   /** The stream ended without a TLS close_notify, so the end may have been cut by someone on the path; a refusal whose alert was lost reads the same. */

@@ -28,14 +28,15 @@ class PlatformModule : Module() {
   private val outbox by lazy { processStagingStores.forDir(outboxDir, StoreKind.OUTBOX, { stagingKey }, ::fsyncDirectory) }
 
   // What this module hears of the process's one PhoneLink, while it is the newest. An event sent with no
-  // page is lost. The stores make good activityStaged and linkStatus when the page starts, but nothing
-  // repeats routeSaved or routeSetAside.
+  // page is lost. The stores make good activityStaged when the app's JS starts and linkStatus at each page load, but
+  // nothing repeats routeSaved or routeSetAside.
   private val receiver: LinkEmit = { name, payload -> sendEvent(name, payload) }
 
-  // A getter, so it is made inside the block of the call that uses it and a failure keeps that call's code.
+  // A getter, so it is made inside the call that uses it. Every one that does makes it in `coded`, so a
+  // failure to make it is answered like any other staging failure.
   private val link: PhoneLink
     get() = processPhoneLink.link { emit ->
-      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, KeystoreIdentity::exists, { Log.w(TAG, it) }, emit)
+      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, KeystoreIdentity::exists, log, emit)
     }
 
   private val saveAs by lazy { SaveAs(context.contentResolver, context.cacheDir) }
@@ -46,7 +47,7 @@ class PlatformModule : Module() {
 
     Events("activityStaged", "linkStatus", "routeSaved", "routeSetAside")
 
-    // Nothing is made here: a throw would stop the modules after this one from being created.
+    // Nothing is made here: a throw would keep the modules after this one from getting their OnCreate.
     OnCreate { processPhoneLink.register(receiver) }
 
     OnDestroy { processPhoneLink.unregister(receiver) }
@@ -116,68 +117,45 @@ class PlatformModule : Module() {
     AsyncFunction("keyPresence") { keyCall { keys.keyPresence().wire } }
 
     // No watch transport is built yet, so nothing is ever reachable; "paired" needs a pin and the identity key it was made for.
-    AsyncFunction("status") {
-      val status = link.state.status()
-      mapOf("paired" to status.paired, "reachable" to status.reachable)
-    }
+    AsyncFunction("status") { statusCall(log) { link.state } }
 
     // Refuses with ERR_NO_TRANSPORT until a radio adapter registers one; the code is never logged or echoed.
-    AsyncFunction("pair") { qr: String -> pairCall { link.state.pair(qr) } }
+    AsyncFunction("pair") { qr: String -> pairWatchCall(log, { link.state }, qr) }
 
-    AsyncFunction("unpair") { coded { link.state.unpair() } }
+    AsyncFunction("unpair") { coded(log) { link.state.unpair() } }
 
-    AsyncFunction("pendingActivities") {
-      readStagedActivities(stagingDir) { staging }.readable.map { it.summary() }
-    }
+    AsyncFunction("pendingActivities") { pendingActivitiesCall(log, stagingDir) { staging } }
 
     // Counted on its own because an unreadable item is neither listed nor deleted, so without the
     // count the page would never learn it exists.
-    AsyncFunction("unreadableActivities") {
-      val unreadable = readStagedActivities(stagingDir) { staging }.unreadable
-      // Fixed text: nothing of an item reaches the log.
-      if (unreadable > 0) Log.w(TAG, "staged items that cannot be read: $unreadable")
-      unreadable
-    }
+    AsyncFunction("unreadableActivities") { unreadableActivitiesCall(log, stagingDir) { staging } }
 
-    // Removes the outbox routes that can never be opened (sealed before a lost staging alias) and
-    // returns how many it removed, so the page can tell the user to send them again.
-    AsyncFunction("discardUnreadableRoutes") {
-      // Fixed text: nothing of a route reaches the log.
-      val removed = discardUnreadableRoutes({ outbox }) { Log.w(TAG, it) }
-      if (removed > 0) Log.w(TAG, "outbox routes that could not be opened were removed: $removed")
-      removed
-    }
+    // Removes the outbox routes that cannot be opened (sealed before a lost staging alias, say) or that cannot be
+    // read or looked up now, and returns how many it removed, so the page can tell the user to send them again.
+    AsyncFunction("discardUnreadableRoutes") { discardUnreadableRoutesCall(log) { outbox } }
 
     AsyncFunction("readActivity") { id: String ->
-      val bytes = coded { staging.read(id) }
+      val bytes = coded(log) { staging.read(id) }
         ?: throw CodedException(NOT_FOUND, "no staged activity with that id", null)
       String(bytes, Charsets.UTF_8)
     }
 
-    AsyncFunction("release") { id: String -> coded { staging.release(id) } }
+    AsyncFunction("release") { id: String -> coded(log) { staging.release(id) } }
 
     AsyncFunction("queueRoute") { routeJson: String ->
-      coded {
+      coded(log) {
         val bytes = routeJson.toByteArray(Charsets.UTF_8)
         link.routes.queue(Frames.parseRouteOffer(bytes).routeId, bytes)
       }
     }
 
-    debugFunctions { bytes -> coded { stageActivity(bytes) } }
+    debugFunctions { bytes -> coded(log) { stageActivity(bytes) } }
   }
 
   /** The one way an activity enters the staging store; the event follows the durable write. */
   private fun stageActivity(bytes: ByteArray) {
     link.sink.store(Frames.parseActivityOffer(bytes))
   }
-
-  private inline fun <T> pairCall(block: () -> T): T =
-    try {
-      block()
-    } catch (e: Exception) {
-      val failure = pairCallFailure(e) ?: throw e
-      throw CodedException(failure.code, failure.message, null)
-    }
 
   private inline fun <T> keyCall(block: () -> T): T =
     try {
@@ -193,21 +171,11 @@ class PlatformModule : Module() {
       throw CodedException(failure.code, failure.message, null)
     }
 
-  private inline fun <T> coded(block: () -> T): T =
-    try {
-      block()
-    } catch (e: Exception) {
-      val failure = stagingCallFailure(e) ?: throw e
-      // No cause for a storage failure: a FileNotFoundException names the file, and so the id; nor for
-      // an unusable key, whose provider exception may name the alias. Only the class is logged.
-      val quiet = failure.code == STORAGE || failure.code == STAGING_KEY_UNUSABLE
-      if (failure.code == STORAGE) Log.w(TAG, "staging store failed: ${e.javaClass.simpleName}")
-      if (failure.code == STAGING_KEY_UNUSABLE) Log.w(TAG, "staging key cannot be used: ${e.javaClass.simpleName}")
-      throw CodedException(failure.code, failure.message, if (quiet) null else e)
-    }
-
   private companion object {
     const val TAG = "Platform"
+
+    // Here and not in the instance: the process's PhoneLink keeps it, and must not keep a module alive.
+    val log: (String) -> Unit = { Log.w(TAG, it) }
   }
 }
 

@@ -30,7 +30,8 @@ interface PinStore {
   fun clear()
 
   /**
-   * Removes the pin if [keyIsGone] says that this end's identity key does not exist, and returns whether it did.
+   * Removes the pin if [keyIsGone] says that this end's identity key does not exist, and returns what it said:
+   * true also when there was no pin left to remove.
    * Asking and removing are one step that no [put] comes between: a pairing makes its key before it stores a
    * pin, so while the key is missing no new pin is stored yet. When [keyIsGone] throws, the pin stays and the
    * throw goes out.

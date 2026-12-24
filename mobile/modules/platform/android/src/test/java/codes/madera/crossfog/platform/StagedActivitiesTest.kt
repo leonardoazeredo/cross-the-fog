@@ -37,6 +37,20 @@ class StagedActivitiesTest {
     assertEquals(0, staged.unreadable)
   }
 
+  // The page stored the walk and could not release it: it must still be listed, or the release is never tried again.
+  @Test
+  fun aWalkWhoseReleaseFailsOnTheTemporaryFileIsStillListedAndGoesLater() {
+    store().stage(a, offer(a))
+    File(dir, "$a.tmp").writeText("x")
+    var failing = true
+    val s = StagingStore(dir, sealing, StoreKind.STAGING, {}, delete = { !(failing && it.name.endsWith(".tmp")) && it.delete() })
+    assertThrows(IOException::class.java) { s.release(a) }
+    assertEquals(listOf(a), readStagedActivities(s).readable.map { it.activityId })
+    failing = false
+    s.release(a)
+    assertEquals(emptyList<String>(), dir.list()!!.toList())
+  }
+
   // Items staged by an older build carry a travelMode; they must still be listed, not counted lost.
   @Test
   fun anItemStagedWithATravelModeIsStillListed() {
