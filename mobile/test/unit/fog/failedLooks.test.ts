@@ -132,7 +132,8 @@ describe.each(HOW)("a look at the fog folder that fails (%s)", (how) => {
         how,
         setUp,
         (p) => p.store.discardPending(),
-        async (p, _done, at) => {
+        async (p, done, at) => {
+          if (done) expect(await p.store.pending(), at).toBeNull();
           expect((await p.store.current())?.name, at).toBe("a.zip");
           expect(await afterRestart(p), at).toBe("a");
         },
@@ -157,9 +158,13 @@ describe.each(HOW)("a look at the fog folder that fails (%s)", (how) => {
         setUp,
         (p) => p.store.clear(),
         async (p, done, at) => {
+          if (done) {
+            expect(names(p), at).toEqual([]);
+            return;
+          }
           const saved = await afterRestart(p);
-          if (done || saved !== null) {
-            expect(saved, at).toBe(done ? null : "a");
+          if (saved !== null) {
+            expect(saved, at).toBe("a");
             return;
           }
           const next = phone(p.fs.files);
@@ -329,6 +334,49 @@ describe.each(HOW)("looks that fail (%s) beside a write or delete that fails", (
       if (how === "nothing") expect(pairs).toBeGreaterThan(0);
     }
   });
+});
+
+describe("a delete that does not see its file", () => {
+  const miss = (p: Phone, at: string, nth = 1) =>
+    failAt(p.fs, { look: { nth, how: "nothing", at } }).looks;
+
+  it.each([
+    "pending.json",
+    "current-000000.json",
+    zip("a"),
+    zip("old"),
+    zip("b"),
+    "current-000001.json",
+  ])("fails a Clear, with %s still there, and the next Clear leaves nothing", async (file) => {
+    const p = phone();
+    await save(p, "a");
+    addOlderPointer(p);
+    await stage(p, "b");
+    const looks = miss(p, file);
+    await expect(p.store.clear()).rejects.toThrow("does not exist");
+    expect(looks()).toBeGreaterThan(0);
+    expect(names(p)).toContain(file);
+    await p.store.clear();
+    expect(names(p)).toEqual([]);
+  });
+
+  // pending.json is read before it is deleted.
+  it.each([
+    ["pending.json", 2],
+    [zip("b"), 1],
+  ] as const)(
+    "fails the drop of an import, with %s still there, and the next drop finishes it",
+    async (file, nth) => {
+      const p = phone();
+      await save(p, "a");
+      await stage(p, "b");
+      miss(p, file, nth);
+      await expect(p.store.discardPending()).rejects.toThrow("does not exist");
+      expect(names(p)).toContain(file);
+      await p.store.discardPending();
+      expect(names(p)).toEqual([zip("a"), "current-000001.json"].sort());
+    },
+  );
 });
 
 const orphan = `${"d".repeat(64)}.zip`;

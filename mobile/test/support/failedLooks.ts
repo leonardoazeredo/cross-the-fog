@@ -5,16 +5,16 @@ import type { MemoryFileStore } from "./memoryFileStore.js";
 export type Failure = "nothing" | "throws";
 
 export interface Faults {
-  /** The looks that fail: `times` in a row (1 when left out), from the `nth` from now on. */
-  look?: { nth: number; times?: number; how: Failure };
+  /** The looks that fail: `times` in a row (1 when left out), from the `nth` from now on; only those `at` one file count. */
+  look?: { nth: number; times?: number; how: Failure; at?: string };
   /** The `nth` write or delete from now on throws, and has its effect all the same when `after`. */
   write?: { nth: number; after: boolean };
 }
 
 /**
- * Gives the store the looks that Expo makes, and has some of them fail. `readText` and `remove` go by a look of their
- * own. `createText` and `rename` make two, one in expoFileStore.ts and one in Expo's move, which replaces a target that
- * neither has seen; a copy makes one.
+ * Gives the store the looks that Expo makes, and has some of them fail. `readText` goes by a look of its own.
+ * `createText` and `rename` make two, one in expoFileStore.ts and one in Expo's move, which replaces a target that
+ * neither has seen; a copy makes one. `remove` makes one in Expo's delete, and two more when that did not delete.
  */
 export function failAt(
   fs: MemoryFileStore,
@@ -26,7 +26,8 @@ export function failAt(
   let looks = 0;
   let writes = 0;
 
-  function look<T>(answer: () => T, nothing: T): T {
+  function look<T>(answer: () => T, nothing: T, name?: string): T {
+    if (bad?.at !== undefined && bad.at !== name) return answer();
     looks++;
     if (!bad || looks < bad.nth || looks >= bad.nth + (bad.times ?? 1)) return answer();
     if (bad.how === "throws") throw new TypeError("path detail");
@@ -37,7 +38,7 @@ export function failAt(
     if (!fails || badWrite?.after) await effect();
     if (fails) throw new Error("disk full");
   }
-  const seen = (name: string) => look(() => files.has(name), false);
+  const seen = (name: string) => look(() => files.has(name), false, name);
   function refuseIfSeen(name: string): void {
     if (seen(name)) throw new FileExistsError(name);
   }
@@ -69,7 +70,12 @@ export function failAt(
       await move(from, to);
     },
     async remove(name) {
-      if (seen(name)) await write(() => files.delete(name));
+      try {
+        if (!seen(name)) throw new Error("does not exist");
+        await write(() => files.delete(name));
+      } catch (e) {
+        if (seen(name) || seen(name)) throw e;
+      }
     },
   } satisfies Partial<MemoryFileStore>);
   return { looks: () => looks, writes: () => writes, stop: () => void Object.assign(fs, real) };

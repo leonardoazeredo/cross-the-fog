@@ -6,6 +6,9 @@ function baseName(uri: string): string {
   return decodeURIComponent(parts[parts.length - 1] ?? "");
 }
 
+/** For a file that must not stay unseen: a "no" is asked for again. */
+const isThere = (f: File) => f.exists || f.exists;
+
 export function createExpoFileStore(dir: Directory): FileStore {
   if (!dir.exists) dir.create({ intermediates: true });
 
@@ -64,7 +67,12 @@ export function createExpoFileStore(dir: Directory): FileStore {
 
     async remove(name) {
       const f = fileAt(name);
-      if (f.exists) f.delete();
+      // Tried first, since a look that finds nothing does not mean that nothing is there; Expo's delete also throws for that.
+      try {
+        f.delete();
+      } catch (e) {
+        if (isThere(f)) throw e;
+      }
     },
   };
 }

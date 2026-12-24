@@ -3,6 +3,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 // In-memory expo-file-system 58: File.write() returns a Promise and lands after the call.
 const disk = new Map<string, string>();
 let failWrites = false;
+/** The looks at a file from now on that find nothing, whatever is there. */
+let missed = 0;
 
 const join = (...parts: (string | { uri: string })[]) =>
   parts.map((p) => (typeof p === "string" ? p : p.uri).replace(/\/$/, "")).join("/");
@@ -14,7 +16,7 @@ vi.mock("expo-file-system", () => {
       this.uri = join(...parts);
     }
     get exists() {
-      return disk.has(this.uri);
+      return missed-- <= 0 && disk.has(this.uri);
     }
     async write(content: string, options?: { append?: boolean }) {
       // Settles after the call returns, like the real write, so a skipped await reads stale data.
@@ -32,7 +34,9 @@ vi.mock("expo-file-system", () => {
     async text() {
       return disk.get(this.uri) ?? "";
     }
+    // As on Android: it looks first, and throws for a file it does not find.
     delete() {
+      if (!this.exists) throw new Error("does not exist");
       if (failDelete) throw new Error("locked");
       disk.delete(this.uri);
     }
@@ -69,6 +73,7 @@ beforeEach(() => {
   failWrites = false;
   failShare = false;
   failDelete = false;
+  missed = 0;
 });
 
 it("createText renames the temp file only after its content is written", async () => {
@@ -78,6 +83,25 @@ it("createText renames the temp file only after its content is written", async (
   await fs.createText("pending.json", '{"a":1}');
   expect(await fs.readText("pending.json")).toBe('{"a":1}');
   expect(await fs.exists("pending.json.tmp")).toBe(false);
+});
+
+it("remove deletes a file, has nothing to do for one that is not there, and throws when it stays", async () => {
+  const { Directory } = await import("expo-file-system");
+  const { createExpoFileStore } = await import("../../../src/platform/expoFileStore.js");
+  const fs = createExpoFileStore(new Directory("files", "fog"));
+  disk.set("files/fog/a.zip", "a");
+  await fs.remove("a.zip");
+  await fs.remove("a.zip");
+  expect([...disk.keys()]).toEqual([]);
+
+  disk.set("files/fog/a.zip", "a");
+  for (const looks of [1, 2]) {
+    missed = looks;
+    await expect(fs.remove("a.zip"), `${looks} wrong`).rejects.toThrow("does not exist");
+  }
+  failDelete = true;
+  await expect(fs.remove("a.zip")).rejects.toThrow("locked");
+  expect([...disk.keys()]).toEqual(["files/fog/a.zip"]);
 });
 
 it("shareExport hands the share sheet a file that already holds the export", async () => {
