@@ -10,10 +10,14 @@ enum class TlsEnd(val reason: CloseReason) {
   /** The peer sent close_notify. */
   CLEAN(CloseReason.PEER_CLOSED),
 
-  /** The stream ended after the handshake with no close_notify. */
+  /** The stream ended after the handshake with no close_notify and no alert: a lost connection, though a refusal whose alert was lost looks the same. */
   TRUNCATED(CloseReason.TLS_TRUNCATED),
 
-  /** A client that had finished its handshake got an alert or an end before the peer said anything: the server does not trust it. */
+  /**
+   * A client that had finished its handshake got an alert before the peer said anything: most likely the server does
+   * not trust it. Not certain, since the engine says of an alert, of a record it cannot read and of a write that
+   * failed only that something threw.
+   */
   REFUSED(CloseReason.TLS_REFUSED),
 
   /** The handshake or a record failed. */
@@ -23,7 +27,11 @@ enum class TlsEnd(val reason: CloseReason) {
   TIMEOUT(CloseReason.TIMEOUT),
 }
 
-/** What a [TlsSession] tells the endpoint above it. Called from the thread that calls the session, one at a time. */
+/**
+ * What a [TlsSession] tells the endpoint above it. Called from the thread that calls the session, one at a time.
+ * What one of these throws is not a failure of TLS: it goes out, as it is, to whoever called the session, which
+ * must then close it, as the session may not have ended.
+ */
 interface TlsListener {
   /** The handshake finished and the protocol is TLS 1.3. Nothing above this layer has seen a byte before. */
   fun onSecure()
@@ -59,6 +67,9 @@ class TlsSession(
   private var ended = false
   private var sawPlain = false
   private var closeSent = false
+
+  // What the listener threw, so that advance() can tell it from a throw of the engine or the transport.
+  private var listenerThrew: Exception? = null
   private var netIn = ByteArray(0)
   private var netOut = ByteBuffer.allocate(engine.session.packetBufferSize)
   private var appIn = ByteBuffer.allocate(engine.session.applicationBufferSize)
@@ -85,13 +96,7 @@ class TlsSession(
   /** The transport ended. */
   fun onTransportClosed() {
     if (ended) return
-    end(
-      when {
-        !secured -> TlsEnd.FAILED
-        engine.useClientMode && !sawPlain -> TlsEnd.REFUSED
-        else -> TlsEnd.TRUNCATED
-      },
-    )
+    end(if (secured) TlsEnd.TRUNCATED else TlsEnd.FAILED)
   }
 
   /** The protocol the engine negotiated, for tests. */
@@ -116,22 +121,29 @@ class TlsSession(
     }
   }
 
-  /** Sends close_notify, then closes the transport. */
+  /**
+   * Sends close_notify, then closes the transport. The transport is closed, and this session over, whatever the
+   * close_notify throws, an `Error` too: that close is how the caller's side hears that the session ended. What
+   * the transport's own close throws goes out. The listener is not called.
+   */
   override fun close() {
     if (!ended && !closeSent) {
       closeSent = true
       try {
         engine.closeOutbound()
-        wrap(ByteBuffer.allocate(0))
-      } catch (e: Exception) {
-        // the transport may already be gone; the close below is what matters
+        seal(ByteBuffer.allocate(0))
+      } catch (t: Throwable) {
+        // the transport may already be gone, or memory with it; the close below is what matters
       }
     }
     ended = true
     raw.close()
   }
 
-  private fun wrap(src: ByteBuffer): SSLEngineResult {
+  private fun wrap(src: ByteBuffer): SSLEngineResult = seal(src).also { noteHandshake(it) }
+
+  /** One wrap whose bytes go to the transport and nothing else: it neither makes the session secure nor calls the listener, so a session on its way out can use it. */
+  private fun seal(src: ByteBuffer): SSLEngineResult {
     while (true) {
       netOut.clear()
       val r = engine.wrap(src, netOut)
@@ -145,7 +157,6 @@ class TlsSession(
         netOut.get(out)
         raw.write(out)
       }
-      noteHandshake(r)
       return r
     }
   }
@@ -161,17 +172,22 @@ class TlsSession(
         }
       }
     } catch (e: Exception) {
+      if (e === listenerThrew) throw e
       sendAlert()
       if (!ended) end(if (secured && engine.useClientMode && !sawPlain) TlsEnd.REFUSED else TlsEnd.FAILED)
     }
   }
 
-  /** After a failure the engine holds an alert for the peer; the peer learns why only if it is written before the transport closes. */
+  /**
+   * After a failure the engine may hold an alert for the peer, which learns why only if it is written before the
+   * transport closes. Asked for whatever the engine's status is: Android's reports NOT_HANDSHAKING while it holds one.
+   * An engine with nothing to say writes nothing.
+   */
   private fun sendAlert() {
     try {
-      if (!ended && engine.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_WRAP) wrap(ByteBuffer.allocate(0))
-    } catch (e: Exception) {
-      // the transport may be gone; the caller reports the failure that led here
+      if (!ended) seal(ByteBuffer.allocate(0))
+    } catch (t: Throwable) {
+      // the transport may be gone, or memory with it; the caller reports the failure that led here
     }
   }
 
@@ -203,7 +219,7 @@ class TlsSession(
       val plain = ByteArray(r.bytesProduced())
       appIn.flip()
       appIn.get(plain)
-      listener.onPlain(plain, 0, plain.size)
+      tell { onPlain(plain, 0, plain.size) }
     }
     return true
   }
@@ -221,7 +237,7 @@ class TlsSession(
       return
     }
     secured = true
-    listener.onSecure()
+    tell { onSecure() }
   }
 
   private fun end(how: TlsEnd) {
@@ -233,6 +249,15 @@ class TlsSession(
     } catch (e: Exception) {
       // best effort: the end is what is reported
     }
-    listener.onEnd(how)
+    tell { onEnd(how) }
+  }
+
+  private inline fun tell(call: TlsListener.() -> Unit) {
+    try {
+      listener.call()
+    } catch (e: Exception) {
+      listenerThrew = e
+      throw e
+    }
   }
 }

@@ -200,7 +200,7 @@ class KeystoreSessionTest {
     settle(watchSession, watchOut, phoneSession, phoneOut)
     assertTrue(sink.stored.isEmpty())
     assertEquals(0, phoneEvents.ready)
-    // The client's handshake finishes first (TLS 1.3), so it learns of the refusal only afterwards, and no message from the phone reaches it.
+    // The client's handshake finishes first (TLS 1.3), so it learns of the refusal only afterwards, from the phone's alert (an end of stream alone would read TLS_TRUNCATED), and no message from the phone reaches it.
     assertTrue(watchRoutes.saved.isEmpty())
     assertEquals(listOf(CloseReason.TLS_REFUSED), watchEvents.ends.map { it.reason })
   }
@@ -290,11 +290,9 @@ class KeystoreSessionTest {
     val client = rawClient(arrayOf("TLSv1.2"))
     client.handshake(server, serverOut)
     assertEquals(0, events.ready)
-    // The phone ends the session as a TLS failure and closes its stream; the client never finishes a handshake.
+    // The phone ends the session as a TLS failure and closes its stream; its alert fails the client's handshake.
     assertEquals(listOf(CloseReason.TLS_FAILED), events.ends.map { it.reason })
     assertTrue(serverOut.closed)
-    assertEquals("NONE", client.engine.session.protocol)
-    assertNull(client.failure)
-    assertEquals(SSLEngineResult.HandshakeStatus.NEED_UNWRAP, client.engine.handshakeStatus)
+    assertNotNull(client.failure)
   }
 }

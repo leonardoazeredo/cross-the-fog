@@ -80,7 +80,7 @@ abstract class Endpoint(
 
   fun close() = close(CloseReason.LOCAL)
 
-  /** Ends the session for a reason only the layer below can see (TLS). */
+  /** Ends the session for a reason only the caller can see: how TLS ended, or that a call into this endpoint threw. */
   fun closeWith(reason: CloseReason) = close(reason)
 
   val isClosed: Boolean get() = phase == Phase.CLOSED
@@ -139,8 +139,8 @@ abstract class Endpoint(
     confirmDeadline = null
     try {
       stream.close()
-    } catch (e: Exception) {
-      // closing is best effort: the stream may already be gone, and the reason below is the news
+    } catch (t: Throwable) {
+      // closing is best effort: the stream may already be gone, or memory with it, and the reason below is the news
     }
     events.closedWith(CloseInfo(reason, item, inFlight()))
   }
