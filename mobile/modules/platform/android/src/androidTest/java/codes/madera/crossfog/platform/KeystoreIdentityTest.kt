@@ -119,6 +119,15 @@ class KeystoreIdentityTest {
   }
 
   @Test
+  fun anIdentityExistsFromItsFirstLoadUntilItIsDeleted() {
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
+    KeystoreIdentity.loadOrCreate(phoneAlias)
+    assertTrue(KeystoreIdentity.exists(phoneAlias))
+    KeystoreIdentity.delete(phoneAlias)
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
+  }
+
+  @Test
   fun deletingTheIdentityMakesTheNextLoadANewKey() {
     val first = KeystoreIdentity.loadOrCreate(phoneAlias).spkiHash()
     KeystoreIdentity.delete(phoneAlias)
