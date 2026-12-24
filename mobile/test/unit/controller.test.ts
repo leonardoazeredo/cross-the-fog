@@ -1442,6 +1442,9 @@ describe("a ready that finds no pending copy", () => {
     expect(h.notified).toEqual([COPY.importFailed]);
     expect(warn.mock.calls).toEqual([GONE]);
     expect((await h.store.current())?.sha256).toBe(sha(A));
+    // asked before `recover`, which clears up by itself: the import's own end removes its copy, and only that one
+    expect(h.fs.files.has(`${sha(B)}.zip`)).toBe(false);
+    expect(h.fs.files.has(`${sha(A)}.zip`)).toBe(true);
     // nothing is left for the next start to report a second time
     expect(await h.store.recover()).toEqual({ discardedPending: false });
     await h.c.onWebMessage(pickBackup);

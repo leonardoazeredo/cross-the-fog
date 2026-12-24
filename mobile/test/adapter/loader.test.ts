@@ -363,6 +363,17 @@ it("leaves no timer behind a finished load, to end a later one", async () => {
   expect(outcome).toEqual({ ok: false, reason: "unknown" });
 });
 
+// Loads a good backup whose bytes the page has only after `ms`, so its unzip is called that late.
+function loadArrivingAfter(ms: number): Promise<LoadOutcome> {
+  const arrayBuffer = () =>
+    new Promise((resolve) =>
+      setTimeout(() => resolve(new Uint8Array(standardBackup()).buffer), ms),
+    );
+  const slow: AssignFiles = (input) =>
+    Object.defineProperty(input, "files", { value: [{ arrayBuffer }], configurable: true });
+  return loadCopy(standardBackup(), "fog.zip", { zipInput, hooks, assignFiles: slow });
+}
+
 type Unzip = (buf: ArrayBuffer) => unknown[];
 
 // Puts a stand-in for the page's own unzip under the hooks.
@@ -412,23 +423,11 @@ it("lets a second unzip in one load end neither that load twice nor the next one
     again(new Uint8Array(notABackup()).buffer);
   });
   const first = loadCopy(notABackup(), "fog.zip", { zipInput: page, hooks, assignFiles });
-  let next: LoadOutcome | null = null;
-  const second = first.then(() => {
-    void loadCopy(standardBackup(), "fog.zip", {
-      zipInput: document.createElement("input"),
-      hooks,
-      assignFiles,
-    }).then((o) => {
-      next = o;
-    });
-  });
-  await vi.advanceTimersByTimeAsync(0);
+  // Armed as soon as the first load ends, so before the second unzip's outcome, and still waiting for its bytes then.
+  const next = first.then(() => loadArrivingAfter(100));
+  await vi.advanceTimersByTimeAsync(30_000);
   expect(await first).toEqual({ ok: false, reason: "noTiles" });
-  await second;
-  await vi.advanceTimersByTimeAsync(29_000);
-  expect(next).toBeNull();
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(next).toEqual({ ok: false, reason: "unknown" });
+  expect(await next).toEqual({ ok: true, tiles: 2 });
 });
 
 it("gives each of three loads started together its own outcome", async () => {
@@ -445,9 +444,10 @@ it("gives a load its own 30 s when the one before it never reached unzip", async
   const deaf = { zipInput: document.createElement("input"), hooks, assignFiles };
   const first = loadCopy(standardBackup(), "fog.zip", deaf);
   await vi.advanceTimersByTimeAsync(20_000);
-  const second = load(standardBackup());
+  const second = loadArrivingAfter(29_900);
+  // its turn comes when the first one ends, at 30 s, and its bytes just inside 30 s from there
   await vi.advanceTimersByTimeAsync(10_000);
-  await vi.advanceTimersByTimeAsync(100); // the second load begins only now
   expect(await first).toEqual({ ok: false, reason: "unknown" });
+  await vi.advanceTimersByTimeAsync(30_000);
   expect(await second).toEqual({ ok: true, tiles: 2 });
 });
