@@ -11,7 +11,7 @@ import java.security.GeneralSecurityException
  * tells the user to send it again, which a stuck file would only fail on at every drain.
  *
  * The store's monitor is held from the listing to the last delete, so a route queued again meanwhile is
- * not deleted on what was read of the old copy.
+ * not deleted on what was read of the old copy. [read] is a parameter so a test can queue one right after a read.
  *
  * An unusable staging entry (`UnrecoverableKeyException`, `KeyPermanentlyInvalidatedException`) is not
  * a lost alias: nothing can be read, so no route is known to be lost, and the call keeps every file
@@ -19,6 +19,7 @@ import java.security.GeneralSecurityException
  */
 internal fun discardUnreadableRoutes(
   open: () -> StagingStore,
+  read: (StagingStore, String) -> ByteArray? = StagingStore::read,
   report: (String) -> Unit,
 ): Int {
   val store = try {
@@ -27,7 +28,7 @@ internal fun discardUnreadableRoutes(
     if (!isUnusableKey(e)) throw e
     return 0
   }
-  return synchronized(store) { discardUnreadableRoutes(store.list(), store::read, store::release, report) }
+  return synchronized(store) { discardUnreadableRoutes(store.list(), { read(store, it) }, store::release, report) }
 }
 
 internal fun discardUnreadableRoutes(

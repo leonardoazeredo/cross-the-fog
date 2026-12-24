@@ -236,6 +236,7 @@ class PhoneLinkStoresTest {
     }
     assertTrue(saved.isEmpty())
     assertEquals(listOf("confirmed route not read: FileNotFoundException"), logged)
+    assertEquals("offered again once it reads", revision, r.nextQueued()?.revision)
   }
 
   @Test
@@ -245,6 +246,7 @@ class PhoneLinkStoresTest {
     val revision = r.nextQueued()!!.revision
     whileNothingCanBeLookedUp { assertFalse(r.markDelivered(a, revision)) }
     assertTrue(saved.isEmpty())
+    assertEquals("offered again once it can be looked up", revision, r.nextQueued()?.revision)
   }
 
   @Test
@@ -374,9 +376,9 @@ class PhoneLinkStoresTest {
   /** Ids whose read runs out of memory, for as long as they are here. */
   private val tooBig = mutableSetOf<String>()
 
-  private fun shortOfMemory(ledger: ItemLedger = ledger()): OutboxRoutes {
+  private fun shortOfMemory(ledger: ItemLedger = ledger(), thrown: () -> Error = ::OutOfMemoryError): OutboxRoutes {
     val store = outboxStore()
-    val read = { id: String -> if (id in tooBig) throw OutOfMemoryError() else store.read(id) }
+    val read = { id: String -> if (id in tooBig) throw thrown() else store.read(id) }
     return OutboxRoutes(store, ledger, setAsides(), { logged += it }, read) { id, rev -> saved += id to rev }
   }
 
@@ -482,6 +484,17 @@ class PhoneLinkStoresTest {
     assertEquals(listOf<Pair<String, String?>>(a to revision), asides)
     assertEquals(b, r.nextQueued()!!.routeId)
     assertTrue("kept, not moved", File(outboxDir, "$a.bin").isFile)
+  }
+
+  @Test
+  fun anErrorThatIsNoLackOfMemoryGoesOutOfARefusalUncounted() {
+    val r = shortOfMemory { LinkageError() }
+    r.queue(a, routeJson(a))
+    val revision = r.nextQueued()!!.revision
+    tooBig += a
+    assertThrows(LinkageError::class.java) { r.setAsideIfOffered(a, revision) }
+    assertEquals(0, setAsides().of(a))
+    assertEquals(emptyList<String>(), logged)
   }
 
   @Test

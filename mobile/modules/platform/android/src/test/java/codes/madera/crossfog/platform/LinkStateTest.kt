@@ -107,6 +107,16 @@ class LinkStateTest {
   }
 
   @Test
+  fun anUnpairWhoseClearFailsThrowsAndAnnouncesNothing() {
+    val seen = mutableListOf<Boolean>()
+    val stuck = object : PinStore by Pins(hash) {
+      override fun clear() = throw java.io.IOException("cannot delete the pin")
+    }
+    assertThrows(java.io.IOException::class.java) { LinkState(stuck, onChange = { seen += it.paired }).unpair() }
+    assertTrue(seen.isEmpty())
+  }
+
+  @Test
   fun aPinClearedBecauseItsIdentityIsGoneIsAnnouncedOnce() {
     val seen = mutableListOf<Boolean>()
     val state = LinkState(Pins(hash), identityPresent = { false }, onChange = { seen += it.paired })

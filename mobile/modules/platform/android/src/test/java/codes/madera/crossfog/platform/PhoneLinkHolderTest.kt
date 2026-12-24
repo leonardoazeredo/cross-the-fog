@@ -5,6 +5,7 @@ import codes.madera.crossfog.link.SaveResult
 import java.io.File
 import java.io.IOException
 import javax.crypto.spec.SecretKeySpec
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -42,8 +43,8 @@ class PhoneLinkHolderTest {
 
   private fun activity(id: String) = ActivityOffer(id, null, "1", "<gpx/>")
 
-  private fun routeJson(gpx: String) =
-    """{"routeId":"$a","name":"Route","createdAt":"2026-11-16T10:00:00Z","gpx":"$gpx"}""".toByteArray()
+  private fun routeJson(gpx: String, id: String = a) =
+    """{"routeId":"$id","name":"Route","createdAt":"2026-11-16T10:00:00Z","gpx":"$gpx"}""".toByteArray()
 
   @Test
   fun aRouteQueuedAgainThroughTheNewerReceiversLinkSurvivesAPendingDelete() {
@@ -96,6 +97,42 @@ class PhoneLinkHolderTest {
     link.routes.queue(a, routeJson("<gpx/>"))
     assertTrue(link.routes.markDelivered(a, link.routes.nextQueued()!!.revision))
     assertEquals(List(2) { "link event dropped: IllegalStateException" }, logged)
+  }
+
+  @Test
+  fun aReceiverMayUseTheLinkWhileItIsCalledAndGetsTheWholeEvent() {
+    val heard = mutableListOf<Pair<String, Map<String, Any?>>>()
+    val held = mutableListOf<Boolean>()
+    val links = mutableListOf<PhoneLink>()
+    holder.register { name, payload ->
+      heard += name to payload
+      held += Thread.holdsLock(holder)
+      links += holder.link(::make).also { it.routes.queue(b, routeJson("<gpx/>", b)) }
+    }
+    val link = holder.link(::make)
+    link.routes.queue(a, routeJson("<gpx/>"))
+    val revision = link.routes.nextQueued()!!.revision
+    assertTrue(link.routes.markDelivered(a, revision))
+    assertEquals(listOf("routeSaved" to mapOf<String, Any?>("routeId" to a, "revision" to revision)), heard)
+    assertEquals(listOf(false), held)
+    assertSame(link, links.single())
+    assertEquals(b, link.routes.nextQueued()?.routeId)
+    assertEquals(emptyList<String>(), logged)
+  }
+
+  // A session and the page can ask at the same moment; two links would each keep their own counts and pending deletes.
+  @Test
+  fun twoThreadsThatAskAtOnceGetTheSameLink() {
+    var second: PhoneLink? = null
+    lateinit var asking: Thread
+    val first = holder.link { emit ->
+      asking = thread { second = holder.link(::make) }
+      // Limited: while the holder makes this link, the thread cannot finish before it is made.
+      asking.join(1000)
+      make(emit)
+    }
+    asking.join()
+    assertSame(first, second)
   }
 
   @Test

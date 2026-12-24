@@ -45,6 +45,19 @@ class TlsSessionTest {
   }
 
   @Test
+  fun aPinThatCannotBeReadEndsTheHandshakeAndReadsAsARefusalOnTheWatch() {
+    val unreadable = object : PinStore by MemoryPins() {
+      override fun get(): ByteArray? = throw java.io.IOException("gone")
+    }
+    val n = NormalRig(phonePins = unreadable)
+    n.rig.run()
+    assertNull(n.phone.endpoint)
+    assertEquals(TlsEnd.FAILED, n.phone.end)
+    assertNull(n.phone.session.failure)
+    assertEquals(listOf(CloseReason.TLS_REFUSED), n.watch.events.closed)
+  }
+
+  @Test
   fun aClientThatLosesTheStreamAfterItsHandshakeWithNoAlertAndNoMessageIsNotToldItWasRefused() {
     val n = NormalRig()
     n.rig.toClient = { if (n.watch.secured) null else it }
@@ -329,7 +342,7 @@ class TlsSessionTest {
         assertNull("$side, write $nth", peer.endpoint)
         assertEquals("$side, write $nth", listOf(TlsEnd.FAILED), peer.ends)
       }
-      assertTrue(side, tried in 1 until 20)
+      assertTrue("$side: $tried", tried in 2 until 20)
     }
   }
 

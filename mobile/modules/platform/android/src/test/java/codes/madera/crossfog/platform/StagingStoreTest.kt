@@ -257,6 +257,22 @@ class StagingStoreTest {
     assertArrayEquals(byteArrayOf(2), s.read(a))
   }
 
+  // The folder stops being searchable once the item has moved, so only the temporary file cannot be looked up.
+  @Test
+  fun aTemporaryFileThatCannotBeLookedUpMakesASetAsideThrow() {
+    assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+    store().stage(a, byteArrayOf(1))
+    File(dir, "$a.tmp").writeText("x")
+    val s = store(syncDir = { if (it == dir) check(dir.setExecutable(false)) })
+    val failure = try {
+      runCatching { s.setAside(a) }.exceptionOrNull()
+    } finally {
+      dir.setExecutable(true)
+    }
+    assertEquals("cannot tell whether a staged file is there", failure?.message)
+    assertTrue(File(dir, "aside/$a.bin").isFile)
+  }
+
   @Test
   fun theItemIsAnIvThenCiphertextAndTag() {
     store().stage(a, ByteArray(10))

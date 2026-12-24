@@ -76,7 +76,7 @@ class SessionsTest {
     assertEquals(0, s.watchEvents.ready)
     assertTrue(s.routes.delivered.isEmpty())
     for (info in s.phoneEvents.infos + s.watchEvents.infos) assertNull(info.inFlight)
-    assertTrue(s.watchEvents.infos.single().reason in setOf(CloseReason.TLS_FAILED, CloseReason.TLS_REFUSED))
+    assertEquals(CloseReason.TLS_FAILED, s.watchEvents.infos.single().reason)
     assertEquals(1, s.phoneEvents.infos.size)
     assertEquals(TlsFailure.PIN, s.watch.failure)
   }
@@ -95,7 +95,7 @@ class SessionsTest {
     val watchEnd = s.watchEvents.infos.single()
     assertEquals(0, s.watchEvents.ready)
     assertNull(watchEnd.inFlight)
-    assertTrue(watchEnd.reason in setOf(CloseReason.TLS_REFUSED, CloseReason.TLS_FAILED))
+    assertEquals(CloseReason.TLS_REFUSED, watchEnd.reason)
     assertNull(watchEnd.failed)
   }
 
