@@ -886,16 +886,17 @@ describe("an import whose staged copy is gone", () => {
     expect(busy).toEqual([true, false]);
   });
 
-  it("leaves the next import alone when the page died meanwhile", async () => {
-    const { flow, queued, waiting, ended, finish } = await endingImport({
+  it("stays the running import when the page dies meanwhile, until it has ended", async () => {
+    const { flow, notified, queued, busy, ended, finish } = await endingImport({
       pending: async () => null,
     });
     await flow.processGone(false);
-    await flow.pick();
+    expect(flow.active()).toBe(true);
     finish();
     await ended;
-    await flow.copyGone(waiting);
-    expect(flow.active()).toBe(true);
+    expect(flow.active()).toBe(false);
+    expect(busy).toEqual([true, false]);
+    expect(notified).toEqual([COPY.importFailed]);
     expect(queued).toEqual([]);
   });
 

@@ -49,11 +49,15 @@ export interface ImportFlow {
   incoming(file: SourceFile): Promise<void>;
   /** A share the caller turned away: its cached copy is released like any dropped share's, so a file another share still holds stays. */
   refuse(file: SourceFile): Promise<void>;
-  /** The page's verdict on the pending copy; the caller has checked that the copy is the pending one. */
+  /**
+   * The page's verdict on the pending copy; the caller has checked that the copy is the pending one. Nothing is done
+   * for an import that is already ending.
+   */
   loaded(msg: Extract<WebToNative, { type: "loaded" }>): Promise<void>;
   /**
    * The page died: an import in progress (picking, or waiting for the verdict) is abandoned, and a share queued behind
-   * it is dropped. While a restore runs, a pending copy that seems to be missing may be the one it is staging.
+   * it is dropped. One that is already ending is left whole, so its queued share is taken when it ends. While a
+   * restore runs, a pending copy that seems to be missing may be the one it is staging.
    */
   processGone(restoring: boolean): Promise<void>;
   /**
@@ -311,6 +315,8 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         }
         return;
       }
+      // The page's death or a missing copy can have claimed it while the controller was still reading the store.
+      if (awaitingVerdict.ending) return;
       awaitingVerdict.ending = true;
       // A copy with tiles that could not be read would drop their fog from the saved one, so it only stands where
       // nothing is saved.
@@ -376,12 +382,12 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       } catch (e) {
         warnClass("import", "could not clear a copy that cannot be read", e);
       }
-      // The page can have died meanwhile, which ended the import and dropped the queued share.
-      if (awaitingVerdict === lost) await endImport();
+      await endImport();
     },
 
     async processGone(restoring) {
       if (!importActive) return;
+      const atDeath = awaitingVerdict;
       // A pending copy that cannot be read may still be on disk, and the next `ready` would serve it with no import
       // active, so it is dropped unread.
       let pending: CopyMeta | null = null;
@@ -392,8 +398,12 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         warnClass("import", "could not read an interrupted import", e);
         unreadable = true;
       }
+      // Looked at after the read, with no await before the claim below. An import that a verdict or `copyGone` has
+      // claimed is theirs to end, its queued share and its busy state included. One that ended during the read
+      // leaves nothing of its own to drop, and what is pending now may be the next import's.
+      if (awaitingVerdict?.ending || (atDeath && awaitingVerdict !== atDeath)) return;
       // Staged, not yet decided, and the store gives no copy: pending.json is missing or does not parse.
-      const lost = !pending && !unreadable && awaitingVerdict !== null && !awaitingVerdict.ending;
+      const lost = !pending && !unreadable && awaitingVerdict !== null;
       if (pending || unreadable || lost) {
         if (awaitingVerdict) awaitingVerdict.ending = true;
         try {

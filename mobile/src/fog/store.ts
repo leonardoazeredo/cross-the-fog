@@ -75,6 +75,15 @@ export function createFogStore(
     return best;
   }
 
+  // Every change ends by sweeping the zips that no pointer and no pending.json names, so two at once can delete the
+  // copy one of them is about to name, and the saved one. They run one after the other; reads do not wait.
+  let lastChange: Promise<unknown> = Promise.resolve();
+  function inTurn<T>(change: () => Promise<T>): Promise<T> {
+    const done = lastChange.then(change);
+    lastChange = done.catch(() => undefined);
+    return done;
+  }
+
   async function gc(): Promise<void> {
     const pointer = await currentPointer();
     const currentMeta = pointer ? await readMeta(pointer.name) : null;
@@ -111,78 +120,85 @@ export function createFogStore(
         savedAt: new Date(deps.now()).toISOString(),
         source,
       };
-      if (await fs.exists(zName)) {
-        await fs.remove("incoming.tmp");
-      } else {
-        await fs.rename("incoming.tmp", zName);
-      }
-      await fs.remove("pending.json");
-      await fs.createText("pending.json", JSON.stringify(meta));
+      // Only from here: copying a large file must not hold up the changes behind it.
+      await inTurn(async () => {
+        if (await fs.exists(zName)) {
+          await fs.remove("incoming.tmp");
+        } else {
+          await fs.rename("incoming.tmp", zName);
+        }
+        await fs.remove("pending.json");
+        await fs.createText("pending.json", JSON.stringify(meta));
+      });
       return meta;
     },
 
-    async promotePending() {
-      const meta = await readMeta("pending.json");
-      if (!meta) throw new Error("no pending import");
-      const pointer = await currentPointer();
-      const nextNum = (pointer?.num ?? 0) + 1;
-      await fs.createText(pointerName(nextNum), JSON.stringify(meta));
-      if (pointer) await fs.remove(pointer.name);
-      await fs.remove("pending.json");
-      await gc();
-    },
+    promotePending: () =>
+      inTurn(async () => {
+        const meta = await readMeta("pending.json");
+        if (!meta) throw new Error("no pending import");
+        const pointer = await currentPointer();
+        const nextNum = (pointer?.num ?? 0) + 1;
+        await fs.createText(pointerName(nextNum), JSON.stringify(meta));
+        if (pointer) await fs.remove(pointer.name);
+        await fs.remove("pending.json");
+        await gc();
+      }),
 
-    async discardPending() {
-      await fs.remove("pending.json");
-      await gc();
-    },
+    discardPending: () =>
+      inTurn(async () => {
+        await fs.remove("pending.json");
+        await gc();
+      }),
 
-    async clear() {
-      await fs.remove("pending.json");
-      // The highest last: a delete that fails then leaves it in place, and the saved copy is what it was,
-      // not the one an older leftover pointer names.
-      const pointers = (await fs.list()).filter((n) => pointerNum(n) != null);
-      pointers.sort((a, b) => (pointerNum(a) ?? 0) - (pointerNum(b) ?? 0));
-      for (const name of pointers) await fs.remove(name);
-      await gc();
-    },
+    clear: () =>
+      inTurn(async () => {
+        await fs.remove("pending.json");
+        // The highest last: a delete that fails then leaves it in place, and the saved copy is what it was,
+        // not the one an older leftover pointer names.
+        const pointers = (await fs.list()).filter((n) => pointerNum(n) != null);
+        pointers.sort((a, b) => (pointerNum(a) ?? 0) - (pointerNum(b) ?? 0));
+        for (const name of pointers) await fs.remove(name);
+        await gc();
+      }),
 
-    async recover() {
-      for (const name of await fs.list()) {
-        if (name.endsWith(".tmp")) await fs.remove(name);
-      }
-
-      const pointers = (await fs.list()).filter((n) => pointerNum(n) != null);
-      pointers.sort((a, b) => (pointerNum(b) ?? 0) - (pointerNum(a) ?? 0));
-
-      let kept: string | null = null;
-      let keptMeta: CopyMeta | null = null;
-      for (const ptr of pointers) {
-        if (kept == null) {
-          const meta = await readMeta(ptr);
-          if (meta && (await fs.exists(zipName(meta)))) {
-            kept = ptr;
-            keptMeta = meta;
-            continue;
-          }
+    recover: () =>
+      inTurn(async () => {
+        for (const name of await fs.list()) {
+          if (name.endsWith(".tmp")) await fs.remove(name);
         }
-        await fs.remove(ptr);
-      }
 
-      const hasPending = await fs.exists("pending.json");
-      const pendingMeta = hasPending ? await readMeta("pending.json") : null;
-      await fs.remove("pending.json");
+        const pointers = (await fs.list()).filter((n) => pointerNum(n) != null);
+        pointers.sort((a, b) => (pointerNum(b) ?? 0) - (pointerNum(a) ?? 0));
 
-      await gc();
+        let kept: string | null = null;
+        let keptMeta: CopyMeta | null = null;
+        for (const ptr of pointers) {
+          if (kept == null) {
+            const meta = await readMeta(ptr);
+            if (meta && (await fs.exists(zipName(meta)))) {
+              kept = ptr;
+              keptMeta = meta;
+              continue;
+            }
+          }
+          await fs.remove(ptr);
+        }
 
-      // promotePending writes the new pointer before it removes pending.json, so a pending copy that is
-      // the saved one (same hash and time) was promoted and only its removal failed: that import worked.
-      const promoted =
-        pendingMeta !== null &&
-        keptMeta !== null &&
-        pendingMeta.sha256 === keptMeta.sha256 &&
-        pendingMeta.savedAt === keptMeta.savedAt;
-      return { discardedPending: hasPending && !promoted };
-    },
+        const hasPending = await fs.exists("pending.json");
+        const pendingMeta = hasPending ? await readMeta("pending.json") : null;
+        await fs.remove("pending.json");
+
+        await gc();
+
+        // promotePending writes the new pointer before it removes pending.json, so a pending copy that is
+        // the saved one (same hash and time) was promoted and only its removal failed: that import worked.
+        const promoted =
+          pendingMeta !== null &&
+          keptMeta !== null &&
+          pendingMeta.sha256 === keptMeta.sha256 &&
+          pendingMeta.savedAt === keptMeta.savedAt;
+        return { discardedPending: hasPending && !promoted };
+      }),
   };
 }

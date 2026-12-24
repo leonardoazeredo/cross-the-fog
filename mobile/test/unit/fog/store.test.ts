@@ -309,3 +309,74 @@ it.each(["current-000001.json", "current-000002.json"])(
     expect((await store.current())?.sha256).toBe(sha(B));
   },
 );
+
+type Change = (s: FogStore) => Promise<unknown>;
+const promote: Change = (s) => s.promotePending();
+const discard: Change = (s) => s.discardPending();
+const clear: Change = (s) => s.clear();
+const stage: Change = (s) => s.beginImport(fileB, "picker");
+
+it.each([
+  ["a promote", "a discard", promote, discard, true],
+  ["a promote", "a clear", promote, clear, true],
+  ["a discard", "the end of an import", discard, stage, false],
+  // the zip is already there, staged, when the same file is imported again
+  ["a discard", "the end of an import of the pending file", discard, stage, true],
+] as const)("keeps a whole copy with %s beside %s", async (_a, _b, one, other, staged) => {
+  for (const [first, second] of [
+    [one, other],
+    [other, one],
+  ]) {
+    for (let k = 0; k <= 40; k++) {
+      const files = createMemoryFileStore({ sources });
+      const s = createFogStore(files, deps);
+      await save(s, fileA);
+      if (staged) await s.beginImport(fileB, "picker");
+
+      const started = (first as Change)(s).catch(() => undefined);
+      for (let i = 0; i < k; i++) await null;
+      await Promise.all([started, (second as Change)(s).catch(() => undefined)]);
+
+      const at = `${first === one ? "in order" : "reversed"}, ${k} steps apart`;
+      const named = [...files.files.keys()].filter((n) => /^(current-\d+|pending)\.json$/.test(n));
+      for (const name of named) {
+        const meta = JSON.parse((await files.readText(name)) as string);
+        expect(files.files.has(zipName(meta)), `${at}: ${name}`).toBe(true);
+      }
+      if (first !== clear && second !== clear) {
+        expect(await s.current(), at).not.toBeNull();
+      }
+    }
+  }
+});
+
+it("runs the next change after a failed one, and each caller gets its own error", async () => {
+  await save(store, fileA);
+  const failed = store.promotePending();
+  const next = store.beginImport(fileB, "picker");
+  await expect(failed).rejects.toThrow("no pending import");
+  await next;
+  await store.promotePending();
+  expect((await store.current())?.name).toBe("b.zip");
+});
+
+it("does not hold the other changes up while a file is being copied", async () => {
+  await save(store, fileA);
+  let copied!: () => void;
+  const copying = new Promise<void>((resolve) => {
+    copied = resolve;
+  });
+  const importFrom = fs.importFrom.bind(fs);
+  fs.importFrom = async (uri, name) => {
+    await copying;
+    await importFrom(uri, name);
+  };
+  const imported = store.beginImport(fileB, "picker");
+
+  await store.clear();
+
+  expect(await store.current()).toBeNull();
+  copied();
+  await imported;
+  expect((await store.pending())?.name).toBe("b.zip");
+});
