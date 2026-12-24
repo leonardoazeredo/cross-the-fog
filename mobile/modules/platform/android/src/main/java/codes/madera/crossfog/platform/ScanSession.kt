@@ -1,13 +1,21 @@
 package codes.madera.crossfog.platform
 
 import androidx.camera.core.CameraState
-import androidx.camera.core.CameraState.ErrorType
+import androidx.camera.core.CameraState.ERROR_CAMERA_DISABLED
+import androidx.camera.core.CameraState.ERROR_STREAM_CONFIG
 import androidx.camera.core.CameraState.Type
 import androidx.camera.core.ImageProxy
 import java.util.concurrent.ExecutionException
 
 /** How long the camera may take to open. A guess; CameraX itself mostly stops trying after as long. */
 private const val OPEN_WITHIN_MS = 10_000L
+
+/**
+ * The errors after which CameraX 1.6.0 does not open the camera again. After the others it does once the camera is free
+ * (`Camera2CameraController.shouldRestart` in camera-camera2-pipe), except for a missing permission, whose number it
+ * shares with some of those.
+ */
+private val FINAL_ERRORS = setOf(ERROR_STREAM_CONFIG, ERROR_CAMERA_DISABLED)
 
 /**
  * One camera view's scan as the main thread sees it. It ends once: with a code, with a camera that failed or with
@@ -49,6 +57,10 @@ internal class ScanSession(
 
   private val isOver: Boolean get() = scan.stopped
 
+  /** Whether it ended with a code or a camera that failed. */
+  var hasTold = false
+    private set
+
   /** A part of the view's binding. None runs after the end: the camera provider can answer when the view has stopped. */
   fun step(bind: () -> Unit) {
     if (isOver) return
@@ -85,7 +97,11 @@ internal class ScanSession(
     }
   }
 
-  fun stop() = end {}
+  fun stop() {
+    if (isOver) return
+    scan.stop()
+    release()
+  }
 
   /**
    * To be told from the view's attachment on, so that the wait covers a camera provider that never answers. In the
@@ -117,12 +133,11 @@ internal class ScanSession(
     if (state.type == Type.OPEN) wait = null else if (wait == null) waitForOpen()
     val error = state.error ?: return
     wait?.error = error.code
-    // With OPENING, CameraX tells an error only when it is about to try again. With another state it has given up, and
-    // tries anew only if the camera becomes free, which the scan does not wait for.
-    if (error.type == ErrorType.CRITICAL && state.type != Type.OPENING) cameraFailed("error ${error.code}")
+    // With OPENING, CameraX tells any error only when it is about to try again.
+    if (error.code in FINAL_ERRORS && state.type != Type.OPENING) cameraFailed("error ${error.code}")
   }
 
-  /** Not only after an error: CameraX can put the CLOSED that follows a critical one in its place before it is heard. */
+  /** Not only after an error: CameraX can put the CLOSED that follows one in its place before it is heard. */
   private fun waitForOpen() {
     val mine = Wait()
     wait = mine
@@ -131,7 +146,7 @@ internal class ScanSession(
     }
   }
 
-  private fun postCode(text: String) = post { end { onScanned(text) } }
+  private fun postCode(text: String) = post { endWith { onScanned(text) } }
 
   private fun postOther() = post { if (!isOver) onOtherQr() }
 
@@ -142,13 +157,13 @@ internal class ScanSession(
   private fun cameraFailed(why: String) {
     if (isOver) return
     log("camera: $why")
-    end(onCameraFailed)
+    endWith(onCameraFailed)
   }
 
-  private fun end(tell: () -> Unit) {
+  private fun endWith(tell: () -> Unit) {
     if (isOver) return
-    scan.stop()
-    release()
+    hasTold = true
+    stop()
     tell()
   }
 

@@ -251,6 +251,7 @@ describe("what it says", () => {
     const h = harness();
     h.open();
     await pass();
+    const { id } = h.camera();
     h.camera().onScanned(TEXT);
     await pass();
     expect(h.view()).toMatchObject({ text: "Pairing…", note: null, button: null, camera: null });
@@ -259,7 +260,8 @@ describe("what it says", () => {
     expect(h.view()).toMatchObject({ text, note: null, camera: null });
     h.press("Scan again");
     expect(h.view()).toMatchObject({ text: SCAN, button: null });
-    expect(h.camera()).not.toBeNull();
+    // A view that has told its end scans no more.
+    expect(h.camera().id).not.toBe(id);
   });
 
   it("never busy: it says pairing until the 10 s are over, and then the general text", async () => {

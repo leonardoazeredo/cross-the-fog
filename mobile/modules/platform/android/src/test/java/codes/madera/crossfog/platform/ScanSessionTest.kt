@@ -5,6 +5,7 @@ import androidx.camera.core.CameraState.ERROR_CAMERA_DISABLED
 import androidx.camera.core.CameraState.ERROR_CAMERA_FATAL_ERROR
 import androidx.camera.core.CameraState.ERROR_CAMERA_IN_USE
 import androidx.camera.core.CameraState.ERROR_OTHER_RECOVERABLE_ERROR
+import androidx.camera.core.CameraState.ERROR_STREAM_CONFIG
 import androidx.camera.core.CameraState.Type
 import androidx.camera.core.CameraState.Type.CLOSED
 import androidx.camera.core.CameraState.Type.CLOSING
@@ -271,7 +272,7 @@ class ScanSessionTest {
     val late = listOf("camera: not open in time", "failed at 10000")
     // The camera provider has not answered, so there is no state.
     assertEquals(late, told())
-    // Of a critical error and the CLOSED after it, only the last may be heard.
+    // Of an error and the CLOSED after it, only the last may be heard.
     assertEquals(late, told(Step(10, OPENING), Step(120, CLOSED)))
     assertEquals(late, told(Step(10, OPENING), Step(9_000, CLOSING), Step(9_500, CLOSED), Step(9_900, OPENING)))
   }
@@ -289,13 +290,11 @@ class ScanSessionTest {
   }
 
   @Test
-  fun aCriticalErrorEndsTheScanAtOnceInEveryStateButOpening() {
-    for (type in Type.entries - OPENING) {
-      assertEquals(
-        "$type",
-        listOf("camera: error 6", "failed at 120"),
-        told(Step(10, OPENING), Step(120, type, ERROR_CAMERA_FATAL_ERROR)),
-      )
+  fun anErrorAfterWhichCameraXDoesNotOpenTheCameraAgainEndsTheScanAtOnce() {
+    for (error in listOf(ERROR_STREAM_CONFIG, ERROR_CAMERA_DISABLED)) {
+      for (type in Type.entries - OPENING) {
+        assertEquals("$type", listOf("camera: error $error", "failed at 120"), told(Step(10, OPENING), Step(120, type, error)))
+      }
     }
     assertEquals(
       listOf("camera: error 5", "failed at 500"),
@@ -305,18 +304,36 @@ class ScanSessionTest {
   }
 
   @Test
-  fun aCriticalErrorOfACameraThatIsStillOpeningLeavesTheRestOfTheTime() {
-    val retried = Step(100, OPENING, ERROR_CAMERA_DISABLED)
-    assertEquals(emptyList<String>(), told(retried, Step(9_999, OPEN)))
-    val late = listOf("camera: not open in time, error 5", "failed at 10000")
-    assertEquals(late, told(retried))
-    assertEquals(late, told(Step(9_000, OPENING, ERROR_CAMERA_DISABLED)))
-    // A state without an error does not take the error back.
-    assertEquals(late, told(retried, Step(500, CLOSED)))
-    assertEquals(listOf("camera: error 5", "failed at 500"), told(retried, Step(500, CLOSED, ERROR_CAMERA_DISABLED)))
+  fun anyOtherErrorLeavesTheRestOfTheTime() {
+    for (error in 1..8) {
+      if (error == ERROR_STREAM_CONFIG || error == ERROR_CAMERA_DISABLED) continue
+      for (type in listOf(CLOSING, CLOSED)) {
+        assertEquals(emptyList<String>(), told(Step(10, OPENING), Step(120, type, error), Step(4_000, OPEN)))
+        assertEquals(listOf("camera: not open in time, error $error", "failed at 10000"), told(Step(10, OPENING), Step(120, type, error)))
+      }
+    }
+    assertEquals(
+      listOf("camera: not open in time, error 6", "failed at 30000"),
+      told(Step(2_000, OPEN), Step(20_000, CLOSED, ERROR_CAMERA_FATAL_ERROR)),
+    )
+  }
+
+  @Test
+  fun anErrorOfACameraThatIsStillOpeningLeavesTheRestOfTheTime() {
+    for (error in listOf(ERROR_STREAM_CONFIG, ERROR_CAMERA_DISABLED, ERROR_CAMERA_FATAL_ERROR)) {
+      val retried = Step(100, OPENING, error)
+      assertEquals(emptyList<String>(), told(retried, Step(9_999, OPEN)))
+      val late = listOf("camera: not open in time, error $error", "failed at 10000")
+      assertEquals(late, told(retried))
+      assertEquals(late, told(Step(9_000, OPENING, error)))
+      // A state without an error does not take the error back.
+      assertEquals(late, told(retried, Step(500, CLOSED)))
+    }
+    val disabled = Step(100, OPENING, ERROR_CAMERA_DISABLED)
+    assertEquals(listOf("camera: error 5", "failed at 500"), told(disabled, Step(500, CLOSED, ERROR_CAMERA_DISABLED)))
     assertEquals(
       listOf("camera: not open in time, error 6", "failed at 10000"),
-      told(retried, Step(600, OPENING, ERROR_CAMERA_FATAL_ERROR)),
+      told(disabled, Step(600, OPENING, ERROR_CAMERA_FATAL_ERROR)),
     )
   }
 
