@@ -27,9 +27,12 @@ class WatchPairingKeyTest {
     private fun notLoading(): Unit = error("the link identity has no certificate")
 
     /** Before anything that costs battery. */
-    private fun assertFails(vararg steps: String) {
+    private fun assertFails(
+        vararg steps: String,
+        state: PairingState = PairingState.Failed,
+    ) {
         rig.pairing.open()
-        rig.awaitState(PairingState.Failed)
+        rig.awaitState(state)
         rig.awaitIdle()
         assertEquals(steps.toList(), keySteps)
     }
@@ -79,8 +82,9 @@ class WatchPairingKeyTest {
     fun besideAPinAKeyThatDoesNotLoadIsNotReplaced() {
         withOldPin()
         rig.at["load"] = ::notLoading
-        assertFails("get", "clear", "key?", "load")
+        assertFails("get", "clear", "key?", "load", state = PairingState.KeyUnusable(again = false))
         rig.assertStored(HandOffKeys.other)
+        assertEquals("pairing key not usable: IllegalStateException", rig.logged.first())
     }
 
     @Test

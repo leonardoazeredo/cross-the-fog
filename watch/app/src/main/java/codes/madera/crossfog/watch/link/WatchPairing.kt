@@ -53,18 +53,18 @@ internal interface PairingWifi {
  * counted for the code and not for a host. The end of the window is looked at only between two connections, so it
  * cannot cut a pairing whose code was accepted.
  *
- * [open], [again] and [leave] may be called from any thread. They wait for nothing and never throw: the main thread
- * calls them, [leave] at every start of the app. So neither they nor making this class touch the link, the Keystore or
- * the network; [pins] is called on the attempt's thread.
+ * [open], [again], [startOver], [leave] and [leaveUnlessEnded] may be called from any thread. They wait for nothing and
+ * never throw: the main thread calls them, [leave] at every start of the app. So neither they nor making this class
+ * touch the link, the Keystore or the network; [pins] is called on the attempt's thread.
  *
  * Whoever calls them, the session's thread and the attempt's thread meet in [current], which only changes under [lock]:
  *
  * - only the current attempt changes [state], looked at and written in one step;
- * - an attempt that is no longer current stores no pin, unless its store was asked before.
+ * - an attempt that is no longer current stores no pin and removes none, unless its store was asked before.
  *
- * What an attempt that was left had already begun to store stays, and [phoneReplaced] still hears of it. The
- * [PairingOffer] is not thread-safe: the session's thread uses it during a connection, and the attempt's thread only
- * before the first one and after a driver's end.
+ * What an attempt that was left had already begun to store or remove is done, and [phoneReplaced] still hears of it.
+ * The [PairingOffer] is not thread-safe: the session's thread uses it during a connection, and the attempt's thread
+ * only before the first one and after a driver's end.
  *
  * Lock order: [lock] comes last. It is held to look at the fields and to decide, never across a call into a part, a
  * socket, a driver, a store or [log], since each of them can block or come back here.
@@ -73,8 +73,8 @@ internal interface PairingWifi {
  * @param identity this watch's key. One is made only after it was said to be absent, or with no pin stored.
  * @param requestWifi asks for Wi-Fi for so many milliseconds and returns at once; a throw has taken nothing. What it is
  *   given is to be called, on any thread, when the address that [PairingWifi.await] gave is no longer this watch's.
- * @param phoneReplaced the stored pin is, or after a failed write may be, another phone's than before. Called on the
- *   session's thread, so it must return at once.
+ * @param phoneReplaced the stored pin was removed, or is, or after a failed write may be, another phone's than before.
+ *   Called on the attempt's or the session's thread, so it must return at once.
  * @param clock must go on while the watch sleeps.
  * @param log gets a role and the class of what was thrown, or a fixed line, nothing else: an error's text can hold an
  *   address. Called on any thread.
@@ -121,10 +121,22 @@ internal class WatchPairing(
     /** Starts another attempt, with another code, once one has ended. */
     fun again() = begin { it is PairingState.Ended }
 
+    /**
+     * Gives up the stored pairing for a key that did not load twice in a row, and pairs as a watch with no pin does,
+     * which makes a new key. Only from the state that says so.
+     */
+    fun startOver() = begin(removePin = true) { it == PairingState.KeyUnusable(again = true) }
+
     /** Ends everything. A pairing whose store was already asked to write still gets its last message out. */
-    fun leave() {
+    fun leave() = leaveFrom { true }
+
+    /** [leave], but how an attempt has ended stays, for a user who comes back to it. */
+    fun leaveUnlessEnded() = leaveFrom { it !is PairingState.Ended }
+
+    private inline fun leaveFrom(from: (PairingState) -> Boolean) {
         val left =
             lock.withLock {
+                if (!from(published.value)) return
                 current.also {
                     // First: who hears of the state may open again from there, and that attempt is not the one left.
                     current = null
@@ -134,11 +146,15 @@ internal class WatchPairing(
         left?.end()
     }
 
-    private inline fun begin(from: (PairingState) -> Boolean) {
+    private inline fun begin(
+        removePin: Boolean = false,
+        from: (PairingState) -> Boolean,
+    ) {
         val idle =
             lock.withLock {
-                if (!from(published.value)) return
-                current = Attempt()
+                val last = published.value
+                if (!from(last)) return
+                current = Attempt(removePin, keyWasUnusable = last is PairingState.KeyUnusable)
                 published.value = PairingState.Starting
                 !running.also { running = true }
             }
@@ -185,7 +201,10 @@ internal class WatchPairing(
         val until: Long,
     )
 
-    private inner class Attempt {
+    private inner class Attempt(
+        private val removePin: Boolean,
+        private val keyWasUnusable: Boolean,
+    ) {
         // These four are read and written under the lock.
         var begun = false
         private var lost = false
@@ -233,14 +252,17 @@ internal class WatchPairing(
         private fun pair(): PairingState.Ended {
             val pins = pins()
             goOn()
+            if (removePin) {
+                pins.clear()
+                // Before another look: the old phone's address must not outlive its pin.
+                guarded(phoneReplaced)
+                goOn()
+            }
             // Outside anything that catches: a pin that cannot be read is not one that is not there.
             val key =
-                if (pins.get() == null) {
-                    identity.withoutAPin { say { "pairing key not usable: ${it.javaClass.simpleName}" } }
-                } else {
-                    identity.besideAPin(pins)
-                }
+                if (pins.get() == null) identity.withoutAPin(::keyNotUsable) else identity.besideAPin(pins, ::keyNotUsable)
             goOn()
+            if (key == null) return PairingState.KeyUnusable(again = keyWasUnusable)
             val wifi =
                 requestWifi(NETWORK_MS) {
                     lock.withLock {
@@ -486,6 +508,8 @@ internal class WatchPairing(
 
     private fun note(t: Throwable) = say { "pairing: ${t.javaClass.simpleName}" }
 
+    private fun keyNotUsable(e: Exception) = say { "pairing key not usable: ${e.javaClass.simpleName}" }
+
     private inline fun say(line: () -> String) {
         try {
             log(line())
@@ -533,14 +557,24 @@ private inline fun LinkIdentity.withoutAPin(notUsable: (Exception) -> Unit): Ide
 }
 
 /**
- * The key when a pin is stored. Only an "absent" may lead to a new key here. A load that finds none after a "present"
- * is a Keystore that failed, and a new key would replace a good one and leave the old pin reading as paired.
+ * The key when a pin is stored, or null when it is there and does not load. Only an "absent" may lead to a new key
+ * here. A load that finds none after a "present" is a Keystore that failed, and a new key would replace a good one and
+ * leave the old pin reading as paired. An [Error] says nothing of the key.
  *
  * An old pin whose key is absent is cleared: without the key it is a pairing in name only, and the key made next would
  * make it read as a working one. Throws, and so ends the attempt before a key is made, when the Keystore cannot say or
  * the clear fails.
  */
-private fun LinkIdentity.besideAPin(pins: PinStore): Identity {
+private inline fun LinkIdentity.besideAPin(
+    pins: PinStore,
+    notUsable: (Exception) -> Unit,
+): Identity? {
     val isAbsent = pins.clearIfStale { !isPresent() }
-    return if (isAbsent) make() else load()
+    if (isAbsent) return make()
+    return try {
+        load()
+    } catch (e: Exception) {
+        notUsable(e)
+        null
+    }
 }

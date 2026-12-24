@@ -26,6 +26,14 @@ internal sealed interface PairingState {
 
     data object NoWifi : Ended
 
+    /**
+     * This watch's key is there and a pin is stored, but the key did not load. That can pass, so the pairing may be
+     * given up only when the attempt right before this one ended so too, which is [again].
+     */
+    data class KeyUnusable(
+        val again: Boolean,
+    ) : Ended
+
     data object Failed : Ended
 }
 
