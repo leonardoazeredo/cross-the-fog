@@ -112,9 +112,10 @@ export function createAlertOwner(deps: AlertDeps): { shell: () => ShellAlerts } 
             waiting: !deps.inFront(),
             notice: true,
             show: () =>
+              // As the message: Android cuts a title after two lines, and this text must be read whole.
               deps.show(
+                "",
                 text,
-                undefined,
                 [
                   {
                     text: OK,

@@ -3,6 +3,7 @@ import { createAlertOwner, type NativeButton } from "../../../src/ui/alertOwner.
 
 interface Shown {
   title: string;
+  message: string | undefined;
   buttons: NativeButton[] | undefined;
   dismiss(): void;
 }
@@ -13,8 +14,8 @@ function standIn() {
   let active = true;
   let listener = (): void => {};
   const owner = createAlertOwner({
-    show: (title, _message, buttons, onDismiss) => {
-      shown.push({ title, buttons, dismiss: onDismiss });
+    show: (title, message, buttons, onDismiss) => {
+      shown.push({ title, message, buttons, dismiss: onDismiss });
     },
     inFront: () => active,
     onFront: (l) => {
@@ -24,7 +25,7 @@ function standIn() {
   return {
     owner,
     shown,
-    titles: () => shown.map((s) => s.title),
+    titles: () => shown.map((s) => s.title || s.message),
     leave() {
       active = false;
     },
@@ -320,6 +321,12 @@ describe("alert owner", () => {
       press(t.shown[0], "OK");
       press(t.shown[0], "OK");
       expect(reads).toBe(1);
+    });
+
+    it("is the message, since Android cuts a title after two lines", () => {
+      const t = standIn();
+      t.owner.shell().notice("N", () => {});
+      expect(t.shown[0]).toMatchObject({ title: "", message: "N" });
     });
 
     it("waits for an open question instead of refusing it", async () => {
