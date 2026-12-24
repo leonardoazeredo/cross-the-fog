@@ -183,10 +183,10 @@ function buildController(
       await Linking.openURL(url);
     },
     openAbout() {
-      router.push("/about");
+      router.navigate("/about");
     },
     openPairing() {
-      router.push("/pair");
+      router.navigate("/pair");
     },
     exitApp: BackHandler.exitApp,
     releaseSource,

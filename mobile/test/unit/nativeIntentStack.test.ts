@@ -12,7 +12,7 @@ interface State {
   key: string;
   routeNames: string[];
   index: number;
-  routes: { name: string; state?: State }[];
+  routes: { key: string; name: string; state?: State }[];
 }
 interface Linking {
   getInitialURL(): Promise<string | null>;
@@ -76,6 +76,7 @@ async function launched(url: string | null) {
     routeNode,
   );
 
+  /** What `router.navigate` does, and a link in a running app. */
   function navigate(link: string): void {
     const { StackRouter } = router("layouts/stack-router");
     const { indexNavigationTree, reduceNavigationTree, resolveOrigin } = router(
@@ -90,10 +91,7 @@ async function launched(url: string | null) {
           key,
           {
             reduce: (from: State, action: unknown) =>
-              stack.getStateForAction(from, action, {
-                routeNames,
-                routeGetIdList: { pair: () => "pair" },
-              }),
+              stack.getStateForAction(from, action, { routeNames, routeGetIdList: {} }),
             shouldActionChangeFocus: stack.shouldActionChangeFocus,
             getStateForRouteFocus: stack.getStateForRouteFocus,
           },
@@ -117,9 +115,12 @@ async function launched(url: string | null) {
   }
 
   linking.subscribe(navigate);
+  const open = () => state.routes[0]?.state?.routes ?? [];
   return {
     open: (link: string) => onUrl({ url: link }),
-    screens: () => state.routes[0]?.state?.routes.map((route) => route.name),
+    tap: (href: string) => navigate(href),
+    screens: () => open().map((route) => route.name),
+    keys: () => open().map((route) => route.key),
   };
 }
 
@@ -129,6 +130,27 @@ it("a link opens its screen once over the map", async () => {
   await app.open("crossfog://pair");
   await app.open("crossfog://pair");
   expect(app.screens()).toEqual(["index", "pair"]);
+});
+
+it.each(["/about", "/pair"])(
+  "a second quick tap on the button of %s opens nothing",
+  async (href) => {
+    const app = await launched(null);
+    app.tap(href);
+    const keys = app.keys();
+    app.tap(href);
+    expect(app.screens()).toEqual(["index", href.slice(1)]);
+    expect(app.keys()).toEqual(keys);
+  },
+);
+
+it("no link moves a screen that is open", async () => {
+  const app = await launched(null);
+  for (const link of ["crossfog://pair", "crossfog://about", "crossfog://pair"]) {
+    const keys = app.keys();
+    await app.open(link);
+    expect(app.keys().slice(0, keys.length)).toEqual(keys);
+  }
 });
 
 it.each([
