@@ -18,9 +18,15 @@ const openIdb = async (fake, opts) => {
   return TileStore.open("db", "tiles", Object.assign({ maxEntries: 3, timeoutMs: LONG_MS }, opts));
 };
 // The touch behind a read is a chain of timers that a fixed sleep can lose against.
+// Bounded, so that a transaction that never ends fails the test instead of hanging it. performance.now, because the
+// cases stub Date.now.
 const settled = async (fake) => {
-  do await sleep(1);
-  while (fake.transactions.some((t) => !t.done));
+  const end = performance.now() + LONG_MS;
+  do {
+    await sleep(1);
+    const open = fake.transactions.filter((t) => !t.done).map((t) => t.mode);
+    assert.ok(!open.length || performance.now() < end, "still waiting for these transactions to end: " + open.join(", "));
+  } while (fake.transactions.some((t) => !t.done));
 };
 
 (async () => {
