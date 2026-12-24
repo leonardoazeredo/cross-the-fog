@@ -2,9 +2,13 @@ package codes.madera.crossfog.platform
 
 import android.content.Context
 import android.security.keystore.KeyProperties
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.io.IOException
 import java.security.KeyStore
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -311,12 +315,84 @@ class KeysTest {
     // A file where the directory belongs, so creating it fails.
     dir.writeBytes(byteArrayOf(0))
     try {
-      assertThrows(java.io.IOException::class.java) { keys.databaseKey() }
+      assertThrows(IOException::class.java) { keys.databaseKey() }
       assertFalse(aliasPresent())
       assertEquals(KeyState.FRESH, keys.keyState())
     } finally {
       dir.delete()
     }
+  }
+
+  /** What a write of the key file has before the move: this version's file, and that of the versions that wrote with AtomicFile. */
+  private fun temporaryFiles() = listOf(".tmp", ".new").map { File(Keys(context).databaseKeyFile.path + it) }
+
+  @Test
+  fun aKeyFileThatCannotBeSyncedIsNotKept() {
+    keys().databaseKeyFile.parentFile!!.mkdirs()
+    // It takes every write, and Linux refuses to sync it.
+    for (file in temporaryFiles()) Os.symlink("/dev/null", file.path)
+    assertThrows(IOException::class.java) { keys().databaseKey() }
+    assertFalse(aliasPresent())
+    assertEquals(KeyState.FRESH, keys().keyState())
+  }
+
+  @Test
+  fun aKeyFileThatCannotBeMovedIntoPlaceIsNotKept() {
+    val file = keys().databaseKeyFile
+    // A folder that is not empty comes in the way after the look for the file.
+    val keys = Keys(context, sqliteDir, readKek = { null.also { File(file, "x").mkdirs() } })
+    try {
+      assertThrows(IOException::class.java) { keys.databaseKey() }
+      assertFalse(aliasPresent())
+    } finally {
+      file.deleteRecursively()
+    }
+    assertEquals(KeyState.FRESH, keys().keyState())
+  }
+
+  @Test
+  fun aReplacementThatCannotBeMovedIntoPlaceIsNotKept() {
+    val keys = keys()
+    try {
+      File(keys.databaseKeyFile, "x").mkdirs()
+      assertEquals(KeyState.LOST, keys.keyState())
+      assertThrows(IOException::class.java) { keys.replaceLostDatabaseKey(ByteArray(32)) }
+      assertFalse(aliasPresent())
+    } finally {
+      keys.databaseKeyFile.deleteRecursively()
+    }
+  }
+
+  private fun keysWhoseFolderCannotBeSynced() =
+    Keys(context, sqliteDir, syncDir = { throw ErrnoException("fsync", OsConstants.EIO) })
+      // A folder that is there is not synced before the file is in its place.
+      .also { it.databaseKeyFile.parentFile!!.mkdirs() }
+
+  @Test
+  fun aKeyFileWhoseFolderCannotBeSyncedIsNotKept() {
+    assertThrows(IOException::class.java) { keysWhoseFolderCannotBeSynced().databaseKey() }
+    assertFalse(aliasPresent())
+    assertEquals(KeyState.FRESH, keys().keyState())
+    val key = keys().databaseKey()
+    assertArrayEquals(key, keys().databaseKey())
+  }
+
+  @Test
+  fun aReplacementWhoseFolderCannotBeSyncedIsNotKept() {
+    keys().databaseKey()
+    keys().databaseKeyFile.writeBytes(ByteArray(60))
+    assertThrows(IOException::class.java) { keysWhoseFolderCannotBeSynced().replaceLostDatabaseKey(ByteArray(32)) }
+    assertFalse(aliasPresent())
+    assertEquals(KeyState.FRESH, keys().keyState())
+  }
+
+  @Test
+  fun leftoversOfAWriteAreNoKeyAndDoNotStopTheNextOne() {
+    keys().databaseKeyFile.parentFile!!.mkdirs()
+    for (file in temporaryFiles()) file.writeBytes(ByteArray(100))
+    assertEquals(KeyState.FRESH, keys().keyState())
+    val key = keys().databaseKey()
+    assertArrayEquals(key, keys().databaseKey())
   }
 
   @Test
@@ -351,7 +427,7 @@ class KeysTest {
 
   private fun reset() {
     Keys(context).databaseKeyFile.delete()
-    File(Keys(context).databaseKeyFile.path + ".new").delete()
+    temporaryFiles().forEach { it.delete() }
     sqliteDir.deleteRecursively()
     sqliteDir.mkdirs()
     KeyStore.getInstance("AndroidKeyStore").apply {

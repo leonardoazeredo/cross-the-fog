@@ -5,7 +5,7 @@ import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
-import android.util.AtomicFile
+import android.system.ErrnoException
 import android.util.Log
 import java.io.File
 import java.io.IOException
@@ -66,6 +66,10 @@ class Keys(
   // A seam for the test of a Keystore that fails or finds no key: every look for the key-encryption key or the
   // staging key goes through it.
   private val readKek: ((String) -> SecretKey?)? = null,
+  // A seam for the tests on the JVM, which has no Android Keystore to make the key-encryption key in.
+  private val makeKek: ((String) -> SecretKey)? = null,
+  // A seam for the test of a folder that cannot be synced.
+  private val syncDir: (File) -> Unit = ::fsyncDirectory,
   // A seam for the test of a Keystore that refuses to drop its entry. Last, so a trailing lambda binds to it.
   private val deleteAlias: ((String) -> Unit)? = null,
 ) {
@@ -93,8 +97,7 @@ class Keys(
    */
   fun keyPresence(): KeyState = synchronized(LOCK) { presence() }
 
-  // Only the committed file counts: AtomicFile's `db.key.v1.new` left by a kill before its rename
-  // was never a usable key.
+  // Only the file in its place counts: what a write leaves under a temporary name was never a usable key.
   private fun presence(): KeyState = presenceOf(databaseKeyFile.exists()) { look(KEK_ALIAS) }
 
   fun databaseKey(): ByteArray = synchronized(LOCK) {
@@ -133,7 +136,8 @@ class Keys(
   /**
    * Drops a lost or unreadable database key so the next `databaseKey()` mints a new one. Refuses
    * while a database file exists, which only the old key may open, and refuses a key that still
-   * works or may work on a later read. A fresh state is accepted and only loses a stray `.new` file.
+   * works or may work on a later read. A fresh state is accepted and only loses what a write left under a
+   * temporary name.
    * Throws when the Keystore key or its file survives, or when the Keystore cannot say so, since the
    * state would then not read fresh; JS gets that as an unavailable key.
    */
@@ -160,16 +164,20 @@ class Keys(
   // same alias next, which replaces a surviving entry, and resetKeys checks that nothing is left
   // and attaches the failure to what it throws.
   private fun discardDatabaseKey(): Exception? {
-    var failure: Exception? = null
-    try {
-      (deleteAlias ?: keyStore::deleteEntry)(KEK_ALIAS)
-    } catch (e: Exception) {
-      failure = e
-    }
+    val failure = dropKek()
     databaseKeyFile.delete()
-    File(databaseKeyFile.path + ".new").delete()
+    // The second is what AtomicFile left, which wrote the file in earlier versions.
+    for (suffix in listOf(".tmp", ".new")) File(databaseKeyFile.path + suffix).delete()
     return failure
   }
+
+  private fun dropKek(): Exception? =
+    try {
+      (deleteAlias ?: keyStore::deleteEntry)(KEK_ALIAS)
+      null
+    } catch (e: Exception) {
+      e
+    }
 
   /**
    * The staging Keystore entry, minted when the Keystore has none. Unlike the database key, a lost one
@@ -204,37 +212,36 @@ class Keys(
     }
 
   private fun storeDatabaseKey(dek: ByteArray) {
-    val kek = generateKey(KEK_ALIAS)
+    val kek = (makeKek ?: ::generateKey)(KEK_ALIAS)
+    var inPlace = false
     try {
-      writeAtomically(KeyWrap(kek, KEK_ALIAS).wrap(dek))
+      writeFileAtomically(
+        databaseKeyFile.parentFile!!,
+        databaseKeyFile.name,
+        KeyWrap(kek, KEK_ALIAS).wrap(dek),
+        syncDir = { syncKeyFolders() },
+      ) { inPlace = true }
     } catch (e: Exception) {
       // An alias without its file reads as a lost key; a failed write must not leave one behind.
-      try {
-        keyStore.deleteEntry(KEK_ALIAS)
-      } catch (cleanup: Exception) {
-        e.addSuppressed(cleanup)
-      }
+      dropKek()?.let(e::addSuppressed)
+      // Nor the new file, which a power cut can still take: beside an alias that could not be dropped it reads as a
+      // key that was kept.
+      if (inPlace) databaseKeyFile.delete()
       throw e
     }
   }
 
-  private fun writeAtomically(blob: ByteArray) {
+  /**
+   * Makes the key file's place last through a power cut. The folder above is synced each time: when an earlier write
+   * failed or was stopped after it made the key's folder, nothing else syncs that folder's own entry.
+   */
+  private fun syncKeyFolders() {
     val dir = databaseKeyFile.parentFile!!
-    // An IOException, not a check(): the key's state allowed the write, the disk did not.
-    if (!dir.isDirectory && !dir.mkdirs()) throw IOException("cannot create the directory for the key")
-    // AtomicFile syncs before it renames, so a crash leaves either no file or the whole one.
-    val atomic = AtomicFile(databaseKeyFile)
-    val out = atomic.startWrite()
     try {
-      out.write(blob)
-      atomic.finishWrite(out)
-    } catch (e: Exception) {
-      try {
-        atomic.failWrite(out)
-      } catch (cleanup: Exception) {
-        e.addSuppressed(cleanup)
-      }
-      throw e
+      syncDir(dir.parentFile!!)
+      syncDir(dir)
+    } catch (e: ErrnoException) {
+      throw IOException("cannot sync the folder of the key", e)
     }
   }
 
