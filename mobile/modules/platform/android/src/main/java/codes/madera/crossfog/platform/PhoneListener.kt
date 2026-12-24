@@ -33,8 +33,9 @@ internal typealias NewPhoneSession = (ByteStream, Identity, PinStore, PhoneRoute
  * One daemon thread accepts. Everything about one connection, the load of the key too, happens on that connection's own
  * threads, so a slow Keystore or a slow host holds up the accepting only while every stranger's place is taken.
  *
- * [start] is called once. [wake] and [stop] may be called from any thread, also from inside a store or an event.
- * [events], [routes], [sink] and [loadIdentity] are called on the connections' session threads, at times on two at once.
+ * [start] is called once. [wake] and [stop] may be called from any thread but, for [stop], the main one, also from
+ * inside a store or an event. [events], [routes], [sink] and [loadIdentity] are called on the connections' session
+ * threads, at times on two at once.
  *
  * Lock order: [lock] comes last. It is held to look at the connections and to decide, never across a call into a socket,
  * a driver, a store, an event, [log] or [onEnd], since each of them can block or come back here.
@@ -81,7 +82,8 @@ internal class PhoneListener(
 
   /**
    * Ends the listener and its sessions, and returns without waiting for their end, which [onEnd] tells. A stranger's
-   * socket is closed at once; a ready session still gets its last messages out.
+   * socket is closed at once; a ready session still gets its last messages out. Not for the main thread: the close of a
+   * server socket that is in `accept` can block, seen on macOS for ten seconds and more.
    */
   fun stop() {
     val (ready, strangers) = lock.withLock {
