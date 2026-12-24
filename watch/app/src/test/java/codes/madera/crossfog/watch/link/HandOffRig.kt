@@ -317,6 +317,9 @@ internal class HandOffRig(
     val found = CopyOnWriteArrayList<InetSocketAddress>()
     val refusing = CopyOnWriteArrayList<InetSocketAddress>()
 
+    /** In each `cancel`, once it has ended the wait. */
+    @Volatile var onCancel: () -> Unit = {}
+
     /** A read waits until so many bytes are there, so that what the phone wrote in pieces arrives as one. */
     @Volatile var gather = 0
 
@@ -379,7 +382,7 @@ internal class HandOffRig(
             return if (hasWifi) network else null
         }
 
-        override fun cancel() = cancelled.countDown().also { noted("cancel await") }
+        override fun cancel() = cancelled.countDown().also { noted("cancel await") }.also { onCancel() }
 
         override fun release() = net.giveBack()
     }
@@ -407,7 +410,7 @@ internal class HandOffRig(
             return found.removeFirstOrNull()
         }
 
-        override fun cancel() = cancelled.countDown().also { noted("cancel next") }
+        override fun cancel() = cancelled.countDown().also { noted("cancel next") }.also { onCancel() }
 
         override fun stop() = discovery.giveBack()
     }
@@ -537,6 +540,7 @@ internal class HandOffRig(
             },
             config = config,
             newSession = { raw, identity, pins, routes, outbox, clock, config, events ->
+                step("session")
                 val hooked =
                     object : LinkEvents by events {
                         override fun ready() {

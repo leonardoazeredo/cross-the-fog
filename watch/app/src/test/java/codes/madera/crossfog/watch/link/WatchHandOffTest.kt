@@ -156,6 +156,14 @@ class WatchHandOffTest {
     }
 
     @Test
+    fun aWaitForAnAddressIsNeverOfNoTimeAtAll() {
+        rig.at["+disc"] = { clock.move(60_000) }
+        attempt()
+        assertEquals("next" to 1L, rig.limits.last())
+        assertEquals(1, rig.runs.size)
+    }
+
+    @Test
     fun noDialBeginsAfterThe60Seconds() =
         forEach(listOf(59_999L to 1, 60_000L to 0)) { (at, dials) ->
             rig.found += silentAddress
@@ -323,6 +331,31 @@ class WatchHandOffTest {
             assertEquals("an end that was asked for is not news", emptyList<String>(), rig.logged.toList())
         }
 
+    @Test
+    fun aCancelThatThrowsIsLoggedAndTheStopReturns() =
+        forEach(listOf("await", "next")) { step ->
+            holdUntilCancelled(step)
+            rig.onCancel = { throw IllegalStateException() }
+            rig.handOff.walkSaved()
+            rig.awaitStep(step)
+            rig.handOff.stop()
+            rig.awaitIdle()
+            assertEquals(listOf("hand-off: IllegalStateException"), rig.logged.toList())
+            rig.onCancel = {}
+        }
+
+    /** The driver then ends without a word of how the session did. */
+    @Test
+    fun aSessionThatCannotBeMadeMeansTheNextAddress() {
+        rig.address = phone.address
+        rig.at["session"] = { throw IllegalStateException() }
+        attempt()
+        assertEquals("link session: IllegalStateException", rig.logged.first())
+        assertEquals(0, rig.reasons.size)
+        assertEquals(listOf("-disc", "-multi", "-net", "-wake"), rig.steps.takeLast(4))
+        rig.assertServes(phone, ID_A)
+    }
+
     /** Those that cannot be cut short: the step ends as it does, and the attempt goes no further. */
     @Test
     fun nothingIsTakenAfterAStopAtAnyOtherStep() {
@@ -434,6 +467,39 @@ class WatchHandOffTest {
 
     @Test
     fun aStopJustBeforeReadyLetsNothingInThatHadArrived() = assertAnUnpairedSessionCarriesNothing("before ready")
+
+    @Test
+    fun aStopWhileDiscoveryIsGivenBackStoresNoAddress() =
+        forEach(listOf("-disc", "-multi")) { step ->
+            rig.found += phone.address
+            val gate = rig.holdAt(step)
+            rig.handOff.walkSaved()
+            gate.awaitArrival(step)
+            assertEquals("the session is ready", 1, rig.count("before ready"))
+            rig.handOff.stop()
+            gate.open()
+            rig.awaitIdle()
+            assertEquals(0, rig.count("put"))
+        }
+
+    @Test
+    fun aWalkReadWhileTheSessionIsStoppedIsNotOffered() {
+        rig.address = phone.address
+        rig.walk(ID_A)
+        val gate = rig.holdAt("read")
+        rig.handOff.walkSaved()
+        gate.awaitArrival("the read of the walk")
+        rig.link.pins.clear()
+        rig.handOff.stop()
+        gate.open()
+        rig.awaitIdle()
+        assertEquals("the session was ready", 1, rig.count("ready"))
+        assertNull(rig.reasons.single().inFlight)
+        eventually("the phone's end of the session") { phone.ends.isNotEmpty() }
+        assertEquals(emptyList<String>(), phone.stored.toList())
+        assertTrue(rig.isQueued(ID_A))
+        assertEquals("nothing counts against the walk", emptyList<String>(), rig.ledgerTexts.toList())
+    }
 
     @Test
     fun aStopWithNothingRunningDoesNothing() {

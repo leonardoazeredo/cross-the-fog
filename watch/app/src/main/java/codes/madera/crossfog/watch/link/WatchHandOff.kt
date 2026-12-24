@@ -35,7 +35,8 @@ internal typealias NewWatchSession =
  * Wi-Fi, the last address that worked, then discovery. A connection counts once it is `ready`; whatever ends one before
  * that means the next address, since a wrong host, a refusal and a lost connection cannot be told apart for sure. The
  * session ends by itself after [LinkConfig.silenceTimeoutMs] with nothing to carry, as the protocol has no message for
- * that. Every way out gives back what was taken, in reverse, once the connection's driver has ended: its last bytes may
+ * that. Discovery and the multicast lock are given back as soon as a session is ready. Every way out gives back what is
+ * still held, in reverse, and Wi-Fi and the wake lock only once the connection's driver has ended: its last bytes may
  * still be on their way before that.
  *
  * [walkSaved], [appOpened] and [stop] may be called from any thread. They wait for nothing and never throw: a trigger
@@ -50,8 +51,8 @@ internal typealias NewWatchSession =
  *
  * @param link the process's one [WatchLink].
  * @param loadIdentity this watch's key. It must never make one: a new key would make a stale pin look good for ever.
- * @param requestWifi asks for Wi-Fi and returns at once. What it is given is to be called, on any thread, when that
- *   Wi-Fi is lost.
+ * @param requestWifi asks for Wi-Fi and returns at once; a throw has taken nothing. What it is given is to be called,
+ *   on any thread, when the network that [WifiRequest.await] gave is lost, and for nothing else.
  * @param recording whether a walk is being recorded now.
  * @param clock must go on while the watch sleeps.
  * @param log gets a role and the class of what was thrown, or a fixed line of the driver's, nothing else: a connect
@@ -261,7 +262,8 @@ internal class WatchHandOff(
             var discovery: Discovery? = null
             while (clock.nowMillis() < until) {
                 val current = discovery ?: take(network::discover, Discovery::stop).also { discovery = it }
-                val limit = minOf(NEXT_ADDRESS_MS, until - clock.nowMillis())
+                // The start of a run can have used up the rest of the time.
+                val limit = (until - clock.nowMillis()).coerceIn(1, NEXT_ADDRESS_MS)
                 val address = waitOn(current::cancel) { current.next(limit) }
                 if (address == null) {
                     // A new run asks the network again; a running one mostly listens.
@@ -271,7 +273,8 @@ internal class WatchHandOff(
                     val served =
                         serve(network, address, identity) {
                             releaseDownTo(held)
-                            if (address != known) guarded { addresses.put(address) }
+                            // Asked here and not before the releases, which can take a while.
+                            if (address != known && !hasEnded()) guarded { addresses.put(address) }
                         }
                     if (served) return
                 }
@@ -314,15 +317,22 @@ internal class WatchHandOff(
             return started != null && started.awaitEnd(onReady)
         }
 
-        private fun goOn() = lock.withLock { if (ended) throw EndedException() }
+        private fun hasEnded() = lock.withLock { ended }
+
+        private fun goOn() {
+            if (hasEnded()) throw EndedException()
+        }
 
         /** Every step that takes something comes through here, so nothing is taken once the attempt was told to end. */
-        private fun <T> take(
+        private fun <T : Any> take(
             take: () -> T,
             release: (T) -> Unit,
         ): T {
             goOn()
-            return take().also { releases.addLast { release(it) } }
+            var taken: T? = null
+            // Before the take, as it needs memory: a part that is held must have its release.
+            releases.addLast { taken?.let(release) }
+            return take().also { taken = it }
         }
 
         private fun releaseDownTo(count: Int) {
@@ -372,7 +382,8 @@ internal class WatchHandOff(
 
         /**
          * Ends it from any thread. Who unpairs clears the pin and then stops, but the pin is read in the handshake
-         * only. So from here on no item is taken from the session or offered on it, whatever had arrived.
+         * only. So from here on no save of a route, offer of a walk or store of the address begins, whatever had
+         * arrived; one that is under way finishes.
          */
         fun shut() {
             lock.withLock { told = true }
@@ -405,14 +416,17 @@ internal class WatchHandOff(
         /**
          * Nothing for a session that is to close: it looks at the queue once more right after [ready], and a walk
          * offered then would hold up the end, and on a network that is gone count as one the phone did not confirm.
+         * Asked again after the read, which can wait for the outbox and takes a whole file.
          */
-        override fun next(): ActivityOffer? = if (lock.withLock { told }) null else link.outbox.next()
+        override fun next(): ActivityOffer? = if (isTold()) null else link.outbox.next().takeUnless { isTold() }
 
         /** The phone keeps a route whose save throws, and sends it again. */
         override fun save(offer: RouteOffer): SaveResult {
-            if (lock.withLock { told }) throw IOException("the session is over")
+            if (isTold()) throw IOException("the session is over")
             return link.routes.save(offer)
         }
+
+        private fun isTold() = lock.withLock { told }
 
         private inline fun mark(what: () -> Unit) =
             lock.withLock {
