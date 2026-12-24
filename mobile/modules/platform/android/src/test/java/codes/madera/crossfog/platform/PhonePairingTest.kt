@@ -144,10 +144,14 @@ class PhonePairingTest {
     // The watch stores only after the handshake and the proof of the code.
     storing.within("the watch's store")
     eventually("the end of the session") {
-      phone.clock.ahead += PATIENT.session.confirmTimeoutMs
-      // Has the driver look at the clock again.
-      phone.drivers.single().wake()
-      phone.reasons.isNotEmpty()
+      // Not once the session has ended: that would use up the driver's limit for the close.
+      phone.reasons.isNotEmpty().also { ended ->
+        if (!ended) {
+          phone.clock.ahead += PATIENT.session.confirmTimeoutMs
+          // Has the driver look at the clock again.
+          phone.drivers.single().wake()
+        }
+      }
     }
     go.countDown()
     assertEquals(PairFailureKind.TIMEOUT, call.outcome())
