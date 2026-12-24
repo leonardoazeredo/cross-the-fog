@@ -158,6 +158,12 @@ class PlatformModule : Module() {
       }
     }
 
+    View(QrScanView::class) {
+      Events("onScanned", "onOtherQr", "onCameraFailed")
+
+      OnViewDestroys { view: QrScanView -> view.stop() }
+    }
+
     debugFunctions { bytes -> coded(log) { stageActivity(bytes) } }
   }
 
@@ -180,8 +186,8 @@ class PlatformModule : Module() {
       throw CodedException(failure.code, failure.message, null)
     }
 
-  private companion object {
-    const val TAG = "Platform"
+  internal companion object {
+    private const val TAG = "Platform"
 
     // Here and not in the instance: the process's PhoneLink keeps it, and must not keep a module alive.
     val log: (String) -> Unit = { Log.w(TAG, it) }
