@@ -35,7 +35,10 @@ export interface FogStore {
   pending(): Promise<CopyMeta | null>;
   beginImport(file: SourceFile, source: CopyMeta["source"]): Promise<CopyMeta>;
   promotePending(): Promise<void>;
-  /** `untold`: the import that went was left by an earlier start, `recover` could not tell of it, and it was not kept. */
+  /**
+   * `untold`: the import that went was left by an earlier start, `recover` could not tell of it, and it was not seen to be
+   * the saved copy.
+   */
   discardPending(): Promise<"untold" | undefined>;
   clear(): Promise<void>;
 }
