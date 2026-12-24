@@ -26,6 +26,8 @@ android {
 
 dependencies {
   implementation project(':link')
+  // Its licence row is in mobile/scripts/licenses.ts; a test compares the two versions.
+  implementation 'com.google.zxing:core:3.5.4'
   testImplementation 'junit:junit:4.13.2'
   // The Android SDK's org.json is a stub on the JVM; this is the real one.
   testImplementation 'org.json:json:20240303'
