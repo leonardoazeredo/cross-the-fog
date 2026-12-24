@@ -103,18 +103,27 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   async function handleReady(): Promise<void> {
+    // Asked before the store is: an import that stages its copy during the read is not one whose copy is gone.
+    const waiting = importFlow.waiting();
+    let staged = true;
     try {
-      await sendReload();
+      staged = await sendReload();
     } catch (e) {
       await storeReadFailed("could not read the saved fog on ready", e);
     }
     // Runs after a failed read too: the history, unreadable count and link status wait on it, and the page sends
     // no verdict to wait for (`none` would clear its cached fog, so none is sent).
     flushNotices();
-    await deps.flows.ready();
+    // Beside the flows, not before them: a share queued behind the import asks its question before `copyGone` ends.
+    // While a restore runs the pending copy is the restore's, and the `ready` after it looks again.
+    await Promise.all([
+      waiting && !staged && !restoring ? importFlow.copyGone(waiting) : null,
+      deps.flows.ready(),
+    ]);
   }
 
-  async function sendReload(): Promise<void> {
+  /** False when there is no pending copy to serve. */
+  async function sendReload(): Promise<boolean> {
     const pending = await store.pending();
     if (pending) {
       activeFingerprint = pending.sha256;
@@ -151,6 +160,7 @@ export function createController(deps: ControllerDeps): Controller {
         deps.send({ v: 1, type: "none" });
       }
     }
+    return pending !== null;
   }
 
   async function handleNeedBytes(fingerprint: string): Promise<void> {
