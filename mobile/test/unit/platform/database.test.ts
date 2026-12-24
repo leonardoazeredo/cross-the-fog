@@ -993,11 +993,19 @@ describe("a restore whose first open after the swap reads the key as lost", () =
   const answers = <T>(sql: string) =>
     (sql.includes("user_version") ? [{ user_version: 1 }] : [{ n: 0 }]) as T[];
 
-  /** Restores over the real `createDatabase`; the build opens "restored", the open after the swap fails once. */
-  async function restore() {
+  /**
+   * Restores over the real `createDatabase`; the build opens "restored", the open after the swap fails once. With
+   * `putBackFails` so does the open of the old file that the restore puts back.
+   */
+  async function restore(putBackFails = false) {
     let opens = 0;
+    let oldFails = putBackFails;
     openFile = async (contents) => {
       if (contents === "restored" && ++opens === 2) throw wrongKey();
+      if (contents === "old" && opens === 2 && oldFails) {
+        oldFails = false;
+        throw wrongKey();
+      }
       return { ...driver(), all: async <T>(sql: string) => answers<T>(sql) };
     };
     const { replaceDatabase } = await import("../../../src/platform/replaceDatabase.js");
@@ -1010,13 +1018,17 @@ describe("a restore whose first open after the swap reads the key as lost", () =
     };
     await expect(replaceDatabase(backup)).rejects.toThrow("history is unavailable");
     expect(opens).toBeGreaterThan(1);
+    expect(oldFails).toBe(false);
   }
 
-  it("has the old history open again without a restart", async () => {
+  it.each([
+    ["", false],
+    [", also when that one reads as lost once more", true],
+  ])("has the old history open again without a restart%s", async (_, putBackFails) => {
     disk.set(LIVE_DB, "old");
     openFile = async () => driver();
     expect((await createDatabase()).kind).toBe("ready");
-    await restore();
+    await restore(putBackFails);
     expect(await openAgain()).toMatchObject({ kind: "ready", db: { contents: "old" } });
     expect([...disk]).toEqual([[LIVE_DB, "old"]]);
   });
