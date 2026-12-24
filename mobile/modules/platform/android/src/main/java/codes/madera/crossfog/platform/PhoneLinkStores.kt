@@ -27,6 +27,7 @@ internal class OutboxRoutes(
   private val ledger: ItemLedger,
   private val setAsides: SetAsideCounts,
   private val log: (String) -> Unit,
+  private val read: (String) -> ByteArray? = store::read,
   private val onDelivered: (routeId: String, revision: String) -> Unit,
 ) : PhoneRouteStore {
   /**
@@ -87,16 +88,20 @@ internal class OutboxRoutes(
         val id = ledger.prefer(remaining) ?: break
         remaining.remove(id)
         // A route that cannot be opened, or whose file cannot be read now, must not hold up the routes behind it; the
-        // page removes through discardUnreadableRoutes those still unreadable when it loads. Any other failure is
+        // page removes through discardUnreadableRoutes those still unreadable when it loads. Any other exception is
         // the key's, which hits every route alike, so it goes up and closes the session.
         val offer = try {
-          store.read(id)?.let { Frames.parseRouteOffer(it) }
+          read(id)?.let { Frames.parseRouteOffer(it) }
         } catch (e: UnreadableItemException) {
           null
         } catch (e: IOException) {
           log("queued route not read: ${e.javaClass.simpleName}")
           null
         } catch (e: FrameException) {
+          null
+        } catch (e: OutOfMemoryError) {
+          // Lack of memory can pass, so the route stays queued as it is; thrown, it would be first again every session.
+          log("queued route not read: ${e.javaClass.simpleName}")
           null
         }
         if (offer != null && offer.routeId == id) return offer
@@ -119,7 +124,7 @@ internal class OutboxRoutes(
 
   private fun logFailedDelete(e: Exception) = log("confirmed route not deleted: ${e.javaClass.simpleName}")
 
-  private fun logFailedSetAside(e: Exception) = log("route set-aside failed: ${e.javaClass.simpleName}")
+  private fun logFailedSetAside(e: Throwable) = log("route set-aside failed: ${e.javaClass.simpleName}")
 
   /** A route that cannot be looked up may still be queued, and must then not be taken for one that left. */
   private fun stillQueued(id: String): Boolean = try {
@@ -140,7 +145,7 @@ internal class OutboxRoutes(
       // already, and the queue offers whatever can still be read. A throw for a failed read would end as one
       // for a failed delete would.
       val current = try {
-        store.read(routeId)?.let { Frames.parseRouteOffer(it) }
+        read(routeId)?.let { Frames.parseRouteOffer(it) }
       } catch (e: UnreadableItemException) {
         null
       } catch (e: IOException) {
@@ -173,8 +178,10 @@ internal class OutboxRoutes(
     synchronized(store) {
       // Whatever keeps the copy from being read must not keep it in the queue.
       val revision = try {
-        store.read(id)?.let { Frames.parseRouteOffer(it) }?.takeIf { it.routeId == id }?.revision
+        read(id)?.let { Frames.parseRouteOffer(it) }?.takeIf { it.routeId == id }?.revision
       } catch (e: Exception) {
+        null
+      } catch (e: OutOfMemoryError) {
         null
       }
       try {
@@ -196,10 +203,10 @@ internal class OutboxRoutes(
    * edited since is a different revision the watch has not seen, and stays queued. Null, with nothing counted,
    * when there is no queued copy, it cannot be opened or parsed, or it was edited meanwhile.
    *
-   * A read or move that throws for any other reason, with the route still queued, is counted and rethrown, so
-   * the endpoint closes the session instead of leaving the route queued behind a refusal. The [GIVEN_UP]th
-   * failure gives the route up and does not throw, so the session goes on to the routes behind it. A failure
-   * after the route left the queue is a set-aside that worked; a route that cannot be looked up counts as
+   * A read or move that throws for any other reason, or runs out of memory, with the route still queued, is
+   * counted and rethrown, so the session does not go on with the route queued behind a refusal. The
+   * [GIVEN_UP]th failure gives the route up and does not throw, so the session goes on to the routes behind
+   * it. A failure after the route left the queue is a set-aside that worked; a route that cannot be looked up counts as
    * still queued.
    */
   fun setAsideIfOffered(id: String, offered: String?): Unoffered? =
@@ -207,7 +214,7 @@ internal class OutboxRoutes(
       var current: String? = null
       try {
         current = try {
-          store.read(id)?.let { Frames.parseRouteOffer(it) }?.takeIf { it.routeId == id }?.revision
+          read(id)?.let { Frames.parseRouteOffer(it) }?.takeIf { it.routeId == id }?.revision
         } catch (e: UnreadableItemException) {
           null
         } catch (e: FrameException) {
@@ -215,7 +222,10 @@ internal class OutboxRoutes(
         }
         if (current == null || current != offered) return@synchronized null
         store.setAside(id)
-      } catch (e: Exception) {
+      } catch (e: Throwable) {
+        // By class: an out-of-memory counts like any failed set-aside, or the route, which the ledger has just
+        // forgotten, would be first again in every session. Other errors are not this store's to count.
+        if (e !is Exception && e !is OutOfMemoryError) throw e
         logFailedSetAside(e)
         // Asked of the file, since a read may be what failed, and what fails one can fail a listing too.
         if (stillQueued(id)) {

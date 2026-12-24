@@ -1,17 +1,26 @@
 package codes.madera.crossfog.platform
 
 import codes.madera.crossfog.link.ActivityOffer
+import codes.madera.crossfog.link.ByteStream
+import codes.madera.crossfog.link.Clock
 import codes.madera.crossfog.link.CloseInfo
 import codes.madera.crossfog.link.CloseReason
+import codes.madera.crossfog.link.Framing
+import codes.madera.crossfog.link.Hello
 import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemLedger
 import codes.madera.crossfog.link.ItemRef
 import codes.madera.crossfog.link.LedgerStore
+import codes.madera.crossfog.link.Message
+import codes.madera.crossfog.link.Messages
+import codes.madera.crossfog.link.PhoneEndpoint
 import codes.madera.crossfog.link.Refusal
 import codes.madera.crossfog.link.RefusalReason
 import codes.madera.crossfog.link.Revision
 import codes.madera.crossfog.link.RouteOffer
+import codes.madera.crossfog.link.RouteSaved
 import codes.madera.crossfog.link.SaveResult
+import java.io.ByteArrayOutputStream
 import java.io.File
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertArrayEquals
@@ -358,6 +367,132 @@ class PhoneLinkStoresTest {
     assertNull(r.setAside(a).revision)
     assertEquals(emptyList<String>(), outboxStore().list())
     assertTrue(File(outboxDir, "aside/$a.bin").isFile)
+  }
+
+  // ---- a route that runs out of memory
+
+  /** Ids whose read runs out of memory, for as long as they are here. */
+  private val tooBig = mutableSetOf<String>()
+
+  private fun shortOfMemory(ledger: ItemLedger = ledger()): OutboxRoutes {
+    val store = outboxStore()
+    val read = { id: String -> if (id in tooBig) throw OutOfMemoryError() else store.read(id) }
+    return OutboxRoutes(store, ledger, setAsides(), { logged += it }, read) { id, rev -> saved += id to rev }
+  }
+
+  private fun queueOldestFirst(r: OutboxRoutes) {
+    r.queue(a, routeJson(a))
+    r.queue(b, routeJson(b))
+    File(outboxDir, "$a.bin").setLastModified(1_000_000)
+    File(outboxDir, "$b.bin").setLastModified(2_000_000)
+  }
+
+  /** One session with a watch that saves every route; the ids it was sent. */
+  private fun session(r: OutboxRoutes): List<String> {
+    val written = ByteArrayOutputStream()
+    val stream = object : ByteStream {
+      override fun write(bytes: ByteArray) = written.write(bytes)
+
+      override fun close() = Unit
+    }
+    val closes = mutableListOf<CloseReason>()
+    val real = LedgerEvents(ledger(), r) { _, _ -> }
+    val events = object : codes.madera.crossfog.link.LinkEvents by real {
+      override fun closedWith(info: CloseInfo) {
+        closes += info.reason
+        real.closedWith(info)
+      }
+    }
+    val clock = object : Clock {
+      override fun nowMillis() = 0L
+    }
+    val endpoint = PhoneEndpoint(stream, clock, r, StagingSink(stagingStore()) {}, events)
+
+    fun sent(): List<Message> {
+      val input = written.toByteArray().inputStream()
+      written.reset()
+      return generateSequence { Framing.readFrame(input) }.map(Messages::parse).toList()
+    }
+
+    fun feed(message: Message) {
+      val bytes = Framing.encode(Messages.encode(message))
+      endpoint.onBytes(bytes, 0, bytes.size)
+    }
+    endpoint.open()
+    sent()
+    feed(Hello(listOf(1)))
+    val offered = mutableListOf<String>()
+    while (offered.size < 6) {
+      val route = sent().filterIsInstance<RouteOffer>().singleOrNull() ?: break
+      offered += route.routeId
+      feed(RouteSaved(route.routeId, route.revision))
+    }
+    endpoint.onClosed()
+    assertEquals(listOf(CloseReason.PEER_CLOSED), closes)
+    return offered
+  }
+
+  @Test
+  fun aRouteThatRunsOutOfMemoryWhenReadLetsTheOneBehindItGoAndIsOfferedLater() {
+    val r = shortOfMemory()
+    queueOldestFirst(r)
+    tooBig += a
+    assertEquals(b, r.nextQueued()!!.routeId)
+    assertTrue(File(outboxDir, "$a.bin").isFile && File(outboxDir, "$b.bin").isFile)
+    assertEquals(listOf(b), session(r))
+    assertEquals(emptyList<String>(), session(r))
+    assertTrue("kept in the queue", File(outboxDir, "$a.bin").isFile)
+    assertFalse(File(outboxDir, "aside").exists())
+    assertEquals("queued route not read: OutOfMemoryError", logged.distinct().single())
+    tooBig.clear()
+    assertEquals(listOf(a), session(r))
+  }
+
+  @Test
+  fun aRouteTheLedgerGivesUpIsSetAsideAlsoWhenItsReadRunsOutOfMemory() {
+    val r = shortOfMemory()
+    r.queue(a, routeJson(a))
+    tooBig += a
+    assertNull(r.setAside(a).revision)
+    assertTrue(File(outboxDir, "aside/$a.bin").isFile)
+  }
+
+  @Test
+  fun aRefusedRouteWhoseReadRunsOutOfMemoryIsGivenUpAtTheThirdAndTheOneBehindItGoesOut() {
+    val l = ledger()
+    val r = shortOfMemory(l)
+    val asides = mutableListOf<Pair<String, String?>>()
+    val events = LedgerEvents(l, r) { id, revision -> asides += id to revision }
+    queueOldestFirst(r)
+    val revision = r.nextQueued()!!.revision
+    val refusal = Refusal(ItemRef(ItemKind.ROUTE, a), RefusalReason.UNREADABLE, revision)
+    repeat(2) {
+      // Offered in this session, so its first read worked; the one for the refusal does not.
+      tooBig.clear()
+      assertEquals(a, r.nextQueued()!!.routeId)
+      tooBig += a
+      assertThrows(OutOfMemoryError::class.java) { events.itemRefused(refusal) }
+    }
+    assertTrue(asides.isEmpty())
+    tooBig.clear()
+    assertEquals(a, r.nextQueued()!!.routeId)
+    tooBig += a
+    events.itemRefused(refusal)
+    tooBig.clear()
+    assertEquals(listOf<Pair<String, String?>>(a to revision), asides)
+    assertEquals(b, r.nextQueued()!!.routeId)
+    assertTrue("kept, not moved", File(outboxDir, "$a.bin").isFile)
+  }
+
+  @Test
+  fun aConfirmedRouteWhoseReadRunsOutOfMemoryIsLeftToTheCaller() {
+    val r = shortOfMemory()
+    r.queue(a, routeJson(a))
+    val revision = r.nextQueued()!!.revision
+    tooBig += a
+    assertThrows(OutOfMemoryError::class.java) { r.markDelivered(a, revision) }
+    assertTrue(saved.isEmpty())
+    assertTrue(File(outboxDir, "$a.bin").isFile)
   }
 
   // ---- the staging store as the phone endpoint's activity sink
