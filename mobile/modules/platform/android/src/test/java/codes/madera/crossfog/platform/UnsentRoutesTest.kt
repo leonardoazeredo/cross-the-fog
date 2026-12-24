@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -81,6 +82,29 @@ class UnsentRoutesTest {
   fun aRouteWhoseReadFailsIsCountedAndRemoved() {
     store().stage(a, route(a))
     val removed = discardUnreadableRoutes(listOf(a), { throw IOException("x") }, { store().release(it) }, { reports += it })
+    assertEquals(1, removed)
+    assertFalse(File(dir, "$a.bin").exists())
+  }
+
+  // The folder cannot be searched while the route is judged, and can again by the time it is deleted.
+  @Test
+  fun aRouteThatCannotBeLookedUpIsCountedAndRemoved() {
+    assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+    val s = store()
+    s.stage(a, route(a))
+    val removed = discardUnreadableRoutes(
+      listOf(a),
+      { id ->
+        check(dir.setExecutable(false))
+        try {
+          s.read(id)
+        } finally {
+          dir.setExecutable(true)
+        }
+      },
+      { s.release(it) },
+      { reports += it },
+    )
     assertEquals(1, removed)
     assertFalse(File(dir, "$a.bin").exists())
   }

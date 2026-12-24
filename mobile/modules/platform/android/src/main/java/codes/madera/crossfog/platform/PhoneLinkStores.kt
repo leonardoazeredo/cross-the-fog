@@ -131,7 +131,8 @@ internal class OutboxRoutes(
   /**
    * The watch has the route, so a copy that cannot be deleted still counts as delivered: it is reported,
    * left out of [nextQueued] and deleted later. A throw would offer it to the watch again, and after
-   * repeated closes have the ledger set it aside and announce it as not sent.
+   * repeated closes have the ledger set it aside and announce it as not sent. For the same reason a queued copy
+   * that cannot be read does not throw: its class is logged and nothing is marked.
    */
   override fun markDelivered(routeId: String, revision: String): Boolean {
     synchronized(store) {
@@ -165,8 +166,8 @@ internal class OutboxRoutes(
    * Takes a route the ledger gave up on out of the queue without deleting it, and forgets its ledger counts.
    * A move that fails does not throw: the route is given up at once, with no further tries, since it has
    * already failed as often as the ledger allows, and keeps its ledger counts until it is queued again. A
-   * failure after the route left the queue is a set-aside that worked. The revision is null when the queued
-   * copy could not be read.
+   * failure after the route left the queue is a set-aside that worked; a route that cannot be looked up counts
+   * as still queued. The revision is null when the queued copy could not be read.
    */
   fun setAside(id: String): Unoffered =
     synchronized(store) {
@@ -198,7 +199,8 @@ internal class OutboxRoutes(
    * A read or move that throws for any other reason, with the route still queued, is counted and rethrown, so
    * the endpoint closes the session instead of leaving the route queued behind a refusal. The [GIVEN_UP]th
    * failure gives the route up and does not throw, so the session goes on to the routes behind it. A failure
-   * after the route left the queue is a set-aside that worked.
+   * after the route left the queue is a set-aside that worked; a route that cannot be looked up counts as
+   * still queued.
    */
   fun setAsideIfOffered(id: String, offered: String?): Unoffered? =
     synchronized(store) {
