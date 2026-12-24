@@ -10,10 +10,14 @@ enum class TlsEnd(val reason: CloseReason) {
   /** The peer sent close_notify. */
   CLEAN(CloseReason.PEER_CLOSED),
 
-  /** The stream ended after the handshake with no close_notify. */
+  /** The stream ended after the handshake with no close_notify and no alert: a lost connection, though a refusal whose alert was lost looks the same. */
   TRUNCATED(CloseReason.TLS_TRUNCATED),
 
-  /** A client that had finished its handshake got an alert or an end before the peer said anything: the server does not trust it. */
+  /**
+   * A client that had finished its handshake got an alert before the peer said anything: most likely the server does
+   * not trust it. Not certain, since the engine says of an alert, of a record it cannot read and of a write that
+   * failed only that something threw.
+   */
   REFUSED(CloseReason.TLS_REFUSED),
 
   /** The handshake or a record failed. */
@@ -92,13 +96,7 @@ class TlsSession(
   /** The transport ended. */
   fun onTransportClosed() {
     if (ended) return
-    end(
-      when {
-        !secured -> TlsEnd.FAILED
-        engine.useClientMode && !sawPlain -> TlsEnd.REFUSED
-        else -> TlsEnd.TRUNCATED
-      },
-    )
+    end(if (secured) TlsEnd.TRUNCATED else TlsEnd.FAILED)
   }
 
   /** The protocol the engine negotiated, for tests. */
@@ -180,12 +178,16 @@ class TlsSession(
     }
   }
 
-  /** After a failure the engine holds an alert for the peer; the peer learns why only if it is written before the transport closes. */
+  /**
+   * After a failure the engine may hold an alert for the peer, which learns why only if it is written before the
+   * transport closes. Asked for whatever the engine's status is: Android's reports NOT_HANDSHAKING while it holds one.
+   * An engine with nothing to say writes nothing.
+   */
   private fun sendAlert() {
     try {
-      if (!ended && engine.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_WRAP) wrap(ByteBuffer.allocate(0))
-    } catch (e: Exception) {
-      // the transport may be gone; the caller reports the failure that led here
+      if (!ended) seal(ByteBuffer.allocate(0))
+    } catch (t: Throwable) {
+      // the transport may be gone, or memory with it; the caller reports the failure that led here
     }
   }
 

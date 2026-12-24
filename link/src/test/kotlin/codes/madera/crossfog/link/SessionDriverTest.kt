@@ -800,7 +800,35 @@ class SessionDriverTest {
     }
   }
 
+  // ---- a peer that is refused ----
+
+  @Test
+  fun aWatchThePhoneDoesNotPinIsToldSoEveryTime() {
+    repeat(20) {
+      DriverPair(phonePins = MemoryPins(TestKeys.attacker.spkiHash()), outbox = DriverOutbox(activity())).start().use { p ->
+        assertEquals("time $it", CloseReason.TLS_REFUSED, p.watch.end(onlyThis = true))
+        assertEquals(CloseReason.TLS_FAILED, p.phone.end())
+        assertEquals("the phone was never ready", 1L, p.phone.ready.count)
+        assertEquals("the watch was never ready", 1L, p.watch.ready.count)
+      }
+    }
+  }
+
   // ---- a send that fails ----
+
+  @Test
+  fun aWriteTheTransportRefusesOnAHealthySessionEndsItOnce() {
+    DriverPair().start().use { p ->
+      p.awaitReady()
+      p.phone.awaitBlockedRead()
+      p.onPhoneRecord = { throw IOException("secret") }
+      p.routes.late = route()
+      p.phone.driver.wake()
+      assertEquals(CloseReason.WRITE_FAILED, p.phone.end(onlyThis = true))
+      assertTrue(p.phone.logged.isEmpty())
+      assertEquals(CloseReason.TLS_TRUNCATED, p.watch.end())
+    }
+  }
 
   @Test
   fun aSendThatFailsWhileTheReadIsBlockedEndsTheSession() {

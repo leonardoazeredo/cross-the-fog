@@ -37,7 +37,7 @@ class TlsSessionTest {
     // TLS 1.3: the watch (client) is secure before the phone has checked its certificate, so its endpoint opened and wrote a hello ...
     assertTrue(n.watch.secured)
     assertTrue(n.watch.endpoint != null)
-    // ... which the phone never read, and the refusal reaches the watch as an end before any message from the phone.
+    // ... which the phone never read, and the refusal reaches the watch as an alert before any message from the phone.
     assertNull(n.phone.endpoint)
     assertEquals(0, n.phone.plainBytes)
     assertEquals(TlsEnd.REFUSED, n.watch.end)
@@ -45,14 +45,14 @@ class TlsSessionTest {
   }
 
   @Test
-  fun aClientThatLosesTheStreamAfterItsHandshakeWithNoAlertAndNoMessageIsToldItWasRefused() {
+  fun aClientThatLosesTheStreamAfterItsHandshakeWithNoAlertAndNoMessageIsNotToldItWasRefused() {
     val n = NormalRig()
     n.rig.toClient = { if (n.watch.secured) null else it }
     n.rig.run()
     assertTrue(n.watch.secured)
     n.watch.session.onTransportClosed()
-    assertEquals(TlsEnd.REFUSED, n.watch.end)
-    assertEquals(listOf(CloseReason.TLS_REFUSED), n.watch.events.closed)
+    assertEquals(TlsEnd.TRUNCATED, n.watch.end)
+    assertEquals(listOf(CloseReason.TLS_TRUNCATED), n.watch.events.closed)
   }
 
   @Test
@@ -295,5 +295,76 @@ class TlsSessionTest {
       assertEquals("$callback: nothing was sent about it", writes, out.writes)
       assertEquals(callback, if (callback == "onEnd") listOf(TlsEnd.CLEAN) else emptyList(), ends)
     }
+  }
+
+  @Test
+  fun theAlertGoesOutAlsoWhenTheEngineDoesNotAskForAWrap() {
+    val n = NormalRig(
+      phonePins = MemoryPins(TestKeys.attacker.spkiHash()),
+      phoneEngine = { trust -> StandInEngine(Tls.engine(TestKeys.phone, trust, client = false), trust) },
+    )
+    n.rig.deliverEof = false
+    n.rig.run()
+    assertEquals(listOf(TlsEnd.FAILED), n.phone.ends)
+    assertEquals(listOf(TlsEnd.REFUSED), n.watch.ends)
+    assertEquals(false, n.phone.secured)
+    assertNull(n.phone.endpoint)
+    assertEquals(TlsFailure.PIN, n.phone.failureAtEnd)
+  }
+
+  @Test
+  fun aWriteThatFailsInTheHandshakeEndsItAndTheAlertBehindItDoesNotFinishIt() {
+    for (side in listOf("phone", "watch")) {
+      var tried = 0
+      for (nth in 1..20) {
+        val n = NormalRig()
+        val peer = if (side == "phone") n.phone else n.watch
+        var writes = 0
+        peer.out.onWrite = { if (!peer.secured && ++writes == nth) throw java.io.IOException("gone") }
+        n.rig.run()
+        // every write of its handshake has had its turn
+        if (writes < nth) break
+        tried++
+        assertEquals("$side, write $nth", false, peer.secured)
+        assertNull("$side, write $nth", peer.endpoint)
+        assertEquals("$side, write $nth", listOf(TlsEnd.FAILED), peer.ends)
+      }
+      assertTrue(side, tried in 1 until 20)
+    }
+  }
+
+  @Test(timeout = WAIT_S * 1000)
+  fun aWriteThatFailsOnASecureSessionWithAHealthyEngineEndsItOnce() {
+    var engine: StandInEngine? = null
+    val n = NormalRig(phoneEngine = { trust -> StandInEngine(Tls.engine(TestKeys.phone, trust, client = false), trust).also { engine = it } })
+    n.rig.run()
+    assertEquals(1, n.phone.events.ready)
+    var tried = 0
+    n.phone.out.onWrite = {
+      tried++
+      throw java.io.IOException("gone")
+    }
+    engine!!.asksForWrap = true
+    n.phone.session.onBytes(ByteArray(0), 0, 0)
+    assertEquals("a healthy engine has no alert to send", 1, tried)
+    assertEquals(listOf(TlsEnd.FAILED), n.phone.ends)
+    assertEquals(listOf(CloseReason.TLS_FAILED), n.phone.events.closed)
+  }
+
+  @Test
+  fun anAlertThatRunsOutOfMemoryDoesNotHideTheFailureItWasAbout() {
+    val n = NormalRig(phonePins = MemoryPins(TestKeys.attacker.spkiHash()))
+    var tried = 0
+    n.phone.out.onWrite = {
+      if (n.phone.trust.failure != null) {
+        tried++
+        throw OutOfMemoryError("secret")
+      }
+    }
+    n.rig.run()
+    assertEquals("the alert was tried", 1, tried)
+    assertEquals(listOf(TlsEnd.FAILED), n.phone.ends)
+    assertEquals(TlsFailure.PIN, n.phone.failureAtEnd)
+    assertEquals("no alert came", listOf(TlsEnd.TRUNCATED), n.watch.ends)
   }
 }

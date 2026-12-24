@@ -109,12 +109,13 @@ enum class CloseReason {
   /** The TLS handshake or a TLS record failed (the failure kind is on the session, never peer text). */
   TLS_FAILED,
   /**
-   * The peer ended or refused the session before it said anything. A TLS 1.3 client finishes its
-   * handshake before the server has checked the client certificate, so a server that does not pin
-   * this end shows as an alert or an end of stream after the client's handshake, and that is this reason.
+   * The peer most likely refused this end: a TLS 1.3 client finishes its handshake before the server has
+   * checked the client certificate, so a server that does not pin this end shows as an alert after the client's
+   * handshake and before the server has said anything. Likely and not certain: a damaged record or a failed write
+   * at that moment reads the same. An end of stream with no alert is [TLS_TRUNCATED].
    */
   TLS_REFUSED,
-  /** The stream ended without a TLS close_notify, so the end may have been cut by someone on the path. */
+  /** The stream ended without a TLS close_notify, so the end may have been cut by someone on the path; a refusal whose alert was lost reads the same. */
   TLS_TRUNCATED,
   /** A pairing session finished as designed (both pins committed). */
   PAIRING_COMPLETE,

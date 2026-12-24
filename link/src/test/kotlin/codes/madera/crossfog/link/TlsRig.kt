@@ -1,7 +1,11 @@
 package codes.madera.crossfog.link
 
+import java.nio.ByteBuffer
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLEngineResult
+import javax.net.ssl.SSLEngineResult.HandshakeStatus
+import javax.net.ssl.SSLSession
 
 /** A transport in memory: bytes written to one end are read at the other. */
 class QueueStream : ByteStream {
@@ -59,7 +63,8 @@ class Peer(
   val session = TlsSession(out, engine, trust, clock, config, this)
   var endpoint: Endpoint? = null
   var secured = false
-  var end: TlsEnd? = null
+  val ends = mutableListOf<TlsEnd>()
+  val end: TlsEnd? get() = ends.lastOrNull()
   var failureAtEnd: TlsFailure? = null
   var plainBytes = 0
 
@@ -80,7 +85,7 @@ class Peer(
   }
 
   override fun onEnd(end: TlsEnd) {
-    this.end = end
+    ends += end
     failureAtEnd = session.failure
     if (end == TlsEnd.CLEAN) endpoint?.onClosed() else endpoint?.closeWith(end.reason)
   }
@@ -186,6 +191,66 @@ fun tls12Engine(identity: Identity, trust: PinningTrustManager, client: Boolean,
   }
 }
 
+/**
+ * [inner] with two things only another engine or peer would show:
+ *
+ * - it refuses a certificate as Android's does, inside `unwrap`, and then holds the alert but reports
+ *   [HandshakeStatus.NOT_HANDSHAKING] (the JVM's refuses in a task and asks for a wrap).
+ *   With the alert it says FINISHED, the worst an engine could do: an alert must never make a session secure;
+ * - it asks for one wrap, and has a record for it, when [asksForWrap] is set, as an engine does that answers a peer's key update.
+ */
+class StandInEngine(private val inner: SSLEngine, private val trust: PinningTrustManager) : SSLEngine() {
+  var asksForWrap = false
+
+  override fun getHandshakeStatus(): HandshakeStatus = when {
+    trust.failure != null -> HandshakeStatus.NOT_HANDSHAKING
+    asksForWrap -> HandshakeStatus.NEED_WRAP
+    else -> inner.handshakeStatus
+  }
+
+  override fun unwrap(src: ByteBuffer, dsts: Array<out ByteBuffer>, offset: Int, length: Int): SSLEngineResult {
+    val r = inner.unwrap(src, dsts, offset, length)
+    while (true) (inner.delegatedTask ?: break).run()
+    // The JVM's throws what a task met at the next call.
+    if (trust.failure != null) return inner.unwrap(ByteBuffer.allocate(0), dsts, offset, length)
+    // FINISHED is said once, in a result.
+    val status = if (r.handshakeStatus == HandshakeStatus.NEED_TASK) inner.handshakeStatus else r.handshakeStatus
+    return SSLEngineResult(r.status, status, r.bytesConsumed(), r.bytesProduced())
+  }
+
+  override fun getDelegatedTask(): Runnable? = null
+  override fun wrap(srcs: Array<out ByteBuffer>, offset: Int, length: Int, dst: ByteBuffer): SSLEngineResult {
+    if (trust.failure != null) {
+      val r = inner.wrap(srcs, offset, length, dst)
+      return SSLEngineResult(r.status, HandshakeStatus.FINISHED, r.bytesConsumed(), r.bytesProduced())
+    }
+    if (!asksForWrap) return inner.wrap(srcs, offset, length, dst)
+    asksForWrap = false
+    return inner.wrap(ByteBuffer.wrap(byteArrayOf(0)), dst)
+  }
+
+  override fun closeInbound() = inner.closeInbound()
+  override fun isInboundDone() = inner.isInboundDone
+  override fun closeOutbound() = inner.closeOutbound()
+  override fun isOutboundDone() = inner.isOutboundDone
+  override fun getSupportedCipherSuites(): Array<String> = inner.supportedCipherSuites
+  override fun getEnabledCipherSuites(): Array<String> = inner.enabledCipherSuites
+  override fun setEnabledCipherSuites(suites: Array<out String>) = inner.setEnabledCipherSuites(suites)
+  override fun getSupportedProtocols(): Array<String> = inner.supportedProtocols
+  override fun getEnabledProtocols(): Array<String> = inner.enabledProtocols
+  override fun setEnabledProtocols(protocols: Array<out String>) = inner.setEnabledProtocols(protocols)
+  override fun getSession(): SSLSession = inner.session
+  override fun beginHandshake() = inner.beginHandshake()
+  override fun setUseClientMode(mode: Boolean) = inner.setUseClientMode(mode)
+  override fun getUseClientMode() = inner.useClientMode
+  override fun setNeedClientAuth(need: Boolean) = inner.setNeedClientAuth(need)
+  override fun getNeedClientAuth() = inner.needClientAuth
+  override fun setWantClientAuth(want: Boolean) = inner.setWantClientAuth(want)
+  override fun getWantClientAuth() = inner.wantClientAuth
+  override fun setEnableSessionCreation(flag: Boolean) = inner.setEnableSessionCreation(flag)
+  override fun getEnableSessionCreation() = inner.enableSessionCreation
+}
+
 /** The normal session: the phone is the TLS server, the watch the TLS client. */
 class NormalRig(
   val phoneId: Identity = TestKeys.phone,
@@ -194,12 +259,14 @@ class NormalRig(
   val watchPins: PinStore = MemoryPins(TestKeys.phone.spkiHash()),
   val clock: FakeClock = FakeClock(),
   val config: LinkConfig = LinkConfig(),
+  phoneEngine: (PinningTrustManager) -> SSLEngine = { Tls.engine(phoneId, it, client = false) },
 ) {
   val phoneRoutes = FakePhoneRoutes()
   val sink = FakeSink()
   val watchRoutes = FakeWatchRoutes()
   val outbox = FakeOutbox()
-  val phone = Peer(phoneId, false, PinningTrustManager.pinned(phonePins), clock, config, { s, e -> PhoneEndpoint(s, clock, phoneRoutes, sink, e, config) })
+  private val phoneTrust = PinningTrustManager.pinned(phonePins)
+  val phone = Peer(phoneId, false, phoneTrust, clock, config, { s, e -> PhoneEndpoint(s, clock, phoneRoutes, sink, e, config) }, phoneEngine(phoneTrust))
   val watch = Peer(watchId, true, PinningTrustManager.pinned(watchPins), clock, config, { s, e -> WatchEndpoint(s, clock, watchRoutes, outbox, e, config) })
   val rig = Rig(phone, watch)
 }
