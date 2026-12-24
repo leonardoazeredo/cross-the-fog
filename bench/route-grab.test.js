@@ -124,6 +124,28 @@ const cases = {
     assert.deepEqual(t.asked, [[13.7, 13.71, 13.73]]);
   },
 
+  async "the list the page holds has the pins where they are, however the grab ends"() {
+    const drag = (t) => t.box.fire("touchmove", { touches: [t.touch(0, 13.716)], preventDefault() {} });
+    const ends = {
+      mouseup: ["mouseGrab", (t) => t.move(13.716), () => document.fire("mouseup")],
+      touchend: ["touchGrab", drag, (t) => t.lift(0)],
+      touchcancel: ["touchGrab", drag, (t) => t.lift(0, "touchcancel")],
+      "a second finger": ["touchGrab", drag, (t) => { t.lift(1); t.lift(0); }],
+      clear: ["touchGrab", drag, (t) => { t.tool.clear(); t.lift(0); }, []],
+      setWaypoints: ["mouseGrab", (t) => t.move(13.716), (t) => { t.tool.setWaypoints([at(13.8), at(13.81)]); document.fire("mouseup"); }, [13.8, 13.81]]
+    };
+    for (const [name, [grab, move, end, left = [13.7, 13.716, 13.72]]] of Object.entries(ends)) {
+      const t = editor();
+      let listed;
+      t.tool.onWaypoints = (l) => { listed = l.map((p) => p.lng); };
+      t[grab]();
+      move(t);
+      end(t);
+      assert.deepEqual(listed, left, name);
+      assert.deepEqual(t.lngs(), left, name);
+    }
+  },
+
   async "a drag that ends on a removed pin brings nothing back"() {
     for (const [remove, left] of [[(t) => t.tool.clear(), []], [(t) => t.tool.setWaypoints([at(13.8), at(13.81)]), [13.8, 13.81]]]) {
       const t = editor();
