@@ -121,6 +121,13 @@ internal class OutboxRoutes(
 
   private fun logFailedSetAside(e: Exception) = log("route set-aside failed: ${e.javaClass.simpleName}")
 
+  /** A route that cannot be looked up may still be queued, and must then not be taken for one that left. */
+  private fun stillQueued(id: String): Boolean = try {
+    store.holds(id)
+  } catch (e: IOException) {
+    true
+  }
+
   /**
    * The watch has the route, so a copy that cannot be deleted still counts as delivered: it is reported,
    * left out of [nextQueued] and deleted later. A throw would offer it to the watch again, and after
@@ -128,11 +135,15 @@ internal class OutboxRoutes(
    */
   override fun markDelivered(routeId: String, revision: String): Boolean {
     synchronized(store) {
-      // A route that cannot be opened now cannot be compared, so nothing is marked; the watch has it
-      // already, and the queue offers whatever can still be read.
+      // A route that cannot be opened or read now cannot be compared, so nothing is marked; the watch has it
+      // already, and the queue offers whatever can still be read. A throw for a failed read would end as one
+      // for a failed delete would.
       val current = try {
         store.read(routeId)?.let { Frames.parseRouteOffer(it) }
       } catch (e: UnreadableItemException) {
+        null
+      } catch (e: IOException) {
+        log("confirmed route not read: ${e.javaClass.simpleName}")
         null
       } catch (e: FrameException) {
         null
@@ -169,7 +180,7 @@ internal class OutboxRoutes(
         store.setAside(id)
       } catch (e: Exception) {
         logFailedSetAside(e)
-        if (store.holds(id)) {
+        if (stillQueued(id)) {
           setAsides.set(id, GIVEN_UP)
           return@synchronized Unoffered(revision)
         }
@@ -205,7 +216,7 @@ internal class OutboxRoutes(
       } catch (e: Exception) {
         logFailedSetAside(e)
         // Asked of the file, since a read may be what failed, and what fails one can fail a listing too.
-        if (store.holds(id)) {
+        if (stillQueued(id)) {
           val failures = setAsides.of(id) + 1
           setAsides.set(id, failures)
           if (failures < GIVEN_UP) throw e

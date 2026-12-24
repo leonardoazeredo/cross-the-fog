@@ -57,11 +57,14 @@ class StagingStore(
   @Synchronized
   fun list(): List<String> = stagedIds(dir)
 
-  /** Whether the item is listed, asked of its own file: a listing can fail where that still answers. */
+  /**
+   * Whether the item is listed, asked of its own file: a listing can fail where that still answers. Throws
+   * [IOException] when it cannot be told.
+   */
   @Synchronized
   fun holds(id: String): Boolean {
     requireId(id)
-    return File(dir, "$id$BIN").exists()
+    return isThere(File(dir, "$id$BIN"))
   }
 
   /** The same ids, least recently written first (an item staged again counts as new); ties by id. */
@@ -78,7 +81,7 @@ class StagingStore(
   fun setAside(id: String) {
     requireId(id)
     val file = File(dir, "$id$BIN")
-    if (file.exists()) {
+    if (isThere(file)) {
       val aside = File(dir, StoredNames.ASIDE_DIR)
       if (!aside.isDirectory && !aside.mkdirs()) throw IOException("cannot create the aside directory")
       if (!file.renameTo(File(aside, "$id$BIN"))) throw IOException("cannot move the item aside")
@@ -86,7 +89,7 @@ class StagingStore(
       syncDir(dir)
     }
     val tmp = File(dir, "$id.tmp")
-    if (!tmp.delete() && tmp.exists()) throw IOException("cannot delete a staged file")
+    if (!tmp.delete() && isThere(tmp)) throw IOException("cannot delete a staged file")
   }
 
   /** An item moved aside, or null when none is. Throws like [read] for one that cannot be opened. */
@@ -94,7 +97,7 @@ class StagingStore(
   fun readAside(id: String): ByteArray? {
     requireId(id)
     val file = File(File(dir, StoredNames.ASIDE_DIR), "$id$BIN")
-    if (!file.exists()) return null
+    if (!isThere(file)) return null
     if (file.length() > Framing.MAX_FRAME_BYTES + OVERHEAD_BYTES) throw UnreadableItemException()
     return try {
       KeyWrap(key, aadOf(id)).unwrap(file.readBytes())
@@ -104,14 +107,15 @@ class StagingStore(
   }
 
   /**
-   * Null only for an absent item. An oversized or unauthenticated one throws UnreadableItemException,
-   * so a caller can tell an item it may never read from one that is not there.
+   * Null only for an absent item; one that cannot be looked up throws [IOException]. An oversized or
+   * unauthenticated one throws UnreadableItemException, so a caller can tell an item it may never read from
+   * one that is not there.
    */
   @Synchronized
   fun read(id: String): ByteArray? {
     requireId(id)
     val file = File(dir, "$id$BIN")
-    if (!file.exists()) return null
+    if (!isThere(file)) return null
     if (file.length() > Framing.MAX_FRAME_BYTES + OVERHEAD_BYTES) throw UnreadableItemException()
     return try {
       KeyWrap(key, aadOf(id)).unwrap(file.readBytes())
@@ -126,8 +130,15 @@ class StagingStore(
     for (name in listOf("$id$BIN", "$id.tmp")) {
       val file = File(dir, name)
       // delete() cannot tell a missing file from one it failed to remove.
-      if (!delete(file) && file.exists()) throw IOException("cannot delete a staged file")
+      if (!delete(file) && isThere(file)) throw IOException("cannot delete a staged file")
     }
+  }
+
+  // Not exists() alone: that is also false when the question itself fails, as under a folder that cannot be searched.
+  private fun isThere(file: File): Boolean = when {
+    file.exists() -> true
+    Files.notExists(file.toPath()) -> false
+    else -> throw IOException("cannot tell whether a staged file is there")
   }
 
   private fun aadOf(id: String) = "${kind.aad}:$id"
