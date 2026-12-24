@@ -79,7 +79,10 @@ plain files and happen only when you tap them, each after a warning you can canc
 nothing). **Export for Fog of World** (phone app) writes the cells you have explored, imported and
 from activities, in Fog of World's own format, which has no encryption and no times; the phone app
 zips the tiles under `Sync/` and asks where to save the zip. **GPX** writes the route you planned,
-point by point. The crash log and the page's log lines carry no positions: a crash-log line is a
+point by point. The phone app uses the camera only on the screen that pairs your watch. The picture
+is read on the phone and is never saved or sent. When you scan a pairing QR, the phone connects
+straight to the address in that QR, which is your watch's. Nothing passes through a server. The
+crash log and the page's log lines carry no positions: a crash-log line is a
 timestamp and the error's class, never its message. The site also counts
 visits with [GoatCounter](https://www.goatcounter.com/), a privacy-friendly, cookie-less counter
 (page views only; no personal data, no tracking across sites).
