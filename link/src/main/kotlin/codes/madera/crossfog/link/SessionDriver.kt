@@ -29,12 +29,17 @@ import kotlin.concurrent.withLock
  * [LinkEvents.closedWith] is not the end: the last message may still be in the queue then. After it the
  * driver sends what is queued, says [endOutput], and reads and discards until the peer's end of stream,
  * since closing a TCP socket with unread input drops what was just sent; all of it within
- * [LinkConfig.closeTimeoutMs]; if that runs out with something still unsent, [log] gets a line, since the reason
- * [closedWith][LinkEvents.closedWith] gave says nothing of it. Unsent means not taken by the transport: a small
- * last message to a peer that has vanished may be taken and lost with no line. Then it closes the streams, waits for its
- * threads and calls [onEnd], once, as the last thing the last thread does. [onEnd] comes for every driver whose
- * [start] returned, also where [closedWith][LinkEvents.closedWith] does not (making the session threw, or an `Error` came out of closing it).
+ * [LinkConfig.closeTimeoutMs], and none of it after a send has failed. If the time runs out with something still
+ * unsent, [log] gets a line, since the reason [closedWith][LinkEvents.closedWith] gave says nothing of it. Unsent
+ * means not taken by the transport: a small last message to a peer that has vanished may be taken and lost with no
+ * line. Then the driver closes the streams, waits for its threads and calls [onEnd], once, as the last thing the
+ * last thread does, however the session and the wait ended. [onEnd] comes for every driver whose [start] returned,
+ * also where [closedWith][LinkEvents.closedWith] does not (making the session threw, or an `Error` came out of
+ * closing it).
  *
+ * @param input its reads must have no timeout of their own (`Socket.soTimeout`): the throw would be taken for the
+ *   end of the stream, and how long a peer may be silent is the [config]'s to say.
+ * @param output must not buffer: what a write has taken counts as sent.
  * @param endOutput tells the peer that nothing more comes while input stays open (`Socket.shutdownOutput`).
  *   Each end waits for the other's end of stream before it closes, so over a transport that has no such
  *   call (`{}`) both wait out [LinkConfig.closeTimeoutMs] every time.
@@ -43,7 +48,8 @@ import kotlin.concurrent.withLock
  *   [onEnd], though never a caller of [close].
  * @param clock the one [makeSession] gives its session, whose deadlines are read against it.
  * @param config the one [makeSession] gives its session, or the two would keep different limits.
- * @param log gets a thread's role and the class of what was thrown, or a fixed line, nothing else.
+ * @param log gets a thread's role and the class of what was thrown, or a fixed line, nothing else. It is called
+ *   on all three threads, at times on two at once.
  */
 class SessionDriver(
   private val input: InputStream,
@@ -129,7 +135,7 @@ class SessionDriver(
 
   private fun run() {
     guarded("session") { runSession() }
-    guarded("session") { if (!finishStreams()) say("link session: ended with something unsent") }
+    guarded("session") { if (!finishStreams()) say { "link session: ended with something unsent" } }
     streamsClosing = true
     guarded("session") { closeStreams() }
     joinFully(reader)
@@ -250,8 +256,12 @@ class SessionDriver(
         }
         if (sentAll) output.flush()
       }
-      // Everything is sent by now, so a throw here must not count as a failed send and cut the wait for the peer short.
-      guarded("writer") { endOutput() }
+      try {
+        endOutput()
+      } catch (t: Throwable) {
+        // Everything is sent by now, so this must not count as a failed send and cut the wait for the peer short.
+        noteCut("writer", t)
+      }
     } catch (t: Throwable) {
       noteCut("writer", t)
       lock.withLock {
@@ -293,7 +303,7 @@ class SessionDriver(
   private fun thread(role: String, body: () -> Unit) = Thread({ guarded(role, body) }, "link-$role").apply { isDaemon = true }
 
   /**
-   * Notes what ended a read or a write, unless it was this driver's own close, which is how they end and not news.
+   * Notes what ended a read, a write or [endOutput], unless it was this driver's own close, which is how they end and not news.
    * Called before the other threads can see the end, as the session thread may close the streams as soon as it does.
    */
   private fun noteCut(role: String, t: Throwable) {
@@ -308,13 +318,14 @@ class SessionDriver(
     }
   }
 
-  private fun note(role: String, t: Throwable) = say("link $role: ${t.javaClass.simpleName}")
+  private fun note(role: String, t: Throwable) = say { "link $role: ${t.javaClass.simpleName}" }
 
-  private fun say(line: String) {
+  /** Never throws, whatever [line] or [log] does: what the caller does next (close the session, tell the others) matters more than a line. */
+  private inline fun say(line: () -> String) {
     try {
-      log(line)
+      log(line())
     } catch (e: Throwable) {
-      // memory may be what ran out, and a line in the log is not worth the process
+      // memory may be what ran out, and then making the line can throw too
     }
   }
 
