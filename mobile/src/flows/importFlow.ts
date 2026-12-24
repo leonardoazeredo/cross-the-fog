@@ -23,7 +23,7 @@ const LOAD_FAILURE_COPY: Record<Extract<Verdict, { ok: false }>["reason"], strin
  * One import, from the pick or the share that starts it to its end. It is `waiting` once its copy is staged and the page is
  * reloaded for it, and `ending` once something is ending it, so nothing else does.
  */
-interface RunningImport {
+export interface RunningImport {
   step: "choosing" | "copying" | "waiting" | "ending";
 }
 
@@ -53,10 +53,14 @@ export interface ImportFlow {
   /** A share the caller turned away: its cached copy is released like any dropped share's, so a file another share still holds stays. */
   refuse(file: SourceFile): Promise<void>;
   /**
-   * The page's verdict on the pending copy; the caller has checked that the copy is the pending one. Nothing is done
-   * for an import that is already ending.
+   * The page's verdict on the pending copy; the caller has checked that the copy is the pending one. `judged` is the import
+   * that waited when the page was served the copy, null for a leftover's; left out, it is the running one. Any other import
+   * is left alone, and so is one that is already ending.
    */
-  loaded(msg: Extract<WebToNative, { type: "loaded" }>): Promise<void>;
+  loaded(
+    msg: Extract<WebToNative, { type: "loaded" }>,
+    judged?: RunningImport | null,
+  ): Promise<void>;
   /**
    * The page died: an import that waits for its verdict is abandoned, and a share queued behind it is dropped. One whose
    * file is still being picked or copied goes on, since the page never had its copy, and so does one that is already
@@ -65,11 +69,11 @@ export interface ImportFlow {
    */
   processGone(restoring: boolean): Promise<void>;
   /**
-   * A store read failed while the page was being served: an import waiting for the page's verdict is ended
-   * and the user told; one still picking or being taken is left alone, and with none running nothing is said.
+   * A store read failed while the page was being served this import's copy (null: some other copy, or none): if it still
+   * waits for the verdict it is ended and the user told. Another import is left alone.
    */
-  fail(): Promise<void>;
-  /** The import that waits for the page's verdict, for `copyGone`; null when there is none or it is already ending. */
+  fail(served: RunningImport | null): Promise<void>;
+  /** The import that waits for the page's verdict; null when there is none or it is already ending. */
   waiting(): RunningImport | null;
   /**
    * The store no longer gives this import's staged copy, so no verdict can come: it is ended and the user told.
@@ -305,8 +309,12 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       await release(file);
     },
 
-    async loaded(msg) {
-      if (running?.step !== "waiting" && running?.step !== "ending") {
+    async loaded(msg, judged = running) {
+      // The page's death or a missing copy can have claimed the import while the controller was still reading the store.
+      // One that copies its file is about to put it in the place of a leftover, and a drop now would take that instead.
+      if (running?.step === "ending" || running?.step === "copying") return;
+      const mine = waiting();
+      if (!mine) {
         // A pending copy served while no import is waiting for a verdict is one the user was told had failed (a discard
         // that failed, a restore whose promote failed, a store read that ended an import); an import still choosing its
         // file has staged nothing. A verdict on it must not keep it.
@@ -325,9 +333,8 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         }
         return;
       }
-      // The page's death or a missing copy can have claimed it while the controller was still reading the store.
-      if (running.step === "ending") return;
-      running.step = "ending";
+      if (judged !== mine) return;
+      mine.step = "ending";
       // A copy with tiles that could not be read would drop their fog from the saved one, so it only stands where
       // nothing is saved.
       const damaged = msg.ok ? (msg.corrupt ?? 0) : 0;
@@ -372,8 +379,8 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       await endImport();
     },
 
-    async fail() {
-      if (!waiting()) return;
+    async fail(served) {
+      if (!served || waiting() !== served) return;
       deps.notify(COPY.importFailed);
       await endImport();
     },

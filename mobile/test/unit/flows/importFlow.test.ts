@@ -877,9 +877,9 @@ describe("an import whose staged copy is gone", () => {
   }
 
   it("is not ended a second time by a store read that fails meanwhile", async () => {
-    const { flow, notified, busy, ended, finish } = await endingImport();
+    const { flow, notified, busy, waiting, ended, finish } = await endingImport();
     expect(flow.waiting()).toBeNull();
-    await flow.fail();
+    await flow.fail(waiting);
     finish();
     await ended;
     expect(notified).toEqual([COPY.importFailed]);
@@ -927,7 +927,7 @@ describe("an import whose staged copy is gone", () => {
     const { flow, notified } = setup({ discardPending });
     await flow.pick();
     const first = flow.waiting();
-    await flow.fail();
+    await flow.fail(first);
     await flow.pick();
     if (first) await flow.copyGone(first);
     expect(first).not.toBeNull();

@@ -2,7 +2,7 @@ import { type Handlers, handlerFor } from "./bridge/handlers.js";
 import { openLink } from "./bridge/openLink.js";
 import type { NativeToWeb, WebToNative } from "./bridge/protocol.js";
 import { COPY } from "./copy.js";
-import { createImportFlow } from "./flows/importFlow.js";
+import { createImportFlow, type RunningImport } from "./flows/importFlow.js";
 import type { Flows } from "./flows/types.js";
 import { warnClass } from "./flows/warn.js";
 import type { FileStore } from "./fog/fileStore.js";
@@ -47,6 +47,8 @@ interface ServedCopy {
   fingerprint: string;
   /** The saved copy can be the same file, so the fingerprint alone does not say which of the two a verdict is on. */
   pending: boolean;
+  /** The import that waited when the page was served its copy; null for the saved copy and for a leftover's. */
+  waiting: RunningImport | null;
   /** The guard counted this start and none of the copy has been sent, so a copy that cannot be read is taken back. */
   countedUnsent: boolean;
   /** Aborted when the page dies, is reloaded or gives its verdict: every request for the copy stops, at any point. */
@@ -126,9 +128,13 @@ export function createController(deps: ControllerDeps): Controller {
 
   // WebShell does not await onWebMessage: a store read that rejects here would be unhandled and leave the
   // import busy until the app restarts.
-  async function storeReadFailed(what: string, e: unknown): Promise<void> {
+  async function storeReadFailed(
+    what: string,
+    e: unknown,
+    served: RunningImport | null,
+  ): Promise<void> {
     warnClass("controller", what, e);
-    await importFlow.fail();
+    await importFlow.fail(served);
   }
 
   async function handleReady(): Promise<void> {
@@ -136,9 +142,9 @@ export function createController(deps: ControllerDeps): Controller {
     const waiting = importFlow.waiting();
     let staged = true;
     try {
-      staged = await sendReload();
+      staged = await sendReload(waiting);
     } catch (e) {
-      await storeReadFailed("could not read the saved fog on ready", e);
+      await storeReadFailed("could not read the saved fog on ready", e, waiting);
     }
     // Runs after a failed read too: the history, unreadable count and link status wait on it, and the page sends
     // no verdict to wait for (`none` would clear its cached fog, so none is sent).
@@ -152,7 +158,7 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   /** False when there is no pending copy to serve. */
-  async function sendReload(): Promise<boolean> {
+  async function sendReload(waiting: RunningImport | null): Promise<boolean> {
     const pending = await store.pending();
     const current = pending ? null : await store.current();
     const meta = pending ?? current;
@@ -163,6 +169,7 @@ export function createController(deps: ControllerDeps): Controller {
       page.copy = {
         fingerprint: meta.sha256,
         pending: pending !== null,
+        waiting: pending ? waiting : null,
         countedUnsent: pending === null,
         requests: new AbortController(),
       };
@@ -189,7 +196,7 @@ export function createController(deps: ControllerDeps): Controller {
     // Once stopped, the import is the new page's, the verdict's or `processGone`'s to end.
     const failed = async (what: string, e: unknown): Promise<void> => {
       if (signal.aborted) warnClass("controller", what, e);
-      else await Promise.all([storeReadFailed(what, e), takeBackAttempt(copy)]);
+      else await Promise.all([storeReadFailed(what, e, copy.waiting), takeBackAttempt(copy)]);
     };
     let meta: CopyMeta | null;
     try {
@@ -210,8 +217,10 @@ export function createController(deps: ControllerDeps): Controller {
     if (!meta) {
       console.warn("crossfog: controller the page asked for a copy the store no longer has");
       // An import that waits on another copy is not over, and while a restore runs the pending copy is the restore's.
-      const waiting = copy.pending && !restoring ? importFlow.waiting() : null;
-      await Promise.all([waiting ? importFlow.copyGone(waiting) : null, takeBackAttempt(copy)]);
+      await Promise.all([
+        copy.waiting && !restoring ? importFlow.copyGone(copy.waiting) : null,
+        takeBackAttempt(copy),
+      ]);
       return;
     }
     try {
@@ -248,7 +257,7 @@ export function createController(deps: ControllerDeps): Controller {
         return;
       }
     } catch (e) {
-      await storeReadFailed("could not read the saved fog on loaded", e);
+      await storeReadFailed("could not read the saved fog on loaded", e, copy?.waiting ?? null);
       return;
     }
     // The restore stages its copy and promotes it itself, with no import running meanwhile; a verdict on that copy
@@ -256,7 +265,10 @@ export function createController(deps: ControllerDeps): Controller {
     if (restoring) return;
     // The saved copy the page died on can be this same file, and it has loaded now. Beside the import's end, not
     // before it: the import must not wait undecided for longer.
-    await Promise.all([importFlow.loaded(msg), msg.ok ? clearAttempts(msg.fingerprint) : null]);
+    await Promise.all([
+      importFlow.loaded(msg, copy.waiting),
+      msg.ok ? clearAttempts(msg.fingerprint) : null,
+    ]);
   }
 
   const handlers = {

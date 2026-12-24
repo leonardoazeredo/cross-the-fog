@@ -2514,6 +2514,101 @@ describe("a page that dies while the file of an import is picked or copied", () 
   });
 });
 
+// A read for the page's `ready` or its verdict is held, B is staged meanwhile, and then the read fails or answers.
+describe("a read that belongs to another import", () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => vi.restoreAllMocks());
+  const holdPending = (h: Harness) => {
+    const read = deferred<never>();
+    const spy = vi.spyOn(h.store, "pending").mockImplementationOnce(() => read.promise);
+    return { read, reached: () => vi.waitFor(() => expect(spy).toHaveBeenCalled()) };
+  };
+
+  it.each([
+    ["ready", ready, "could not read the saved fog on ready"],
+    [
+      "verdict on the saved copy",
+      { v: 1, type: "loaded", fingerprint: sha(A), ok: true, tiles: 2 },
+      "could not read the saved fog on loaded",
+    ],
+  ] as const)("does not end it when it fails, for a %s", async (_w, msg, line) => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    await h.c.onWebMessage(ready);
+    const { read, reached } = holdPending(h);
+    const handling = h.c.onWebMessage(msg);
+    await reached();
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup);
+    read.reject(new Error("path detail"));
+    await handling;
+
+    expect(warn.mock.calls).toEqual([[`crossfog: controller ${line}`, "Error"]]);
+    expect(h.busy).toEqual([true]);
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ role: "pending", fingerprint: sha(B) });
+    await h.c.onWebMessage(loadedB);
+    expect(h.busy).toEqual([true, false]);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect(h.notified).toEqual([]);
+  });
+
+  // What a failed drop left is served again, and its verdict lands while the next import copies its file.
+  it("does not drop its copy by a verdict on a leftover's", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    await h.store.beginImport({ uri: cSrc, name: "c.zip" }, "picker");
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ role: "pending", fingerprint: sha(C) });
+    const leftover = await h.store.pending();
+    const { reached, read } = holdPending(h);
+    const verdict = h.c.onWebMessage({ ...loadedB, fingerprint: sha(C) });
+    await reached();
+    const begin = h.store.beginImport;
+    vi.spyOn(h.store, "beginImport").mockImplementationOnce(async (...args) => {
+      const meta = await begin(...args);
+      read.resolve(leftover as never);
+      await verdict;
+      return meta;
+    });
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup);
+
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ role: "pending", fingerprint: sha(B) });
+    await h.c.onWebMessage(loadedB);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([]);
+  });
+
+  // The first import of B ends as failed during the read, and the share behind it is the same file.
+  it("does not decide it by a verdict on the copy of the import before it", async () => {
+    const h = await savedThenImportingB();
+    await h.c.onIncoming({ uri: bSrc, name: "b.zip" });
+    const { reached, read } = holdPending(h);
+    const verdict = h.c.onWebMessage(badVerdict(sha(B)));
+    await reached();
+    vi.spyOn(h.store, "pending").mockRejectedValueOnce(new Error("path detail"));
+    await h.c.onWebMessage(ready); // the read that ends the first one
+    expect(h.notified).toEqual([COPY.importFailed]);
+    expect(h.busy).toEqual([true, false, true]);
+    read.resolve((await h.store.pending()) as never);
+    await verdict;
+
+    expect(h.busy).toEqual([true, false, true]);
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(loadedB);
+    expect(h.busy).toEqual([true, false, true, false]);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+  });
+});
+
 it("ends the import when the copy cannot be sent to the page", async () => {
   const h = await savedThenImportingB();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
