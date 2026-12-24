@@ -548,18 +548,30 @@ describe("import flow failures", () => {
     await picking;
   });
 
-  it("says a shared file could not be imported when the saved fog cannot be read", async () => {
-    const { flow, notified, released } = setup({ current: fail });
+  it.each([true, false])(
+    "asks before a shared file is taken when the saved fog cannot be read (answer %s)",
+    async (yes) => {
+      const asked: string[] = [];
+      const { flow, notified } = setup(
+        { current: fail },
+        undefined,
+        undefined,
+        undefined,
+        (name) => {
+          asked.push(name);
+          return Promise.resolve(yes);
+        },
+      );
 
-    await expect(
-      flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" }),
-    ).resolves.toBeUndefined();
+      await flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" });
 
-    expect(flow.active()).toBe(false);
-    expect(notified).toEqual([COPY.importFailed]);
-    expect(released).toEqual(["file:///cache/b.zip"]);
-    onlyNamesLogged();
-  });
+      expect(asked).toEqual(["b.zip"]);
+      expect(flow.active()).toBe(yes);
+      expect(notified).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      onlyNamesLogged();
+    },
+  );
 
   it("ends the import when the page dies and the pending copy cannot be read", async () => {
     const { flow, busy, queued } = setup({ pending: fail });
@@ -766,17 +778,16 @@ function racing(opts: {
   const released: string[] = [];
   const asked: string[] = [];
   const answers: Array<(yes: boolean) => void> = [];
+  const failAnswers: Array<(e: Error) => void> = [];
   const reads: Array<() => void> = [];
-  const failReads: Array<(e: Error) => void> = [];
   let pickDone: (f: SourceFile | null) => void = () => undefined;
   let pickFail: (e: Error) => void = () => undefined;
   const flow = createImportFlow({
     store: {
       recover: async () => ({ discardedPending: false }),
       current: () =>
-        new Promise((r, j) => {
+        new Promise((r) => {
           reads.push(() => r(opts.current === "saved" ? META : null));
-          failReads.push(j);
         }),
       pending: async () => META,
       beginImport: async (file) => {
@@ -793,9 +804,10 @@ function racing(opts: {
         pickFail = j;
       }),
     confirmReplace: (name) =>
-      new Promise<boolean>((r) => {
+      new Promise<boolean>((r, j) => {
         asked.push(name);
         answers.push(r);
+        failAnswers.push(j);
       }),
     notify: () => undefined,
     releaseSource: async (uri) => {
@@ -847,8 +859,8 @@ function racing(opts: {
     released,
     asked,
     answers,
+    failAnswers,
     reads,
-    failReads,
     share,
     pickA,
     readSaved,
@@ -1251,24 +1263,19 @@ describe("one file shared twice", () => {
     expect(t.released).toEqual([B]);
   });
 
-  it("keeps the copy for the queued share when the share's own store read fails", async () => {
+  it("keeps the copy for the queued share when the share's own question fails", async () => {
     const t = racing({ current: "saved" });
     const first = t.share("b.zip");
-    await t.tick();
+    await t.readSaved();
     const picking = t.startPick();
     await t.share("b.zip");
 
-    t.failReads.shift()?.(new Error("disk at /data/user/0 is full"));
-    t.reads.shift(); // the failed read's own resolver, which nothing will call
+    t.failAnswers[0]?.(new Error("dialog gone"));
     await first;
     expect(t.released).toEqual([]);
 
     t.cancelPick();
-    await t.tick();
-    t.reads.shift()?.();
-    await t.tick();
-    t.answers[0]?.(true);
-    await picking;
+    await t.askAgain(picking);
 
     expect(t.begun).toEqual(["b.zip"]);
     expect(t.released).toEqual([B]);

@@ -142,7 +142,8 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     await endImport();
   }
 
-  // Asked before a copy with damaged tiles replaces anything. A store that cannot answer may hold a saved copy.
+  // Asked before a shared file, or a copy with damaged tiles, replaces anything. A store that cannot answer may hold a
+  // saved copy.
   async function mayHaveSavedCopy(): Promise<boolean> {
     try {
       return (await store.current()) !== null;
@@ -255,8 +256,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       await queueShare(file);
       return;
     }
-    const current = await store.current();
-    if (current) {
+    if (await mayHaveSavedCopy()) {
       const confirmed = await deps.confirmReplace(file.name);
       if (!confirmed) {
         await release(file);
