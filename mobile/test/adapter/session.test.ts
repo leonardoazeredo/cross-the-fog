@@ -558,9 +558,10 @@ describe("a failure on the way ends the import with one verdict", () => {
     ok: false,
     reason,
   });
-  const classOnly = () => expect(JSON.stringify(warn.mock.calls)).not.toContain("secret-name");
+  const LOAD = "crossfog: load failed";
+  const logged = (...lines: [string, string][]) => expect(warn.mock.calls).toEqual(lines);
 
-  it.each<[string, () => Partial<SessionDeps>, "memory" | "unknown"]>([
+  it.each<[string, () => Partial<SessionDeps>, "memory" | "unknown", string]>([
     [
       "while the chunks are joined",
       () => {
@@ -568,8 +569,14 @@ describe("a failure on the way ends the import with one verdict", () => {
         return {};
       },
       "memory",
+      "RangeError",
     ],
-    ["while the hash is made", () => ({ sha256Hex: () => Promise.reject(boom()) }), "unknown"],
+    [
+      "while the hash is made",
+      () => ({ sha256Hex: () => Promise.reject(boom()) }),
+      "unknown",
+      "TypeError",
+    ],
     [
       "at the hand-over",
       () => ({
@@ -578,8 +585,9 @@ describe("a failure on the way ends the import with one verdict", () => {
         },
       }),
       "unknown",
+      "TypeError",
     ],
-  ])("%s", async (_where, over, reason) => {
+  ])("%s", async (_where, over, reason, kind) => {
     for (const role of ["pending", "current"] as const) {
       sent = [];
       status = makeStatus();
@@ -592,7 +600,7 @@ describe("a failure on the way ends the import with one verdict", () => {
       expect(verdicts()).toEqual([failed(reason)]);
       expect(retries()).toEqual(role === "current" ? [["showRetry", "failed"]] : []);
     }
-    classOnly();
+    logged([LOAD, kind], [LOAD, kind]);
   });
 
   it("drops the receive state of a copy whose chunk failed", async () => {
@@ -630,7 +638,7 @@ describe("a failure on the way ends the import with one verdict", () => {
     const s = session({ cache: { ...cache, get: () => Promise.reject(boom()) } });
     await s.onMessage(reload());
     expect(verdicts()).toEqual([failed("unknown")]);
-    classOnly();
+    logged([LOAD, "TypeError"]);
   });
 
   it("answers once when the last chunk arrives twice without waiting", async () => {
@@ -667,7 +675,7 @@ describe("a failure on the way ends the import with one verdict", () => {
     await first;
 
     expect(verdicts()).toEqual([]);
-    classOnly();
+    logged([LOAD, "TypeError"]);
   });
 
   it("keeps the newer copy when an older one's load throws late", async () => {
@@ -705,7 +713,7 @@ describe("a failure on the way ends the import with one verdict", () => {
 
       expect(verdicts()).toEqual([{ v: 1, type: "loaded", fingerprint: fp, ok: true, tiles: 2 }]);
       expect(retries()).toEqual([]);
-      classOnly();
+      logged(["crossfog: failed after the verdict", "TypeError"]);
     },
   );
 
@@ -721,6 +729,20 @@ describe("a failure on the way ends the import with one verdict", () => {
     expect(verdicts()).toEqual([
       { v: 1, type: "loaded", fingerprint: fp, ok: false, reason: "checksum" },
     ]);
+    logged(["crossfog: failed after the verdict", "TypeError"]);
+  });
+
+  it.each([
+    ["current", [["showRetry", "failed"]]],
+    ["pending", []],
+  ] as const)("shows Retry after a second mismatch of a %s copy only", async (role, shown) => {
+    const s = session();
+    await s.onMessage(reload(role));
+    await s.onMessage(corrupted());
+    expect(retries()).toEqual([]);
+    await s.onMessage(corrupted());
+    expect(verdicts()).toHaveLength(1);
+    expect(retries()).toEqual(shown);
   });
 
   it("logs any other handler that throws by class, with no verdict", async () => {

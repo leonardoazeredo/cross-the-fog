@@ -363,6 +363,17 @@ it("leaves no timer behind a finished load, to end a later one", async () => {
   expect(outcome).toEqual({ ok: false, reason: "unknown" });
 });
 
+// Loads a good backup whose bytes the page has only after `ms`, so its unzip is called that late.
+function loadArrivingAfter(ms: number): Promise<LoadOutcome> {
+  const arrayBuffer = () =>
+    new Promise((resolve) =>
+      setTimeout(() => resolve(new Uint8Array(standardBackup()).buffer), ms),
+    );
+  const slow: AssignFiles = (input) =>
+    Object.defineProperty(input, "files", { value: [{ arrayBuffer }], configurable: true });
+  return loadCopy(standardBackup(), "fog.zip", { zipInput, hooks, assignFiles: slow });
+}
+
 type Unzip = (buf: ArrayBuffer) => unknown[];
 
 // Puts a stand-in for the page's own unzip under the hooks.
@@ -402,8 +413,9 @@ it("says what an unzip that throws after 30 s threw", async () => {
   vi.restoreAllMocks();
 });
 
-it("lets a second unzip in one load end neither that load twice nor the next one", async () => {
-  vi.useFakeTimers();
+// A page that unzips twice in one load; the next load is armed as soon as that one ends, so before the second
+// unzip's outcome comes.
+function afterTwoUnzips(next: () => Promise<LoadOutcome>) {
   const zip = (window as unknown as { FogZip: { unzip: Unzip } }).FogZip;
   const again = (buf: ArrayBuffer) => zip.unzip(buf);
   const page = document.createElement("input");
@@ -412,23 +424,30 @@ it("lets a second unzip in one load end neither that load twice nor the next one
     again(new Uint8Array(notABackup()).buffer);
   });
   const first = loadCopy(notABackup(), "fog.zip", { zipInput: page, hooks, assignFiles });
-  let next: LoadOutcome | null = null;
-  const second = first.then(() => {
-    void loadCopy(standardBackup(), "fog.zip", {
-      zipInput: document.createElement("input"),
-      hooks,
-      assignFiles,
-    }).then((o) => {
-      next = o;
-    });
-  });
-  await vi.advanceTimersByTimeAsync(0);
+  return { first, second: first.then(next) };
+}
+
+it("lets a second unzip in one load end neither that load twice nor the next one", async () => {
+  vi.useFakeTimers();
+  const { first, second } = afterTwoUnzips(() => loadArrivingAfter(100));
+  await vi.advanceTimersByTimeAsync(30_000);
   expect(await first).toEqual({ ok: false, reason: "noTiles" });
-  await second;
-  await vi.advanceTimersByTimeAsync(29_000);
-  expect(next).toBeNull();
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(next).toEqual({ ok: false, reason: "unknown" });
+  expect(await second).toEqual({ ok: true, tiles: 2 });
+});
+
+it("lets a second unzip in one load leave the next one its 30 s, no less and no more", async () => {
+  vi.useFakeTimers();
+  const deaf = { zipInput: document.createElement("input"), hooks, assignFiles };
+  const { first, second } = afterTwoUnzips(() => loadCopy(standardBackup(), "fog.zip", deaf));
+  let outcome: LoadOutcome | null = null;
+  void second.then((o) => {
+    outcome = o;
+  });
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(await first).toEqual({ ok: false, reason: "noTiles" });
+  expect(outcome).toBeNull();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(outcome).toEqual({ ok: false, reason: "unknown" });
 });
 
 it("gives each of three loads started together its own outcome", async () => {
@@ -445,9 +464,10 @@ it("gives a load its own 30 s when the one before it never reached unzip", async
   const deaf = { zipInput: document.createElement("input"), hooks, assignFiles };
   const first = loadCopy(standardBackup(), "fog.zip", deaf);
   await vi.advanceTimersByTimeAsync(20_000);
-  const second = load(standardBackup());
+  const second = loadArrivingAfter(29_900);
+  // its turn comes when the first one ends, at 30 s, and its bytes just inside 30 s from there
   await vi.advanceTimersByTimeAsync(10_000);
-  await vi.advanceTimersByTimeAsync(100); // the second load begins only now
   expect(await first).toEqual({ ok: false, reason: "unknown" });
+  await vi.advanceTimersByTimeAsync(30_000);
   expect(await second).toEqual({ ok: true, tiles: 2 });
 });
