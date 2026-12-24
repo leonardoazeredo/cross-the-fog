@@ -314,11 +314,13 @@ type Change = (s: FogStore) => Promise<unknown>;
 const promote: Change = (s) => s.promotePending();
 const discard: Change = (s) => s.discardPending();
 const clear: Change = (s) => s.clear();
+const recover: Change = (s) => s.recover();
 const stage: Change = (s) => s.beginImport(fileB, "picker");
 
 it.each([
   ["a promote", "a discard", promote, discard, true],
   ["a promote", "a clear", promote, clear, true],
+  ["a recover", "a promote", recover, promote, true],
   ["a discard", "the end of an import", discard, stage, false],
   // the zip is already there, staged, when the same file is imported again
   ["a discard", "the end of an import of the pending file", discard, stage, true],

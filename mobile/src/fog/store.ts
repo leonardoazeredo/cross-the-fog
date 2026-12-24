@@ -75,8 +75,9 @@ export function createFogStore(
     return best;
   }
 
-  // Every change ends by sweeping the zips that no pointer and no pending.json names, so two at once can delete the
-  // copy one of them is about to name, and the saved one. They run one after the other; reads do not wait.
+  // The changes run one after the other; reads do not wait. All but the end of beginImport finish by sweeping the zips
+  // that no pointer and no pending.json names, so two at once can delete the copy one of them is about to name, and the
+  // saved one. The end of beginImport is in the queue so that no sweep takes its zip between the rename and pending.json.
   let lastChange: Promise<unknown> = Promise.resolve();
   function inTurn<T>(change: () => Promise<T>): Promise<T> {
     const done = lastChange.then(change);

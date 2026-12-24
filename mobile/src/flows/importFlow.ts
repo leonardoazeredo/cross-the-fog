@@ -399,8 +399,8 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         unreadable = true;
       }
       // Looked at after the read, with no await before the claim below. An import that a verdict or `copyGone` has
-      // claimed is theirs to end, its queued share and its busy state included. One that ended during the read
-      // leaves nothing of its own to drop, and what is pending now may be the next import's.
+      // claimed is theirs to end, its queued share and its busy state included. One that ended during the read is left
+      // alone too: what is pending now may be the next import's. (One that `fail()` ended leaves its pending.json.)
       if (awaitingVerdict?.ending || (atDeath && awaitingVerdict !== atDeath)) return;
       // Staged, not yet decided, and the store gives no copy: pending.json is missing or does not parse.
       const lost = !pending && !unreadable && awaitingVerdict !== null;

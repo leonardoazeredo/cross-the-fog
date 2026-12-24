@@ -207,8 +207,9 @@ export function createController(deps: ControllerDeps): Controller {
     };
     let meta: CopyMeta | null;
     try {
-      const current = await store.current();
+      // Pending first: a promote writes the pointer before it removes pending.json, so one of the two reads has the copy.
       const pending = await store.pending();
+      const current = await store.current();
       meta =
         pending?.sha256 === fingerprint
           ? pending

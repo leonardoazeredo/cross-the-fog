@@ -3011,6 +3011,7 @@ it.each([
   for (const k of STEPS) {
     const h = await savedThenImportingB();
     if (msg === ready) h.fs.files.delete("pending.json");
+    await h.c.onIncoming({ uri: cSrc, name: "c.zip" });
     h.sent.length = 0;
     await apart(
       k,
@@ -3018,6 +3019,8 @@ it.each([
       () => h.c.onWebMessage(msg),
     );
     expect({ k, ...(await outcome(h)) }).toEqual({ k, ...keptA, said: [COPY.importFailed] });
+    // dropped with the import the death ended: its cached copy goes, and it is not taken
+    expect(h.released.filter((u) => u === cSrc)).toHaveLength(1);
   }
   vi.restoreAllMocks();
 });
@@ -3103,4 +3106,38 @@ it("says once that a copy is gone when the page dies as it is dropped and cannot
   vi.restoreAllMocks();
 
   expect(await outcome(h)).toEqual({ ...keptA, said: [COPY.importFailed] });
+});
+
+it("sends a reloaded page its copy while the verdict on the dead one is still saving it", async () => {
+  const h = await savedThenImportingB();
+  const saving = deferred<void>();
+  const promote = h.store.promotePending.bind(h.store);
+  vi.spyOn(h.store, "promotePending").mockImplementationOnce(async () => {
+    await saving.promise;
+    await promote();
+  });
+  const verdict = h.c.onWebMessage(loadedB);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await h.c.onProcessGone();
+  h.sent.length = 0;
+  await h.c.onWebMessage(ready);
+  expect(h.sent.find((m) => m.type === "reload")).toMatchObject({ role: "pending" });
+
+  // The request's first read of the store is before the promote, its second after it.
+  let reads = 0;
+  for (const name of ["current", "pending"] as const) {
+    const read = h.store[name].bind(h.store);
+    vi.spyOn(h.store, name).mockImplementation(async () => {
+      if (++reads === 2) {
+        saving.resolve();
+        await verdict;
+      }
+      return read();
+    });
+  }
+  await h.c.onWebMessage(needBytesB);
+
+  expect(chunks(h)).toBe(1);
+  expect(h.notified).toEqual([]);
+  vi.restoreAllMocks();
 });
