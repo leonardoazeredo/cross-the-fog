@@ -199,11 +199,11 @@ internal class PhonePairing(
     }
 
     /**
-     * The key when no pin is stored: one that is there but does not load is replaced, since a process killed while the
-     * first key was made (Android 10 and 11) leaves a key without a certificate, which would fail every pairing from
-     * then on. Nothing on this phone relies on a key with no pin beside it, and no pin can come meanwhile: only [put]
-     * of the one running attempt stores one, and this attempt has no session yet. A Keystore that is down fails at the
-     * making too. An [Error] says nothing of the key, so it makes none.
+     * The key when no pin is stored: one that does not load, or whose look throws, is replaced, since a process killed
+     * while the first key was made (Android 10 and 11) leaves a key without a certificate, which would fail every
+     * pairing from then on. Nothing on this phone relies on a key with no pin beside it, and no pin can come meanwhile:
+     * only [put] of the one running attempt stores one, and this attempt has no session yet. A Keystore that is down
+     * fails at the making too. An [Error] says nothing of the key, so it makes none.
      */
     private fun keyWithoutAPin(): Identity {
       try {
