@@ -236,10 +236,13 @@ class Keys(
       ) { inPlace = true }
     } catch (e: Exception) {
       // An alias without its file reads as a lost key; a failed write must not leave one behind.
-      dropKek()?.let(e::addSuppressed)
+      dropKek()?.let {
+        e.addSuppressed(it)
+        log("new Keystore key not dropped: ${it.javaClass.simpleName}")
+      }
       // Nor the new file, which a power cut can still take: beside an alias that could not be dropped it reads as a
       // key that was kept.
-      if (inPlace) databaseKeyFile.delete()
+      if (inPlace && !databaseKeyFile.delete()) log("new key file not dropped")
       throw e
     }
   }

@@ -159,6 +159,7 @@ class KeyFileTest {
     for ((line, stay) in halves) {
       failSyncAfterTheMove(stay)
       assertThrows(line, IOException::class.java) { keys().databaseKey() }
+      assertEquals(listOf(line), logged)
       assertEquals(line, KeyState.LOST, keys().keyState())
       assertThrows(line, KeyLostException::class.java) { keys().databaseKey() }
       repairSyncAndCleanUp()
