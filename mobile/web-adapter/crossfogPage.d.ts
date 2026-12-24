@@ -58,8 +58,11 @@ export interface CrossfogPageApi {
       rules: RevealRules,
     ): Int32Array;
   };
-  /** The damaged tile files of the latest import; a page that does not publish it counts as no damage. */
-  lastImport?: { corrupt: number };
+  /**
+   * The damaged tile files of the latest import, and what stopped it if something other than the files did ("" for
+   * nothing); a page that does not publish it counts as no damage and no failure.
+   */
+  lastImport?: { corrupt: number; failed: "" | "memory" | "unknown" };
 }
 
 declare global {

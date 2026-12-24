@@ -37,7 +37,8 @@ it("builds a large backup of about the requested size", () => {
   expect(zip.length).toBeGreaterThanOrEqual(5_000_000);
   expect(zip.length).toBeLessThan(5_100_000);
   expect(loadZipLikeDefog(zip).tiles).toBeGreaterThan(0);
-  expect(largeBackup(5_000_000, 7)).toEqual(zip);
+  // Not toEqual: it walks megabytes element by element and takes seconds, enough to pass the time limit on a loaded machine.
+  expect(Buffer.compare(largeBackup(5_000_000, 7), zip)).toBe(0);
 });
 
 it("the committed e2e fixtures match the generator", () => {

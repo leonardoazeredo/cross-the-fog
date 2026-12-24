@@ -10,6 +10,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -75,6 +76,9 @@ class MapFocusNavigationUiTest {
     fun menuRoundTripsRestoreFocusUntilTheUserExplicitlyExits() {
         val creations = AtomicInteger()
         val disposals = AtomicInteger()
+        // NavigateScreen never goes idle with the compass on (its frame loop, and a second source not
+        // yet found), so the test moves the clock itself.
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             withWearDeviceConfig(LargeRoundWatch) {
                 GlanceMapTheme {
@@ -113,14 +117,14 @@ class MapFocusNavigationUiTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription(context.getString(R.string.gpx_open_shortcuts)).performClick()
-        composeRule.onNodeWithContentDescription(context.getString(R.string.navigation_enter_map_focus)).performClick()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.gpx_open_shortcuts)).clickAndSettle()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.navigation_enter_map_focus)).clickAndSettle()
         composeRule
             .onNodeWithContentDescription(context.getString(R.string.navigation_exit_map_focus))
             .assertIsDisplayed()
         returnFromMenuAfterDisposal(disposals, expectedDisposals = 1)
         composeRule.waitUntil { creations.get() >= 2 }
-        composeRule.onNodeWithContentDescription(context.getString(R.string.navigation_exit_map_focus)).performClick()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.navigation_exit_map_focus)).clickAndSettle()
         composeRule
             .onNodeWithContentDescription(context.getString(R.string.navigation_exit_map_focus))
             .assertDoesNotExist()
@@ -133,16 +137,26 @@ class MapFocusNavigationUiTest {
         composeRule.onNodeWithContentDescription(context.getString(R.string.gpx_open_shortcuts)).assertIsDisplayed()
     }
 
+    private fun SemanticsNodeInteraction.clickAndSettle() {
+        performClick()
+        composeRule.mainClock.advanceTimeBy(SETTLE_MS)
+    }
+
     private fun returnFromMenuAfterDisposal(
         disposals: AtomicInteger,
         expectedDisposals: Int,
     ) {
-        composeRule.onNodeWithContentDescription(context.getString(R.string.navigate_menu)).performClick()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.navigate_menu)).clickAndSettle()
         composeRule.onNodeWithTag("return_to_map").assertIsDisplayed()
         composeRule.waitUntil { disposals.get() >= expectedDisposals }
         composeRule
             .onNodeWithContentDescription(context.getString(R.string.navigation_exit_map_focus))
             .assertDoesNotExist()
-        composeRule.onNodeWithTag("return_to_map").performClick()
+        composeRule.onNodeWithTag("return_to_map").clickAndSettle()
+    }
+
+    private companion object {
+        // Longer than a screen or control transition.
+        const val SETTLE_MS = 1_500L
     }
 }

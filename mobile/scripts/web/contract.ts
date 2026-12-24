@@ -14,7 +14,7 @@ const GLOBALS = [
   "Sha256.hex",
   "FogGain.create",
 ];
-type FieldKind = "function" | "object" | "number";
+type FieldKind = "function" | "object" | "number" | "string";
 type Fn = (...args: never[]) => unknown;
 // Every path of the interface that ends in a function or a plain value, which is what the adapter reads.
 type LeafPaths<T, P extends string = ""> = {
@@ -63,6 +63,7 @@ const CROSSFOG_PAGE_FIELDS: Record<LeafPaths<CrossfogPageApi>, FieldKind> &
   exportStatus: "function",
   lastImport: "object",
   "lastImport.corrupt": "number",
+  "lastImport.failed": "string",
 };
 const CHUNK_SIZE = 64 * 1024;
 

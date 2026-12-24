@@ -4,7 +4,6 @@ package codes.madera.crossfog.watch.presentation.features.maps
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLocation
@@ -29,9 +27,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -51,6 +52,9 @@ import codes.madera.crossfog.watch.presentation.ui.WearWindowClass
 import codes.madera.crossfog.watch.presentation.ui.rememberWearAdaptiveSpec
 import codes.madera.crossfog.watch.presentation.ui.superscriptResourceText
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.math.sign
 
 private const val DragDismissPx = 55f
 
@@ -71,7 +75,6 @@ private data class InspectionPopupSizing(
     val surfaceContentSpacing: Dp,
     val handleBottomPadding: Dp,
     val showEtaInline: Boolean,
-    val tableWidthScale: Float = 1f,
     val headerTextSize: TextUnit? = null,
     val labelTextSize: TextUnit? = null,
     val valueTextSize: TextUnit? = null,
@@ -186,7 +189,6 @@ private fun rememberInspectionPopupSizing(): InspectionPopupSizing {
                     surfaceContentSpacing = 2.dp,
                     handleBottomPadding = 1.dp,
                     showEtaInline = true,
-                    tableWidthScale = 1f,
                     headerTextSize = 10.sp,
                     labelTextSize = 10.sp,
                     valueTextSize = 10.sp,
@@ -226,7 +228,6 @@ fun GpxInspectionPopupA(
 ) {
     val resources = LocalResources.current
     val sizing = rememberInspectionPopupSizing()
-    val tableScrollState = rememberScrollState()
     val distFromStart =
         remember(state.a.distanceFromStart, isMetric) {
             UnitFormatter.formatDistance(state.a.distanceFromStart, isMetric)
@@ -261,81 +262,38 @@ fun GpxInspectionPopupA(
         remember(state.a.durationToEndSec) {
             DurationFormatter.formatDurationShort(state.a.durationToEndSec, resources = resources)
         }
-    val tableWidthMultiplier =
-        remember(
-            distFromStart.first,
-            distToEnd.first,
-            upFromStart.first,
-            upToEnd.first,
-            downFromStart.first,
-            downToEnd.first,
-            etaFromStart,
-            etaToEnd,
-        ) {
-            contentWidthMultiplier(
-                values =
-                    listOf(
-                        distFromStart.first,
-                        distToEnd.first,
-                        upFromStart.first,
-                        upToEnd.first,
-                        downFromStart.first,
-                        downToEnd.first,
-                        etaFromStart,
-                        etaToEnd,
-                    ),
-            )
-        }
-
     Dialog(onDismissRequest = onDismiss) {
         PopupSurface(onDismiss = onDismiss, sizing = sizing) {
             SwipeHandleHint(sizing)
 
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val tableWidth = maxWidth * tableWidthMultiplier * sizing.tableWidthScale
-                Column {
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(tableScrollState),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        MetricTableCompact(
-                            modifier = Modifier.width(tableWidth),
-                            row1Label = "Ⓢ→Ⓐ",
-                            row2Label = "Ⓐ→Ⓔ",
-                            compact = true,
-                            rowSpacing = sizing.compactRowSpacing,
-                            labelEndPadding = 0.dp,
-                            labelWeight = 0.92f,
-                            metricWeight = 0.85f,
-                            labelAlignEnd = false,
-                            distUnit = distFromStart.second,
-                            upUnit = upFromStart.second,
-                            downUnit = downFromStart.second,
-                            etaHeader = "ETA",
-                            showEtaInline = sizing.showEtaInline,
-                            row1Dist = distFromStart.first,
-                            row2Dist = distToEnd.first,
-                            row1Up = upFromStart.first,
-                            row2Up = upToEnd.first,
-                            row1Down = downFromStart.first,
-                            row2Down = downToEnd.first,
-                            row1Eta = etaFromStart,
-                            row2Eta = etaToEnd,
-                            headerTextSize = sizing.headerTextSize,
-                            labelTextSize = sizing.labelTextSize,
-                            valueTextSize = sizing.valueTextSize,
-                            etaTextSize = sizing.etaTextSize,
-                        )
-                    }
-                    HorizontalScrollHintBar(
-                        scrollState = tableScrollState,
-                        modifier = Modifier.padding(top = 3.dp),
-                    )
-                }
-            }
+            MetricTableCompact(
+                modifier = Modifier.fillMaxWidth(),
+                row1Label = "Ⓢ→Ⓐ",
+                row2Label = "Ⓐ→Ⓔ",
+                compact = true,
+                rowSpacing = sizing.compactRowSpacing,
+                labelEndPadding = 0.dp,
+                labelWeight = 0.92f,
+                metricWeight = 0.85f,
+                labelAlignEnd = false,
+                distUnit = distFromStart.second,
+                upUnit = upFromStart.second,
+                downUnit = downFromStart.second,
+                etaHeader = "ETA",
+                showEtaInline = sizing.showEtaInline,
+                row1Dist = distFromStart.first,
+                row2Dist = distToEnd.first,
+                row1Up = upFromStart.first,
+                row2Up = upToEnd.first,
+                row1Down = downFromStart.first,
+                row2Down = downToEnd.first,
+                row1Eta = etaFromStart,
+                row2Eta = etaToEnd,
+                headerTextSize = sizing.headerTextSize,
+                labelTextSize = sizing.labelTextSize,
+                valueTextSize = sizing.valueTextSize,
+                etaTextSize = sizing.etaTextSize,
+            )
 
             Box(
                 modifier = Modifier.fillMaxWidth(),
@@ -382,7 +340,6 @@ fun GpxInspectionPopupAB(
 ) {
     val resources = LocalResources.current
     val sizing = rememberInspectionPopupSizing()
-    val tableScrollState = rememberScrollState()
     val sToADist =
         remember(state.sToA.distance, isMetric) {
             UnitFormatter.formatDistance(state.sToA.distance, isMetric)
@@ -433,94 +390,101 @@ fun GpxInspectionPopupAB(
         remember(state.bToE.durationSec) {
             DurationFormatter.formatDurationShort(state.bToE.durationSec, resources = resources)
         }
-    val tableWidthMultiplier =
-        remember(
-            sToADist.first,
-            aToBDist.first,
-            bToEDist.first,
-            sToAUp.first,
-            aToBUp.first,
-            bToEUp.first,
-            sToADown.first,
-            aToBDown.first,
-            bToEDown.first,
-            sToAEta,
-            aToBEta,
-            bToEEta,
-        ) {
-            contentWidthMultiplier(
-                values =
-                    listOf(
-                        sToADist.first,
-                        aToBDist.first,
-                        bToEDist.first,
-                        sToAUp.first,
-                        aToBUp.first,
-                        bToEUp.first,
-                        sToADown.first,
-                        aToBDown.first,
-                        bToEDown.first,
-                        sToAEta,
-                        aToBEta,
-                        bToEEta,
-                    ),
-            )
-        }
-
     Dialog(onDismissRequest = onDismiss) {
         PopupSurface(onDismiss = onDismiss, sizing = sizing) {
             SwipeHandleHint(sizing)
 
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val tableWidth = maxWidth * tableWidthMultiplier * sizing.tableWidthScale
-                Column {
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(tableScrollState),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        MetricTableCompact(
-                            modifier = Modifier.width(tableWidth),
-                            row1Label = "Ⓢ→Ⓐ",
-                            row2Label = "Ⓐ→Ⓑ",
-                            row3Label = "Ⓑ→Ⓔ",
-                            compact = true,
-                            rowSpacing = sizing.compactRowSpacing,
-                            labelEndPadding = sizing.labelEndPadding,
-                            distUnit = sToADist.second,
-                            upUnit = sToAUp.second,
-                            downUnit = sToADown.second,
-                            etaHeader = "ETA",
-                            showEtaInline = sizing.showEtaInline,
-                            row1Dist = sToADist.first,
-                            row2Dist = aToBDist.first,
-                            row3Dist = bToEDist.first,
-                            row1Up = sToAUp.first,
-                            row2Up = aToBUp.first,
-                            row3Up = bToEUp.first,
-                            row1Down = sToADown.first,
-                            row2Down = aToBDown.first,
-                            row3Down = bToEDown.first,
-                            row1Eta = sToAEta,
-                            row2Eta = aToBEta,
-                            row3Eta = bToEEta,
-                            headerTextSize = sizing.headerTextSize,
-                            labelTextSize = sizing.labelTextSize,
-                            valueTextSize = sizing.valueTextSize,
-                            etaTextSize = sizing.etaTextSize,
-                        )
-                    }
-                    HorizontalScrollHintBar(
-                        scrollState = tableScrollState,
-                        modifier = Modifier.padding(top = 3.dp),
-                    )
-                }
-            }
+            MetricTableCompact(
+                modifier = Modifier.fillMaxWidth(),
+                row1Label = "Ⓢ→Ⓐ",
+                row2Label = "Ⓐ→Ⓑ",
+                row3Label = "Ⓑ→Ⓔ",
+                compact = true,
+                rowSpacing = sizing.compactRowSpacing,
+                labelEndPadding = sizing.labelEndPadding,
+                distUnit = sToADist.second,
+                upUnit = sToAUp.second,
+                downUnit = sToADown.second,
+                etaHeader = "ETA",
+                showEtaInline = sizing.showEtaInline,
+                row1Dist = sToADist.first,
+                row2Dist = aToBDist.first,
+                row3Dist = bToEDist.first,
+                row1Up = sToAUp.first,
+                row2Up = aToBUp.first,
+                row3Up = bToEUp.first,
+                row1Down = sToADown.first,
+                row2Down = aToBDown.first,
+                row3Down = bToEDown.first,
+                row1Eta = sToAEta,
+                row2Eta = aToBEta,
+                row3Eta = bToEEta,
+                headerTextSize = sizing.headerTextSize,
+                labelTextSize = sizing.labelTextSize,
+                valueTextSize = sizing.valueTextSize,
+                etaTextSize = sizing.etaTextSize,
+            )
         }
     }
 }
+
+internal data class ColumnFit(
+    val textScale: Float,
+    val widths: List<Float>,
+)
+
+private const val MIN_TEXT_SCALE = 0.5f
+private const val TEXT_SCALE_STEP = 0.05f
+
+/**
+ * Keeps the weighted columns while every text fits them. Otherwise sizes each column to its text and
+ * shrinks the text only as far as the row needs, so that no digit is cut. A row still too wide with the
+ * text at [MIN_TEXT_SCALE] shares the width in proportion, and there text is cut.
+ * [spanWidth] is the text laid over the first two columns.
+ */
+internal fun fitColumns(
+    available: Float,
+    weights: List<Float>,
+    gap: Float,
+    columnWidths: (textScale: Float) -> List<Float>,
+    spanWidth: (textScale: Float) -> Float,
+): ColumnFit {
+    val weighted = weightedWidths(available, weights)
+    val unscaled = columnWidths(1f)
+    if (unscaled.indices.all { unscaled[it] <= weighted[it] } && spanWidth(1f) <= weighted[0] + weighted[1]) {
+        return ColumnFit(1f, weighted)
+    }
+    var textScale = 1f
+    while (true) {
+        val needed = columnWidths(textScale).map { it + gap }.toMutableList()
+        // Each column is floored below, which takes up to a pixel from each of the two under the span.
+        needed[1] += (spanWidth(textScale) + gap - needed[0] - needed[1]).coerceAtLeast(0f)
+        val spare = available - needed.sum()
+        if (spare >= 0f) return ColumnFit(textScale, needed.map { floor(it + spare / needed.size) })
+        // Half a step of slack: ten float steps down from 1 land a hair under the minimum.
+        if (textScale - TEXT_SCALE_STEP < MIN_TEXT_SCALE - TEXT_SCALE_STEP / 2) {
+            return ColumnFit(textScale, needed.map { floor(it * available / needed.sum()) })
+        }
+        textScale -= TEXT_SCALE_STEP
+    }
+}
+
+// Rounds as Row does for weighted children, so that a table that fits is laid out to the same pixel.
+private fun weightedWidths(
+    available: Float,
+    weights: List<Float>,
+): List<Float> {
+    val widths = weights.map { (available * it / weights.sum()).roundToInt() }.toMutableList()
+    val remainder = available.roundToInt() - widths.sum()
+    repeat(abs(remainder)) { widths[it] += remainder.sign }
+    return widths.map { it.toFloat() }
+}
+
+private class MetricRow(
+    val label: String,
+    val values: List<String>,
+    val eta: String,
+)
 
 @Composable
 @Suppress("LongMethod", "CyclomaticComplexMethod", "LongParameterList")
@@ -557,7 +521,6 @@ private fun MetricTableCompact(
     valueTextSize: TextUnit? = null,
     etaTextSize: TextUnit? = null,
 ) {
-    val headerColor = Color.White.copy(alpha = 0.70f)
     val dividerColor = Color.White.copy(alpha = 0.10f)
 
     // Give label enough space; keep numbers aligned end
@@ -565,124 +528,91 @@ private fun MetricTableCompact(
     val labelW = labelWeight ?: if (hasInlineEta) 0.94f else 1.0f
     val metricW = metricWeight ?: if (hasInlineEta) 0.86f else 1f
 
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(rowSpacing),
-    ) {
-        // Header row: single line (no "(unit)" second line)
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            HeaderCellOneLine(
-                modifier = Modifier.weight(labelW),
-                text = "",
-                color = headerColor,
-                alignEnd = false,
-                fontSize = headerTextSize,
-            )
-            HeaderCellOneLine(
-                modifier = Modifier.weight(metricW),
-                text = stringResource(R.string.maps_dist, distUnit),
-                color = headerColor,
-                alignEnd = true,
-                fontSize = headerTextSize,
-            )
-            HeaderCellOneLine(
-                modifier = Modifier.weight(metricW),
-                text = stringResource(R.string.map_ascent_value, upUnit),
-                color = headerColor,
-                alignEnd = true,
-                fontSize = headerTextSize,
-            )
-            HeaderCellOneLine(
-                modifier = Modifier.weight(metricW),
-                text = stringResource(R.string.map_descent_value, downUnit),
-                color = headerColor,
-                alignEnd = true,
-                fontSize = headerTextSize,
-            )
-            if (hasInlineEta) {
-                HeaderCellOneLine(
-                    modifier = Modifier.weight(metricW),
-                    text = etaHeader.orEmpty(),
-                    color = headerColor,
-                    alignEnd = true,
-                    fontSize = headerTextSize,
+    val typography = MaterialTheme.typography
+    val headerStyle = typography.labelSmall.withSize(headerTextSize)
+    val labelStyle = (if (compact) typography.labelSmall else typography.labelMedium).withSize(labelTextSize)
+    val valueStyle = (if (compact) typography.bodySmall else typography.bodyMedium).withSize(valueTextSize)
+
+    val distHeader = stringResource(R.string.maps_dist, distUnit)
+    val headers =
+        listOfNotNull(
+            stringResource(R.string.map_ascent_value, upUnit),
+            stringResource(R.string.map_descent_value, downUnit),
+            etaHeader.takeIf { hasInlineEta },
+        )
+    val rows =
+        listOfNotNull(
+            MetricRow(row1Label, listOf(row1Dist, row1Up, row1Down), row1Eta),
+            MetricRow(row2Label, listOf(row2Dist, row2Up, row2Down), row2Eta),
+            row3Label?.let { MetricRow(it, listOf(row3Dist, row3Up, row3Down), row3Eta) },
+        )
+    val cells = rows.map { if (hasInlineEta) it.values + it.eta else it.values }
+
+    BoxWithConstraints(modifier = modifier) {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val widthOf = { text: String, style: TextStyle, textScale: Float ->
+            val scaled = style.copy(fontSize = style.fontSize * textScale)
+            measurer
+                .measure(text, scaled, softWrap = false, maxLines = 1)
+                .size.width
+                .toFloat()
+        }
+        val fit =
+            with(density) {
+                fitColumns(
+                    available = constraints.maxWidth.toFloat(),
+                    weights = listOf(labelW) + List(cells.first().size) { metricW },
+                    gap = 3.dp.toPx(),
+                    columnWidths = { textScale ->
+                        val labels = rows.maxOf { widthOf(it.label, labelStyle, textScale) } + labelEndPadding.toPx()
+                        listOf(labels) +
+                            cells.first().indices.map { column ->
+                                maxOf(
+                                    cells.maxOf { widthOf(it[column], valueStyle, textScale) },
+                                    // The distance header lies over the label column too.
+                                    if (column == 0) 0f else widthOf(headers[column - 1], headerStyle, textScale),
+                                )
+                            }
+                    },
+                    spanWidth = { textScale -> widthOf(distHeader, headerStyle, textScale) },
                 )
             }
-        }
+        val widths = with(density) { fit.widths.map { it.toDp() } }
+        val scaled = { style: TextStyle -> style.copy(fontSize = style.fontSize * fit.textScale) }
 
-        DividerLine(dividerColor)
-
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            LabelCell(
-                modifier = Modifier.weight(labelW),
-                text = row1Label,
-                compact = compact,
-                endPadding = labelEndPadding,
-                alignEnd = labelAlignEnd,
-                fontSize = labelTextSize,
-            )
-            ValueCell(Modifier.weight(metricW), row1Dist, compact = compact, fontSize = valueTextSize)
-            ValueCell(Modifier.weight(metricW), row1Up, compact = compact, fontSize = valueTextSize)
-            ValueCell(Modifier.weight(metricW), row1Down, compact = compact, fontSize = valueTextSize)
-            if (hasInlineEta) {
-                ValueCell(Modifier.weight(metricW), row1Eta, compact = compact, fontSize = valueTextSize)
-            }
-        }
-        if (!hasInlineEta && etaHeader != null) {
-            EtaSecondaryLine(
-                text = stringResource(R.string.map_eta_row, etaHeader, row1Eta),
-                compact = compact,
-                fontSize = etaTextSize,
-            )
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            LabelCell(
-                modifier = Modifier.weight(labelW),
-                text = row2Label,
-                compact = compact,
-                endPadding = labelEndPadding,
-                alignEnd = labelAlignEnd,
-                fontSize = labelTextSize,
-            )
-            ValueCell(Modifier.weight(metricW), row2Dist, compact = compact, fontSize = valueTextSize)
-            ValueCell(Modifier.weight(metricW), row2Up, compact = compact, fontSize = valueTextSize)
-            ValueCell(Modifier.weight(metricW), row2Down, compact = compact, fontSize = valueTextSize)
-            if (hasInlineEta) {
-                ValueCell(Modifier.weight(metricW), row2Eta, compact = compact, fontSize = valueTextSize)
-            }
-        }
-        if (!hasInlineEta && etaHeader != null) {
-            EtaSecondaryLine(
-                text = stringResource(R.string.map_eta_row, etaHeader, row2Eta),
-                compact = compact,
-                fontSize = etaTextSize,
-            )
-        }
-
-        if (row3Label != null) {
+        Column(verticalArrangement = Arrangement.spacedBy(rowSpacing)) {
+            // Header row: single line (no "(unit)" second line)
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                LabelCell(
-                    modifier = Modifier.weight(labelW),
-                    text = row3Label,
-                    compact = compact,
-                    endPadding = labelEndPadding,
-                    alignEnd = labelAlignEnd,
-                    fontSize = labelTextSize,
-                )
-                ValueCell(Modifier.weight(metricW), row3Dist, compact = compact, fontSize = valueTextSize)
-                ValueCell(Modifier.weight(metricW), row3Up, compact = compact, fontSize = valueTextSize)
-                ValueCell(Modifier.weight(metricW), row3Down, compact = compact, fontSize = valueTextSize)
-                if (hasInlineEta) {
-                    ValueCell(Modifier.weight(metricW), row3Eta, compact = compact, fontSize = valueTextSize)
+                // The label column has no header, so the distance header and its unit get its width too.
+                HeaderCellOneLine(Modifier.width(widths[0] + widths[1]), distHeader, scaled(headerStyle))
+                headers.forEachIndexed { index, header ->
+                    HeaderCellOneLine(Modifier.width(widths[index + 2]), header, scaled(headerStyle))
                 }
             }
-            if (!hasInlineEta && etaHeader != null) {
-                EtaSecondaryLine(
-                    text = stringResource(R.string.map_eta_row, etaHeader, row3Eta),
-                    compact = compact,
-                    fontSize = etaTextSize,
-                )
+
+            DividerLine(dividerColor)
+
+            rows.forEachIndexed { rowIndex, row ->
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    LabelCell(
+                        modifier = Modifier.width(widths[0]),
+                        text = row.label,
+                        style = scaled(labelStyle),
+                        endPadding = labelEndPadding,
+                        alignEnd = labelAlignEnd,
+                    )
+                    cells[rowIndex].forEachIndexed { column, value ->
+                        ValueCell(Modifier.width(widths[column + 1]), value, scaled(valueStyle))
+                    }
+                }
+                if (!hasInlineEta && etaHeader != null) {
+                    EtaSecondaryLine(
+                        text = stringResource(R.string.map_eta_row, etaHeader, row.eta),
+                        compact = compact,
+                        fontSize = etaTextSize,
+                    )
+                }
             }
         }
     }
@@ -702,103 +632,43 @@ private fun EtaSecondaryLine(
         color = Color.White.copy(alpha = 0.84f),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        textAlign = TextAlign.End,
     )
-}
-
-private fun contentWidthMultiplier(values: List<String>): Float {
-    val longest = values.maxOfOrNull { it.length } ?: 0
-    val extraChars = (longest - 5).coerceAtLeast(0).coerceAtMost(5)
-    return 1f + (extraChars * 0.12f)
-}
-
-@Composable
-private fun HorizontalScrollHintBar(
-    scrollState: androidx.compose.foundation.ScrollState,
-    modifier: Modifier = Modifier,
-) {
-    val maxScroll = scrollState.maxValue
-    if (maxScroll <= 0) return
-
-    val progress = (scrollState.value.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
-    val thumbFraction = (1f / (1f + maxScroll / 360f)).coerceIn(0.22f, 0.85f)
-
-    BoxWithConstraints(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .height(4.dp),
-    ) {
-        val thumbWidth = maxWidth * thumbFraction
-        val travel = (maxWidth - thumbWidth)
-        val start = travel * progress
-
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(50)),
-        )
-        Box(
-            modifier =
-                Modifier
-                    .padding(start = start)
-                    .width(thumbWidth)
-                    .height(3.dp)
-                    .background(Color.White.copy(alpha = 0.78f), RoundedCornerShape(50)),
-        )
-    }
 }
 
 @Composable
 private fun HeaderCellOneLine(
     modifier: Modifier,
     text: String,
-    color: Color,
-    alignEnd: Boolean,
-    fontSize: TextUnit? = null,
+    style: TextStyle,
 ) {
     Text(
         modifier = modifier,
         text = text,
-        style = MaterialTheme.typography.labelSmall.withSize(fontSize),
-        color = color,
+        style = style,
+        color = Color.White.copy(alpha = 0.70f),
         maxLines = 1,
         overflow = TextOverflow.Clip,
-        textAlign =
-            if (alignEnd) {
-                androidx.compose.ui.text.style.TextAlign.End
-            } else {
-                androidx.compose.ui.text.style.TextAlign.Start
-            },
+        textAlign = TextAlign.End,
     )
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun LabelCell(
     modifier: Modifier,
     text: String,
-    compact: Boolean = false,
-    endPadding: Dp = 6.dp,
-    alignEnd: Boolean = true,
-    fontSize: TextUnit? = null,
+    style: TextStyle,
+    endPadding: Dp,
+    alignEnd: Boolean,
 ) {
-    val baseStyle = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium
     Text(
         modifier = modifier.padding(end = endPadding),
         text = text,
-        style = baseStyle.withSize(fontSize),
+        style = style,
         color = Color.White,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        textAlign =
-            if (alignEnd) {
-                androidx.compose.ui.text.style.TextAlign.End
-            } else {
-                androidx.compose.ui.text.style.TextAlign.Start
-            },
+        textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
     )
 }
 
@@ -806,18 +676,16 @@ private fun LabelCell(
 private fun ValueCell(
     modifier: Modifier,
     text: String,
-    compact: Boolean = false,
-    fontSize: TextUnit? = null,
+    style: TextStyle,
 ) {
-    val baseStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
     Text(
         modifier = modifier,
         text = text,
-        style = baseStyle.withSize(fontSize),
+        style = style,
         color = Color.White,
         maxLines = 1,
         overflow = TextOverflow.Clip,
-        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        textAlign = TextAlign.End,
     )
 }
 

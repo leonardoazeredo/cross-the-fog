@@ -71,11 +71,15 @@ export function createController(deps: ControllerDeps): Controller {
     }
   }
 
+  // Also forgets the copy, so a `needBytes` that arrives afterwards starts nothing.
+  function stopPageRequests(): void {
+    activeAbort?.abort();
+    activeAbort = null;
+    activeFingerprint = null;
+  }
+
   async function doRemount(): Promise<void> {
-    if (activeAbort) {
-      activeAbort.abort();
-      activeAbort = null;
-    }
+    stopPageRequests();
     pageReady = false;
     deps.remount();
   }
@@ -99,18 +103,27 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   async function handleReady(): Promise<void> {
+    // Asked before the store is: an import that stages its copy during the read is not one whose copy is gone.
+    const waiting = importFlow.waiting();
+    let staged = true;
     try {
-      await sendReload();
+      staged = await sendReload();
     } catch (e) {
       await storeReadFailed("could not read the saved fog on ready", e);
     }
     // Runs after a failed read too: the history, unreadable count and link status wait on it, and the page sends
     // no verdict to wait for (`none` would clear its cached fog, so none is sent).
     flushNotices();
-    await deps.flows.ready();
+    // Beside the flows, not before them: a share queued behind the import asks its question before `copyGone` ends.
+    // While a restore runs the pending copy is the restore's, and the `ready` after it looks again.
+    await Promise.all([
+      waiting && !staged && !restoring ? importFlow.copyGone(waiting) : null,
+      deps.flows.ready(),
+    ]);
   }
 
-  async function sendReload(): Promise<void> {
+  /** False when there is no pending copy to serve. */
+  async function sendReload(): Promise<boolean> {
     const pending = await store.pending();
     if (pending) {
       activeFingerprint = pending.sha256;
@@ -147,10 +160,19 @@ export function createController(deps: ControllerDeps): Controller {
         deps.send({ v: 1, type: "none" });
       }
     }
+    return pending !== null;
   }
 
   async function handleNeedBytes(fingerprint: string): Promise<void> {
     if (fingerprint !== activeFingerprint) return;
+    // One per page, made before the store is read: a remount at any point then stops every request of that page.
+    activeAbort ??= new AbortController();
+    const abort = activeAbort;
+    // After a reload the import is the new page's to end.
+    const failed = async (what: string, e: unknown): Promise<void> => {
+      if (abort.signal.aborted) warnClass("controller", what, e);
+      else await storeReadFailed(what, e);
+    };
     let meta: CopyMeta | null;
     try {
       const current = await store.current();
@@ -162,23 +184,32 @@ export function createController(deps: ControllerDeps): Controller {
             ? current
             : null;
     } catch (e) {
-      await storeReadFailed("could not read the saved fog for the page", e);
+      await failed("could not read the saved fog for the page", e);
       return;
     }
-    if (!meta) return;
-    const abort = new AbortController();
-    activeAbort = abort;
-    await streamCopy({
-      fs,
-      zipName: zipName(meta),
-      fingerprint,
-      send: deps.send,
-      chunkBytes: deps.chunkBytes,
-      signal: abort.signal,
-    });
+    if (!meta || abort.signal.aborted) return;
+    try {
+      await streamCopy({
+        fs,
+        zipName: zipName(meta),
+        fingerprint,
+        send: deps.send,
+        chunkBytes: deps.chunkBytes,
+        signal: abort.signal,
+      });
+    } catch (e) {
+      await failed("could not send the saved fog to the page", e);
+    }
   }
 
   async function handleLoaded(msg: Extract<WebToNative, { type: "loaded" }>): Promise<void> {
+    // Several reasons are worded alike for the user. Before the pending copy is looked up, so a saved copy that
+    // fails is logged too; the reason is one of the bridge's fixed set.
+    if (!msg.ok)
+      console.warn("crossfog: controller the page could not load the saved fog", msg.reason);
+    // The page has its verdict, so a stream still sending to it has nothing left to fail. Before the store is read:
+    // a throw from it meanwhile would end the import a second time.
+    if (msg.fingerprint === activeFingerprint) stopPageRequests();
     try {
       const pending = await store.pending();
       if (!pending || pending.sha256 !== msg.fingerprint) {
@@ -321,6 +352,8 @@ export function createController(deps: ControllerDeps): Controller {
 
     async onProcessGone() {
       await started;
+      // First: a stream failing while the import is being dropped would end it a second time.
+      stopPageRequests();
       await importFlow.processGone();
       await doRemount();
     },
