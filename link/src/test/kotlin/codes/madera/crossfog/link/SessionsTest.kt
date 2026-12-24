@@ -303,4 +303,13 @@ class SessionsTest {
     assertNull(phonePins.get())
     assertEquals(0, phoneEvents.ready)
   }
+
+  /** The numbers are guesses; what they are for is not. */
+  @Test
+  fun theWifiLimitsLeaveRoomForTheBiggestItemsAndHaveTheWatchEndAQuietSession() {
+    for (limits in listOf(WifiLimits.PHONE, WifiLimits.WATCH)) {
+      assertTrue("16 MiB each way at 190 kB/s", limits.confirmTimeoutMs * 190 >= 2L * Framing.MAX_FRAME_BYTES)
+    }
+    assertTrue(WifiLimits.WATCH.silenceTimeoutMs < WifiLimits.PHONE.silenceTimeoutMs)
+  }
 }

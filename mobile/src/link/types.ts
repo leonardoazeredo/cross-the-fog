@@ -69,7 +69,8 @@ export interface WatchLink {
    * for Bluetooth, which the phone does not speak yet.
    *
    * A page reload does not end it. The new page hears `linkStatus` if the pairing got as far as storing the key; one that
-   * fails before that says nothing, so do not wait for an event.
+   * fails before that does not announce its end, so do not wait for an event. A `linkStatus` that says not paired can come
+   * at its start: this phone's own key was gone, so the old pairing was cleared.
    *
    * An `unpair` in the last moment, while that `linkStatus` goes out, comes too late for the answer: `pair` resolves
    * although the link is unpaired. The last `linkStatus` is right.

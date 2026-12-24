@@ -64,6 +64,10 @@ internal enum class PairFailureKind(val code: String, val text: String) {
   FAILED("ERR_PAIR_FAILED", "the pairing failed"),
 }
 
+internal object MonotonicClock : Clock {
+  override fun nowMillis() = System.nanoTime() / 1_000_000
+}
+
 internal typealias NewPairingSession = (ByteStream, Identity, QrPayload, PinStore, Clock, LinkConfig, LinkEvents) -> SecureSession
 
 /**
@@ -106,8 +110,9 @@ internal class PhonePairing(
    * Pairs with the watch whose code is [qr], and tells [onOutcome] once how it went: null when paired. It returns when
    * the session runs or the attempt is over, so it blocks for the Keystore and the connect, and [onOutcome] is called
    * on this thread or on the session's. An attempt that ended has freed the slot by then, and the page has heard the
-   * status if the pin store was asked to write; no other end is announced. An [unpair] while that status goes out finds
-   * no attempt any more: the outcome is still paired, and the last status, which says not paired, is the true one.
+   * status if the pin store was asked to write; no other end is announced. An old pin whose key is gone is cleared and
+   * announced at the start, whatever the end. An [unpair] while the last status goes out finds no attempt any more: the
+   * outcome is still paired, and the last status, which says not paired, is the true one.
    */
   fun pair(qr: String, onOutcome: (PairFailureKind?) -> Unit) {
     val payload = QrPayload.parse(qr) ?: return onOutcome(PairFailureKind.INVALID_QR)
@@ -290,10 +295,6 @@ internal class PhonePairing(
     }
 
     private fun note(t: Throwable) = log("pairing: ${t.javaClass.simpleName}")
-  }
-
-  private object MonotonicClock : Clock {
-    override fun nowMillis() = System.nanoTime() / 1_000_000
   }
 
   private companion object {
