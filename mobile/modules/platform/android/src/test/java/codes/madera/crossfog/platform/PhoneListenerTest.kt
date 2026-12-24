@@ -194,7 +194,17 @@ class PhoneListenerTest {
     repeat(PhoneListener.MAX_STRANGERS) { silentHost() }
     eventually("the late one's socket closed") { phone.accepted[1].isClosed }
     phone.queue(ROUTE_A)
+    val told = CountDownLatch(1)
+    val goOn = gate()
+    phone.onReady = {
+      told.countDown()
+      goOn.within("the wake")
+    }
     go.countDown()
+    told.within("its ready passed on")
+    phone.listener.wake()
+    phone.event("routeSaved", ROUTE_A)
+    goOn.countDown()
     phone.session(1).reason()
     assertEquals("nothing was offered on it", null, phone.session(1).info!!.inFlight)
     late.reason()
