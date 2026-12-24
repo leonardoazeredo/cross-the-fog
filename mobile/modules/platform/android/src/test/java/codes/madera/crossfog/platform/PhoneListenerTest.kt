@@ -460,6 +460,7 @@ class PhoneListenerTest {
   @Test
   fun aStopWithoutAnyConnectionEndsIt() {
     phone.start()
+    eventually("the first accept") { phone.acceptCalls == 1 }
     phone.listener.stop()
     phone.awaitEnd()
     assertEquals("its own close is no news", emptyList<String>(), phone.logged.toList())
