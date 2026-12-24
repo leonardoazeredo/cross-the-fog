@@ -1,5 +1,5 @@
-import { useFocusEffect } from "expo-router";
-import { useCallback, useState } from "react";
+import { useFocusEffect, useNavigation, useRouter } from "expo-router";
+import { useCallback, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { COPY } from "../src/copy.js";
 import { openNativePairScreen } from "../src/flows/nativePairScreen.js";
@@ -9,7 +9,11 @@ import { QrScanView } from "../src/platform/qrScanView";
 /** Reads no parameter: any app can open `crossfog://pair`, and a code may come only from the camera. */
 export default function PairScreen() {
   const [view, setView] = useState<PairView>(NOTHING_TO_SAY);
-  useFocusEffect(useCallback(() => openNativePairScreen(setView), []));
+  const ways = { navigation: useNavigation(), router: useRouter() };
+  // In a ref, since a new object here must not run the focus effect again: that would end the scan or the pairing.
+  const latest = useRef(ways);
+  latest.current = ways;
+  useFocusEffect(useCallback(() => openNativePairScreen(() => latest.current, setView), []));
   const { text, note, button, camera } = view;
 
   return (

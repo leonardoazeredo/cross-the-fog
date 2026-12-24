@@ -1,13 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
   check: vi.fn(async (_permission: string) => false),
   request: vi.fn(async (_permission: string) => "never_ask_again"),
   openSettings: vi.fn(async () => {}),
-  canGoBack: vi.fn(() => true),
-  back: vi.fn(),
-  replace: vi.fn(),
   status: vi.fn(async () => ({ paired: true, reachable: false })),
   app: new Set<(state: string) => void>(),
   hardwareBack: new Set<() => boolean>(),
@@ -34,9 +31,6 @@ vi.mock("react-native", () => ({
     request: native.request,
   },
 }));
-vi.mock("expo-router", () => ({
-  router: { canGoBack: native.canGoBack, back: native.back, replace: native.replace },
-}));
 vi.mock("../../../src/link/watchLink.js", () => ({
   createNativeWatchLink: () => ({
     pair: async () => {},
@@ -47,19 +41,23 @@ vi.mock("../../../src/link/watchLink.js", () => ({
 
 const { openNativePairScreen } = await import("../../../src/flows/nativePairScreen.js");
 const { COPY } = await import("../../../src/copy.js");
-type View = Parameters<Parameters<typeof openNativePairScreen>[0]>[0];
+type View = Parameters<Parameters<typeof openNativePairScreen>[1]>[0];
+
+const navigation = { canGoBack: vi.fn(() => true), goBack: vi.fn() };
+const router = { replace: vi.fn() };
+const ways = () => ({ navigation, router });
 
 const settled = () => new Promise((resolve) => setTimeout(resolve));
 
 beforeEach(() => {
   vi.clearAllMocks();
   native.check.mockResolvedValue(false);
-  native.canGoBack.mockReturnValue(true);
+  navigation.canGoBack.mockReturnValue(true);
 });
 
 it("asks for the camera alone, leads to the settings and looks again on the return", async () => {
   const views: View[] = [];
-  const leave = openNativePairScreen((view) => views.push(view));
+  const leave = openNativePairScreen(ways, (view) => views.push(view));
   await settled();
   expect(native.check.mock.calls).toEqual([["android.permission.CAMERA"]]);
   expect(native.request.mock.calls).toEqual([["android.permission.CAMERA"]]);
@@ -85,7 +83,7 @@ it("asks for the camera alone, leads to the settings and looks again on the retu
 it("goes back when there is a screen beneath, and to the map when there is none", async () => {
   native.check.mockResolvedValue(true);
   let view: View | undefined;
-  const leave = openNativePairScreen((next) => {
+  const leave = openNativePairScreen(ways, (next) => {
     view = next;
   });
   await settled();
@@ -93,15 +91,15 @@ it("goes back when there is a screen beneath, and to the map when there is none"
     [true, 1, []],
     [false, 1, [["/"]]],
   ] as const) {
-    native.canGoBack.mockReturnValue(beneath);
+    navigation.canGoBack.mockReturnValue(beneath);
     expect([...native.hardwareBack].map((press) => press())).toEqual([true]);
-    expect(native.back).toHaveBeenCalledTimes(back);
-    expect(native.replace.mock.calls).toEqual(replaced);
+    expect(navigation.goBack).toHaveBeenCalledTimes(back);
+    expect(router.replace.mock.calls).toEqual(replaced);
   }
   view?.camera?.onScanned("made-up");
   await settled();
   view?.button?.press();
-  expect(native.replace).toHaveBeenCalledTimes(2);
+  expect(router.replace).toHaveBeenCalledTimes(2);
   leave();
 });
 
@@ -111,8 +109,25 @@ it("the route reads no parameter, and gives each scan a view of its own", () => 
     readFileSync(new URL(`../../../app/${path}`, import.meta.url), "utf8");
   const route = read("pair.tsx");
   expect(route).not.toMatch(/Params|usePathname|useSegments|useURL|Linking/);
-  expect(route).toContain("useFocusEffect(useCallback(() => openNativePairScreen(setView), []))");
+  expect(route).toMatch(
+    /useFocusEffect\(useCallback\(\(\) => openNativePairScreen\(.*\), \[\]\)\)/,
+  );
   expect(route).toMatch(/<QrScanView\n[^<]*\bkey=\{camera\.id\}/);
   expect(route.match(/nativeEvent/g)).toHaveLength(1);
   expect(read("_layout.tsx")).toMatch(/name="pair"\n[^<]*\bdangerouslySingular\n/);
+});
+
+// When Android rebuilds the activity (a new font size, say), the old root's end unbinds the shared `router` that the new
+// root had just bound, and every call to it throws. The hooks' objects belong to their own root.
+it("no source navigates through expo-router's shared router", () => {
+  const files = ["app", "src"].flatMap((dir) => {
+    const base = new URL(`../../../${dir}/`, import.meta.url);
+    return readdirSync(base, { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.tsx?$/.test(file))
+      .map((file) => new URL(file, base));
+  });
+  expect(files.length).toBeGreaterThan(50);
+  const shared = /import \{[^}]*(?<!type )\brouter\b[^}]*\} from "expo-router/;
+  const users = files.filter((file) => shared.test(readFileSync(file, "utf8")));
+  expect(users.map((file) => file.pathname)).toEqual([]);
 });
