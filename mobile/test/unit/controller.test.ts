@@ -2170,7 +2170,9 @@ it("ends the import when the copy cannot be sent to the page", async () => {
 
   expect(h.busy.at(-1)).toBe(false);
   expect(h.notified).toEqual([COPY.importFailed]);
-  expect(JSON.stringify(warn.mock.calls)).not.toContain("path detail");
+  expect(warn.mock.calls).toEqual([
+    ["crossfog: controller could not send the saved fog to the page", "Error"],
+  ]);
   warn.mockRestore();
 });
 
@@ -2322,7 +2324,12 @@ it.each([
     expect(chunks(h)).toBe(0);
     expect(h.busy.at(-1)).toBe(true);
     expect(h.notified).toEqual([]);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain("path detail");
+    // a reloaded page's copy is not read any more, so there only the store can fail
+    expect(warn.mock.calls).toEqual(
+      fails === "store"
+        ? [["crossfog: controller could not read the saved fog for the page", "Error"]]
+        : [],
+    );
     warn.mockRestore();
   },
 );
@@ -2391,6 +2398,48 @@ it("leaves the new page's import alone when an earlier request's stream fails af
   expect(h.notified).toEqual([]);
   warn.mockRestore();
 });
+
+// Asks for B, whose bytes come only when the test gives them.
+async function askingForB() {
+  const h = await savedThenImportingB();
+  const bytes = deferred<Uint8Array>();
+  h.fs.readBytes = () => bytes.promise;
+  const asking = h.c.onWebMessage(needBytesB);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return { h, bytes, asking };
+}
+
+it("keeps sending the served copy after a verdict on another one", async () => {
+  const { h, bytes, asking } = await askingForB();
+  await h.c.onWebMessage({ v: 1, type: "loaded", fingerprint: sha(A), ok: true, tiles: 1 });
+  bytes.resolve(B);
+  await asking;
+  expect(chunks(h)).toBe(1);
+
+  await h.c.onWebMessage(loadedB);
+  expect((await h.store.current())?.sha256).toBe(sha(B));
+  expect(h.notified).toEqual([]);
+});
+
+it.each([
+  ["comes", (bytes: { resolve(b: Uint8Array): void }) => bytes.resolve(B)],
+  ["fails", (bytes: { reject(e: unknown): void }) => bytes.reject(new Error("path detail"))],
+])(
+  "keeps an import whose good verdict lands while its copy is still read, when the rest %s",
+  async (_w, end) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { h, bytes, asking } = await askingForB();
+    await h.c.onWebMessage(loadedB);
+    end(bytes);
+    await asking;
+
+    expect(chunks(h)).toBe(0);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([]);
+    warn.mockRestore();
+  },
+);
 
 it("sends a reloaded page its copy when it asks again", async () => {
   const h = await savedThenImportingB();
