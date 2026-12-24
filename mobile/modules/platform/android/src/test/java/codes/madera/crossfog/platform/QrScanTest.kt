@@ -228,15 +228,30 @@ class QrScanTest {
     assertEquals(0, reads)
   }
 
-  /** Else a report could still run after [QrScan.stop] has returned. */
   @Test
-  fun aStopWaitsForAReportThatRuns() {
-    lateinit var scan: QrScan
-    val held = mutableListOf<Boolean>()
-    val texts = ArrayDeque(listOf("another", longest))
-    scan = QrScan({ held += Thread.holdsLock(scan) }, { held += Thread.holdsLock(scan) }, { logged += it }) { texts.removeFirst() }
-    repeat(2) { scan.frame(LumaFrame(ByteArray(1), 1, 1, 1)) }
-    assertEquals(listOf(true, true), held)
+  fun aStopDuringAReportReturnsOnlyAfterIt() {
+    for (text in listOf("another", longest)) {
+      val reporting = CountDownLatch(1)
+      val goOn = CountDownLatch(1)
+      val report = {
+        reporting.countDown()
+        goOn.await(WAIT_S, TimeUnit.SECONDS)
+        Unit
+      }
+      val scan = QrScan({ report() }, report, { logged += it }) { text }
+      val frames = thread { scan.frame(LumaFrame(ByteArray(1), 1, 1, 1)) }
+      assertTrue(reporting.await(WAIT_S, TimeUnit.SECONDS))
+      val stop = thread { scan.stop() }
+      val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_S)
+      while (stop.state != Thread.State.BLOCKED && stop.isAlive && System.nanoTime() < limit) Thread.sleep(1)
+      assertEquals("the stop waits", Thread.State.BLOCKED, stop.state)
+      goOn.countDown()
+      for (it in listOf(stop, frames)) {
+        it.join(TimeUnit.SECONDS.toMillis(WAIT_S))
+        assertFalse(it.isAlive)
+      }
+      assertTrue(scan.stopped)
+    }
   }
 
   @Test

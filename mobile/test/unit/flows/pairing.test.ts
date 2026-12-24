@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPairingFlow, type PairingState } from "../../../src/flows/pairing";
 import { PairError, type PairFailure } from "../../../src/link/types";
@@ -84,11 +85,26 @@ function harness() {
 const pass = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 const last = <T>(list: T[]): T => list[list.length - 1] as T;
 
-let warn: ReturnType<typeof vi.spyOn>;
+/** What every console method was called with, as `[method, ...arguments]`. */
+let logged: unknown[][];
+
+/** `inspect` and not `JSON.stringify`, which drops an error's message, stack and cause. */
+const leaked = (h: ReturnType<typeof harness>) =>
+  inspect([h.states, logged], {
+    depth: null,
+    maxArrayLength: null,
+    maxStringLength: null,
+  }).includes("made-up");
 
 beforeEach(() => {
   vi.useFakeTimers();
-  warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  logged = [];
+  for (const [name, method] of Object.entries(console)) {
+    if (typeof method !== "function") continue;
+    vi.spyOn(console, name as "warn").mockImplementation((...args) => {
+      logged.push([name, ...args]);
+    });
+  }
 });
 
 afterEach(() => {
@@ -130,9 +146,9 @@ describe("one opening", () => {
     last(h.pairs).reject(new TypeError(TEXT_A));
     await pass();
     expect(h.kinds()).toEqual(["scanning", "pairing", "failed"]);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]?.[1] === "TypeError").toBe(true);
-    expect(JSON.stringify(warn.mock.calls).includes("made-up")).toBe(false);
+    expect(logged.length).toBe(1);
+    expect(logged[0]?.[2] === "TypeError").toBe(true);
+    expect(leaked(h)).toBe(false);
   });
 
   it("scans again after a failure only when asked", async () => {
@@ -213,8 +229,8 @@ describe("leaving", () => {
     last(h.cancels).reject(new RangeError(TEXT_A));
     await pass(500);
     expect(h.cancels).toHaveLength(2);
-    expect(warn.mock.calls[0]?.[1] === "RangeError").toBe(true);
-    expect(JSON.stringify(warn.mock.calls).includes("made-up")).toBe(false);
+    expect(logged[0]?.[2] === "RangeError").toBe(true);
+    expect(leaked(h)).toBe(false);
   });
 
   it("in the same tick as the code: pair is not even called", async () => {
@@ -380,6 +396,21 @@ describe("opened again before the old pairing has ended", () => {
     expect(h.cancels).toHaveLength(1);
   });
 
+  it("a cancel that failed is over too: the next code is paired with", async () => {
+    const h = harness();
+    h.holdCancels = true;
+    const screen = await openedAgain(h);
+    screen.scanned(TEXT_B);
+    settle(h, "cancelled");
+    last(h.cancels).reject(new Error(TEXT_A));
+    await pass();
+    expect(h.texts()).toBe("AB");
+    last(h.pairs).resolve();
+    await pass();
+    expect(h.kinds()).toEqual(["scanning", "pairing", "paired"]);
+    expect(leaked(h)).toBe(false);
+  });
+
   it("the same code shows as paired also when the last cancel returns after the pairing worked", async () => {
     const h = harness();
     h.holdCancels = true;
@@ -464,6 +495,22 @@ describe("busy with a pairing this flow does not know", () => {
     expect(h.pairs.length).toBe(tries);
   });
 
+  it("counts the 10 s anew for a code read after Scan again", async () => {
+    const h = harness();
+    const screen = h.open();
+    for (let round = 0; round < 2; round++) {
+      screen.scanned(TEXT_A);
+      await pass();
+      for (let ms = 0; ms < 10_000; ms += 500) {
+        expect(last(h.states).kind).toBe("pairing");
+        busy(h);
+        await pass(500);
+      }
+      expect(last(h.kinds())).toBe("failed");
+      screen.scanAgain();
+    }
+  });
+
   it("does not try again before the cancel has returned", async () => {
     const h = harness();
     h.holdCancels = true;
@@ -497,6 +544,22 @@ describe("busy with a pairing this flow does not know", () => {
     expect(h.texts()).toBe("AB");
   });
 
+  it("cancels a later try, once taken, until it ends when the screen is left", async () => {
+    const h = harness();
+    const screen = h.open();
+    screen.scanned(TEXT_A);
+    await pass();
+    busy(h);
+    await pass(500);
+    expect([h.pairs.length, h.cancels.length]).toEqual([2, 1]);
+    screen.leave();
+    await pass(1000);
+    expect(h.cancels).toHaveLength(4);
+    last(h.pairs).reject(new PairError("cancelled"));
+    await pass(5000);
+    expect([h.pairs.length, h.cancels.length]).toEqual([2, 4]);
+  });
+
   it("stops trying when the screen is left", async () => {
     const h = harness();
     const screen = h.open();
@@ -524,6 +587,6 @@ it("holds the scanned text in no state and no log, whatever happens", async () =
     screen.leave();
     if (!last(h.pairs).settled) last(h.pairs).resolve();
     await pass(1000);
-    expect(JSON.stringify([h.states, warn.mock.calls]).includes("made-up")).toBe(false);
+    expect(leaked(h)).toBe(false);
   }
 });
