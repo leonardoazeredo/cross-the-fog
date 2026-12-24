@@ -180,7 +180,8 @@ interface LinkEvents {
  * 560 kB/s when the two share it. A slower link would time out every time, so each radio sets it for its own speed.
  *
  * The last two are the [SessionDriver]'s: how long a peer may say nothing while no other wait is running, and
- * how long the last messages and the peer's end of stream may take once the session is over.
+ * how long the last messages and the peer's end of stream may take once the session is over (and how long a peer
+ * may go on sending to an end whose own send failed).
  */
 data class LinkConfig(
   val helloTimeoutMs: Long = 10_000,

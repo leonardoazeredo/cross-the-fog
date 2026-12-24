@@ -617,6 +617,27 @@ class SessionDriverTest {
   }
 
   @Test
+  fun anEndOfTheOutputCutShortByTheDriversOwnCloseIsNotNews() {
+    val p = DriverPair(phoneConfig = PATIENT.copy(closeTimeoutMs = 200))
+    val closing = CountDownLatch(1)
+    p.phone.endOutput = {
+      closing.within("the close of the streams")
+      throw IOException("secret")
+    }
+    p.phone.closeStreams = {
+      closing.countDown()
+      p.phone.socket.close()
+    }
+    p.start().use {
+      p.awaitReady()
+      p.phone.driver.close()
+      assertEquals(CloseReason.LOCAL, p.phone.end())
+      assertTrue(p.phone.logged.isEmpty())
+      p.watch.end()
+    }
+  }
+
+  @Test
   fun anInterruptLeftBehindByTheCloseOfTheStreamsDoesNotBringTheEndForward() {
     val p = DriverPair(phoneConfig = PATIENT.copy(closeTimeoutMs = 200))
     val closing = CountDownLatch(1)
@@ -642,7 +663,11 @@ class SessionDriverTest {
   @Test
   fun aClockThatThrowsAtTheEndStillClosesTheStreams() {
     val p = DriverPair()
-    p.phone.onClosed = { p.phone.onClock = { throw IllegalStateException("secret") } }
+    p.phone.onClosed = {
+      // Without its wait at the end the driver closes at once, and a send still under way would log a line of its own.
+      eventually("the writer's end") { p.phone.output.thread?.isAlive == false }
+      p.phone.onClock = { throw IllegalStateException("secret") }
+    }
     p.start().use {
       p.awaitReady()
       p.phone.driver.close()
