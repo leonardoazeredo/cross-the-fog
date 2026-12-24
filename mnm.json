@@ -1,0 +1,99 @@
+{
+	"version": 1,
+	"baseline": "git",
+	"checks": [
+		{
+			"name": "biome",
+			"command": [
+				"sh",
+				"-c",
+				"r=$PWD; for f do case $f in /*) ;; *) f=$r/$f ;; esac; set -- \"$@\" \"$f\"; shift; done; cd mobile && exec node_modules/.bin/biome check --reporter=sarif --diagnostic-level=error --no-errors-on-unmatched \"$@\"",
+				"biome"
+			],
+			"files": ["mobile/**/*.{ts,tsx,js,mjs,cjs,json}", "app/src/*.ts"],
+			"on": ["edit", "commit"],
+			"output": { "format": "sarif" }
+		},
+		{
+			"name": "types",
+			"command": ["mobile/node_modules/.bin/tsc", "--noEmit", "--pretty", "false", "-p", "mobile"],
+			"files": ["mobile/**/*.{ts,tsx,cts,json}", "app/src/**/*.ts"],
+			"scope": "project",
+			"on": ["commit"],
+			"output": {
+				"format": "lines",
+				"pattern": "^(?<file>.+?)\\((?<line>\\d+),\\d+\\): (?<level>error|warning) (?<rule>TS\\d+): (?<message>.+)$",
+				"level": "error"
+			}
+		},
+		{
+			"name": "types-web-adapter",
+			"command": [
+				"mobile/node_modules/.bin/tsc",
+				"--noEmit",
+				"--pretty",
+				"false",
+				"-p",
+				"mobile/web-adapter"
+			],
+			"files": [
+				"mobile/web-adapter/**",
+				"mobile/src/**/*.ts",
+				"app/src/**/*.ts"
+			],
+			"scope": "project",
+			"on": ["commit"],
+			"output": {
+				"format": "lines",
+				"pattern": "^(?<file>.+?)\\((?<line>\\d+),\\d+\\): (?<level>error|warning) (?<rule>TS\\d+): (?<message>.+)$",
+				"level": "error"
+			}
+		},
+		{
+			"name": "types-adapter-tests",
+			"command": [
+				"mobile/node_modules/.bin/tsc",
+				"--noEmit",
+				"--pretty",
+				"false",
+				"-p",
+				"mobile/test/adapter"
+			],
+			"files": [
+				"mobile/test/adapter/**",
+				"mobile/test/fixtures/**/*.ts",
+				"mobile/test/support/**/*.ts",
+				"mobile/web-adapter/**",
+				"mobile/src/**/*.ts",
+				"app/src/**/*.ts"
+			],
+			"scope": "project",
+			"on": ["commit"],
+			"output": {
+				"format": "lines",
+				"pattern": "^(?<file>.+?)\\((?<line>\\d+),\\d+\\): (?<level>error|warning) (?<rule>TS\\d+): (?<message>.+)$",
+				"level": "error"
+			}
+		},
+		{
+			"name": "knip",
+			"command": [
+				"bash",
+				"-c",
+				"set -o pipefail; mobile/node_modules/.bin/knip --directory mobile --reporter github-actions | sed 's#^\\(::[a-z]* file=\\)#\\1mobile/#'"
+			],
+			"files": [
+				"mobile/**/*.{ts,tsx,js,mjs,cjs}",
+				"mobile/package.json",
+				"mobile/knip.json"
+			],
+			"scope": "project",
+			"on": ["suite"],
+			"output": {
+				"format": "lines",
+				"pattern": "^::(?<level>error|warning) file=(?<file>[^,]+),line=(?<line>\\d+),.*?,title=[^/]*/ (?<rule>[^:]+)::(?<message>.+)$",
+				"level": "error"
+			}
+		}
+	]
+}
