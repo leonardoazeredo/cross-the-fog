@@ -184,7 +184,10 @@ watch exec-out run-as "$WATCH_PKG" cat "$DIR/qr" |
 await_file phone listening "it listens"
 
 say "a normal session: telling the watch to dial"
-watch shell run-as "$WATCH_PKG" touch "$DIR/dial" 2>/dev/null
+watch shell run-as "$WATCH_PKG" touch "$DIR/dial" >/dev/null 2>&1 || {
+  check_halves
+  die "the watch could not be told to dial"
+}
 # Ends by itself: `instrument` gives neither half more than its seconds.
 while kill -0 "$PHONE_PID" 2>/dev/null || kill -0 "$WATCH_PID" 2>/dev/null; do
   check_halves
