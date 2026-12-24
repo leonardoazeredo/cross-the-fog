@@ -11,6 +11,7 @@ import java.io.File
  * ([state]), the route queue and the activity sink a transport session will use ([routes], [sink]),
  * the session's close and refusal handler ([events]), pairing ([pairing]), and the pin store ([pins]). Sessions must use
  * that one: [state] clears a pin whose key is gone under its monitor, which another instance would not share.
+ * [identityPresent] is asked under that monitor, so it must not touch the pairing, whose lock is taken first.
  * [emit] carries a named event to the page; an event holds only ids, a revision or the two link-status flags,
  * never a scanned code, a key or a pin. `routeSetAside` says a route will not be offered to the watch until the
  * page queues it again: it was moved aside, or could not be and stays in the outbox.
