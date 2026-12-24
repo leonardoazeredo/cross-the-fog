@@ -13,6 +13,13 @@ L.marker = (ll) => {
   const m = { ll, handlers: {}, addTo: () => m, setIcon: () => m, setLatLng: (to) => { m.ll = to; return m; }, getLatLng: () => m.ll, on: (ev, fn) => { m.handlers[ev] = fn; return m; } };
   return m;
 };
+// the line layers and the grab's handlers, kept so a test can grab the way the page does
+L.polyline = () => {
+  const el = Object.assign(global.eventTarget(), { setAttribute() {} });
+  const l = { handlers: {}, el, addTo: () => l, setLatLngs: () => l, getElement: () => el, on: (ev, fn) => { l.handlers[ev] = fn; return l; } };
+  return l;
+};
+L.DomEvent.on = (el, type, fn) => el.addEventListener(type, fn);
 const at = (x) => L.latLng(51, x);
 // what Leaflet does when a dragged pin is let go
 const dragTo = (wp, x) => { wp.marker.ll = at(x); wp.marker.handlers.dragend(); };
@@ -122,6 +129,58 @@ const cases = {
     assert.equal(t.asked.length, 0);
     t.lift(0);
     assert.deepEqual(t.asked, [[13.7, 13.71, 13.73]]);
+  },
+
+  async "the list the page holds has the pins where they are, however the grab ends"() {
+    const drag = (t) => t.box.fire("touchmove", { touches: [t.touch(0, 13.716)], preventDefault() {} });
+    const ends = {
+      mouseup: ["mouseGrab", (t) => t.move(13.716), () => document.fire("mouseup")],
+      touchend: ["touchGrab", drag, (t) => t.lift(0)],
+      touchcancel: ["touchGrab", drag, (t) => t.lift(0, "touchcancel")],
+      "a second finger": ["touchGrab", drag, (t) => { t.lift(1); t.lift(0); }],
+      clear: ["touchGrab", drag, (t) => { t.tool.clear(); t.lift(0); }, []],
+      setWaypoints: ["mouseGrab", (t) => t.move(13.716), (t) => { t.tool.setWaypoints([at(13.8), at(13.81)]); document.fire("mouseup"); }, [13.8, 13.81]]
+    };
+    for (const [name, [grab, move, end, left = [13.7, 13.716, 13.72]]] of Object.entries(ends)) {
+      const t = editor();
+      let listed;
+      t.tool.onWaypoints = (l) => { listed = l.map((p) => p.lng); };
+      t[grab]();
+      move(t);
+      end(t);
+      assert.deepEqual(listed, left, name);
+      assert.deepEqual(t.lngs(), left, name);
+    }
+  },
+
+  async "a grab started by the line's own mousedown or touchstart ends on the release"() {
+    for (const layer of ["hit", "line", "segNew", "segOld"]) {
+      const starts = {
+        mousedown: [(t) => t.tool[layer].handlers.mousedown({ latlng: at(13.71), originalEvent: {} }), () => document.fire("mouseup")],
+        touchstart: [(t) => t.tool[layer].el.fire("touchstart", { touches: [t.touch(3, 13.71)] }), (t) => t.lift(3)]
+      };
+      for (const [type, [start, release]] of Object.entries(starts)) {
+        const t = editor();
+        start(t);
+        assert.deepEqual(t.lngs(), [13.7, 13.71, 13.72], `${layer} ${type}`);
+        release(t);
+        assert.equal(t.dragging, true, `${layer} ${type}`);
+        assert.equal(t.listeners(), 0, `${layer} ${type}`);
+        assert.equal(t.asked.length, 1, `${layer} ${type}`);
+      }
+    }
+  },
+
+  async "the click of a mouse drop adds no pin, and the next one does"() {
+    const t = editor();
+    t.mouseGrab();
+    t.move(13.716);
+    document.fire("mouseup");
+    t.click(13.716); // the browser sends it in the same task as the release
+    assert.equal(t.tool.wps.length, 3);
+    await tick();
+    t.click(13.73);
+    assert.equal(t.tool.wps.length, 4);
   },
 
   async "a drag that ends on a removed pin brings nothing back"() {
