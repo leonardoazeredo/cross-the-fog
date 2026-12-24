@@ -16,7 +16,7 @@ export interface FakeWatchLink extends WatchLink {
    * listed; `id` only lets `release` drop it.
    */
   stageUnreadable(id: string): void;
-  /** A queued route the native side could not open; `discardUnreadableRoutes` removes and counts it. */
+  /** A queued route the native side could not read; `discardUnreadableRoutes` removes and counts it. */
   stageUnreadableRoute(id: string): void;
   setStatus(status: LinkStatus): void;
   /** The watch saved a queued route; without `revision` it speaks like a watch that sends none. */

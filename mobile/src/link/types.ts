@@ -48,9 +48,10 @@ export interface WatchLink {
   /** Only after the activity is committed to the phone's activity store. A well-formed id that is not staged is a no-op; a malformed id rejects. */
   release(id: string): Promise<void>;
   /**
-   * Removes the queued routes that can never be opened (sealed before a lost staging alias) and returns
+   * Removes the queued routes that do not open (sealed before a lost staging alias, say), parse or match
+   * their file name, and those whose file cannot be read or looked up now, even if it might be later. Returns
    * how many it removed: the user sends them again. With an unusable staging entry nothing is known to
-   * be lost, so it keeps every route and returns 0.
+   * be lost, so it keeps every route and returns 0. Rejects when the queue cannot be listed.
    */
   discardUnreadableRoutes(): Promise<number>;
   /** Returns the function that removes the listener. */
