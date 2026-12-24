@@ -39,11 +39,11 @@ internal typealias NewWatchSession =
  * still held, in reverse, and Wi-Fi and the wake lock only once the connection's driver has ended: its last bytes may
  * still be on their way before that.
  *
- * [walkSaved], [appOpened] and [stop] may be called from any thread. They wait for nothing and never throw: a trigger
- * only leaves a note, and the attempt's thread looks at the pairing, the recording and the queue, any of which can
- * block. The parts are called on that thread, but for what [HandOffParts.kt][WifiRequest] says of `cancel`.
- * The link's stores and events are called on the session's thread; the queue is also read on the attempt's, between two
- * attempts.
+ * [walkSaved], [appOpened], [stop] and [forgetPhone] may be called from any thread. They wait for nothing and never
+ * throw: a trigger only leaves a note, and the attempt's thread looks at the pairing, the recording and the queue, any
+ * of which can block. The parts are called on that thread, but for what [HandOffParts.kt][WifiRequest] says of
+ * `cancel`. The link's stores and events are called on the session's thread; the queue is also read on the attempt's,
+ * between two attempts.
  *
  * Lock order: [lock] comes last. It is held to look at the fields and to decide, never across a call into a part, a
  * socket, a driver, a store, an event or [log], since each of them can block or come back here. The wait for a driver's
@@ -58,7 +58,7 @@ internal typealias NewWatchSession =
  * @param log gets a role and the class of what was thrown, or a fixed line of the driver's, nothing else: a connect
  *   error's text holds the phone's address. Called on any thread.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 internal class WatchHandOff(
     private val link: WatchLink,
     private val loadIdentity: () -> Identity,
@@ -89,8 +89,9 @@ internal class WatchHandOff(
     internal val lock = ReentrantLock()
     private val changed = lock.newCondition()
 
-    // These three are read and written under the lock.
+    // These four are read and written under the lock.
     private var noted: Trigger? = null
+    private var forgetAsked = false
     private var running = false
     private var attempt: Attempt? = null
 
@@ -111,12 +112,31 @@ internal class WatchHandOff(
      * the end: a ready session still gets its last messages out.
      */
     fun stop() {
+        val stopped = lock.withLock { markStopped() }
+        stopped?.end()
+    }
+
+    /**
+     * Another phone was paired: does what [stop] does, and drops the last address, which is the old phone's. It is
+     * dropped on the attempt's thread, once the attempt is over, since that may be storing it now; no other begins
+     * before.
+     */
+    fun forgetPhone() {
+        var idle = false
         val stopped =
             lock.withLock {
-                noted = null
-                attempt?.also { it.stopped = true }
+                forgetAsked = true
+                idle = takeThread()
+                markStopped()
             }
         stopped?.end()
+        if (idle) startRun()
+    }
+
+    /** Under the lock. */
+    private fun markStopped(): Attempt? {
+        noted = null
+        return attempt?.also { it.stopped = true }
     }
 
     private fun trigger(kind: Trigger) {
@@ -124,13 +144,18 @@ internal class WatchHandOff(
         val connection =
             lock.withLock {
                 noted = maxOf(noted ?: kind, kind)
-                idle = !running
-                running = true
+                idle = takeThread()
                 attempt?.connection
             }
         // The session may be running and find the walk now. The note stays all the same, as this one may be closing.
         connection?.driver?.wake()
-        if (!idle) return
+        if (idle) startRun()
+    }
+
+    /** Whether the caller must start the thread. Under the lock. */
+    private fun takeThread(): Boolean = !running.also { running = true }
+
+    private fun startRun() {
         try {
             startThread(::run)
         } catch (t: Throwable) {
@@ -146,10 +171,17 @@ internal class WatchHandOff(
             var previous: Attempt? = null
             while (true) {
                 val next = Attempt()
-                val kind = lock.withLock { takeNote(next) } ?: return
+                var kind: Trigger? = null
+                // One step with the note, or an attempt could begin between the two and dial the old phone.
+                val forget = lock.withLock { takeForget().also { if (!it) kind = takeNote(next) } }
                 // Each by itself: a note left meanwhile must still be looked at.
-                guarded { if (isDue(kind, previous)) next.run() }
-                previous = next
+                if (forget) {
+                    guarded(addresses::clear)
+                } else {
+                    val trigger = kind ?: return
+                    guarded { if (isDue(trigger, previous)) next.run() }
+                    previous = next
+                }
             }
         } catch (t: Throwable) {
             lock.withLock {
@@ -159,6 +191,9 @@ internal class WatchHandOff(
             note(t)
         }
     }
+
+    /** Under the lock. */
+    private fun takeForget(): Boolean = forgetAsked.also { forgetAsked = false }
 
     /**
      * One step, so that a trigger finds either a thread that will see its note or none, and a stop finds the attempt.
