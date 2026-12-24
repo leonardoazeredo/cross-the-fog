@@ -20,6 +20,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -125,6 +126,14 @@ class KeystoreIdentityTest {
     assertTrue(KeystoreIdentity.exists(phoneAlias))
     KeystoreIdentity.delete(phoneAlias)
     assertFalse(KeystoreIdentity.exists(phoneAlias))
+  }
+
+  @Test
+  fun aLoadMakesNoKeyAndGivesTheOneThatWasMade() {
+    assertThrows(IllegalStateException::class.java) { KeystoreIdentity.load(phoneAlias) }
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
+    val made = KeystoreIdentity.loadOrCreate(phoneAlias)
+    assertArrayEquals(made.spkiHash(), KeystoreIdentity.load(phoneAlias).spkiHash())
   }
 
   @Test
