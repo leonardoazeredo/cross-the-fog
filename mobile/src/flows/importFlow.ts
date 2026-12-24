@@ -20,7 +20,7 @@ const LOAD_FAILURE_COPY: Record<Extract<Verdict, { ok: false }>["reason"], strin
 };
 
 /** An import whose copy is staged and with the page. `ending` once something is ending it, so nothing else does. */
-export interface WaitingImport {
+interface WaitingImport {
   ending: boolean;
 }
 
