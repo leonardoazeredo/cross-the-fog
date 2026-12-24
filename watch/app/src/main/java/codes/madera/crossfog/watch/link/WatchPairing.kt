@@ -82,7 +82,7 @@ internal interface PairingWifi {
  * @param listen opens the server socket. Never on all addresses: the link goes over a local transport only.
  * @param hint how the phone reaches that socket, as [codes.madera.crossfog.link.QrPayload] takes it.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 internal class WatchPairing(
     private val pins: () -> PinStore,
     private val identity: LinkIdentity,
@@ -249,6 +249,7 @@ internal class WatchPairing(
             guarded { lock.withLock { wifi }?.release() }
         }
 
+        @Suppress("ReturnCount")
         private fun pair(): PairingState.Ended {
             val pins = pins()
             goOn()
@@ -259,8 +260,8 @@ internal class WatchPairing(
                 goOn()
             }
             // Outside anything that catches: a pin that cannot be read is not one that is not there.
-            val key =
-                if (pins.get() == null) identity.withoutAPin(::keyNotUsable) else identity.besideAPin(pins, ::keyNotUsable)
+            val isPaired = pins.get() != null
+            val key = if (isPaired) identity.besideAPin(pins, ::keyNotUsable) else identity.withoutAPin(::keyNotUsable)
             goOn()
             if (key == null) return PairingState.KeyUnusable(again = keyWasUnusable)
             val wifi =
