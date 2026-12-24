@@ -151,6 +151,9 @@ it("the route reads no parameter, and gives each scan a view of its own", () => 
     "\n          onScanned={(event) => camera.onScanned(event.nativeEvent.text)}\n",
   );
   expect(route.match(/nativeEvent/g)).toHaveLength(1);
+  expect(route).toContain("\n          onOtherQr={camera.onOtherQr}\n");
+  expect(route).toContain("\n          onCameraFailed={camera.onCameraFailed}\n");
+  expect(route).toContain("<Pressable onPress={button.press} ");
   expect(route).toContain('<View accessibilityLiveRegion="polite" collapsable={false}>');
   expect(read("app/_layout.tsx")).toMatch(/name="pair"\n[^<]*\bdangerouslySingular\n/);
 });
