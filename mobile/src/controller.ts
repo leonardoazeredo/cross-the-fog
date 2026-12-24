@@ -184,7 +184,6 @@ export function createController(deps: ControllerDeps): Controller {
 
   async function handleReady(): Promise<void> {
     const p = page;
-    if (p.over) return;
     p.ready = true;
     // Asked before the store is: an import that stages its copy during the read is not one whose copy is gone.
     const waiting = importFlow.waiting();

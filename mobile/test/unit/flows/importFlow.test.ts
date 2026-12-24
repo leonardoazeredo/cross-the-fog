@@ -930,6 +930,8 @@ describe("an import whose staged copy is gone", () => {
     await flow.fail(first);
     await flow.pick();
     if (first) await flow.copyGone(first);
+    await flow.fail(first);
+    await flow.fail(null);
     expect(first).not.toBeNull();
     expect(notified).toEqual([COPY.importFailed]); // the first one's
     expect(discardPending).not.toHaveBeenCalled();

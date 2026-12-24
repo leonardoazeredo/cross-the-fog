@@ -2842,6 +2842,42 @@ describe("a page that was replaced", () => {
     expect(h.remounts).toEqual({ count: 2, load: 2 });
   });
 
+  it("ends no import by a read for its ready that fails after the reload", async () => {
+    const h = await importingHarness();
+    const read = deferred<never>();
+    const spy = vi.spyOn(h.store, "pending").mockImplementationOnce(() => read.promise);
+    const readying = h.c.onWebMessage(ready, 1);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    await h.c.onWebMessage({ v: 1, type: "retryReload" }, 1);
+    await h.c.onWebMessage(ready, 2);
+    read.reject(new Error("path detail"));
+    await readying;
+
+    expect(h.notified).toEqual([]);
+    await h.c.onWebMessage(loadedB, 2);
+    expect(h.busy).toEqual([true, false]);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+  });
+
+  it("counts no start on the saved copy, which it was not sent", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    const gate = holdNextPending(h);
+    const readying = h.c.onWebMessage(ready, 0);
+    await gate.reached;
+    await h.c.onWebMessage({ v: 1, type: "retryReload" }, 0);
+    gate.release();
+    await readying;
+    expect(h.fs.files.has("restoring.json")).toBe(false);
+  });
+
+  it("is replaced once when its death is told of twice", async () => {
+    const h = await savedThenImportingB();
+    await Promise.all([h.c.onProcessGone(1), h.c.onProcessGone(1)]);
+    expect(h.remounts).toEqual({ count: 2, load: 2 });
+  });
+
   it("still clears the reload count of the file it loaded", async () => {
     const h = createHarness();
     await saveToStore(h.store, aSrc, "a.zip");
@@ -3143,12 +3179,12 @@ describe("a page that asks for a copy the store no longer has", () => {
     expect(h.notified).toEqual([]);
   });
 
-  it("only logs it for the saved copy, and leaves an import that waits on another copy alone", async () => {
+  // The page is served the saved copy beside an import that waits: a restore, begun while the share's question was
+  // open, had just taken pending.json away, and then changes nothing.
+  const savedCopyBesideAnImport = async () => {
     const h = createHarness();
     await saveToStore(h.store, aSrc, "a.zip");
     await h.c.start();
-    // The page is served the saved copy beside an import that waits: a restore, begun while the share's question was
-    // open, had just taken pending.json away, and then changes nothing.
     const question = deferred<boolean>();
     h.confirmReplace.mockReturnValueOnce(question.promise);
     const sharing = h.c.onIncoming({ uri: bSrc, name: "b.zip" });
@@ -3163,6 +3199,11 @@ describe("a page that asks for a copy the store no longer has", () => {
     expect(h.sent.at(-1)).toMatchObject({ role: "current", fingerprint: sha(A) });
     restoring.resolve(false);
     await running;
+    return h;
+  };
+
+  it("only logs it for the saved copy, and leaves an import that waits on another copy alone", async () => {
+    const h = await savedCopyBesideAnImport();
     vi.spyOn(h.store, "current").mockResolvedValueOnce(null);
 
     await h.c.onWebMessage({ v: 1, type: "needBytes", fingerprint: sha(A) });
@@ -3171,6 +3212,25 @@ describe("a page that asks for a copy the store no longer has", () => {
     expect(h.busy).toEqual([true]);
     expect((await h.store.pending())?.sha256).toBe(sha(B));
   });
+
+  it.each([
+    ["request", { v: 1, type: "needBytes", fingerprint: sha(A) }, "for the page"],
+    ["verdict", { v: 1, type: "loaded", fingerprint: sha(A), ok: true, tiles: 2 }, "on loaded"],
+  ] as const)(
+    "leaves that import alone too when the read for a %s fails",
+    async (_w, msg, where) => {
+      const h = await savedCopyBesideAnImport();
+      vi.spyOn(h.store, "pending").mockRejectedValueOnce(new Error("path detail"));
+      await h.c.onWebMessage(msg);
+
+      expect(warn.mock.calls).toEqual([
+        [`crossfog: controller could not read the saved fog ${where}`, "Error"],
+      ]);
+      expect(h.busy).toEqual([true]);
+      expect(h.notified).toEqual([]);
+      expect((await h.store.pending())?.sha256).toBe(sha(B));
+    },
+  );
 
   it("leaves alone an import of that same file which begins while the guard is written", async () => {
     const h = createHarness();
