@@ -46,7 +46,7 @@ export const COPY = {
   restoreBusy: "Wait for the import to finish, then try again.",
   restoreConfirmTitle: "Replace everything on this phone with this backup?",
   restoreConfirmMessage:
-    "Your history, routes, saved fog and settings here are replaced. This can't be undone.",
+    "Your history, routes and settings here are replaced, and your saved fog if the backup has one. This can't be undone.",
   replaceEverything: "Replace",
   unencryptedTitle: "Save without encryption?",
   unencryptedWarning: "This file shows where you were and when. Anyone who gets it can read it.",
