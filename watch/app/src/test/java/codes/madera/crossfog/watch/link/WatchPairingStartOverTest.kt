@@ -11,7 +11,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.security.Key
 import java.security.KeyStoreException
+import java.security.UnrecoverableKeyException
 import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
@@ -32,9 +34,13 @@ class WatchPairingStartOverTest {
         breakTheKey()
     }
 
+    /** As it is from Android 12 on: whoever asks for it at all gets the throw. */
     private fun breakTheKey() {
+        rig.at["key?"] = { throw UnrecoverableKeyException("broken") }
         rig.at["load"] = { error("the link identity has no certificate") }
     }
+
+    private fun mendTheKey() = listOf("key?", "load").forEach(rig.at::remove)
 
     @Before
     fun before() = newRig()
@@ -85,10 +91,10 @@ class WatchPairingStartOverTest {
 
     @Test
     fun anotherEndInBetweenBeginsTheCountAgain() =
-        forEach(listOf("wifi", "key?", "get", "clear")) { step ->
+        forEach(listOf("wifi", "get", "clear")) { step ->
             assertEquals(first, awaitEndOf(rig.pairing::open))
             rig.at[step] = ::busy
-            if (step == "wifi") rig.at.remove("load")
+            if (step == "wifi") mendTheKey()
             assertEquals(PairingState.Failed, awaitEndOf(rig.pairing::again))
             rig.at.remove(step)
             breakTheKey()
@@ -105,16 +111,41 @@ class WatchPairingStartOverTest {
         assertEquals(first, awaitEndOf(rig.pairing::open))
     }
 
-    /** Not a Keystore or a pin that cannot say, not a link that does not build, not Wi-Fi, and nothing of an [Error]. */
+    /** Not a pin that cannot be read or cleared, not a link that does not build, not Wi-Fi. */
     @Test
     fun noOtherFailureLeadsThere() =
-        forEach(listOf("pins", "get", "clear", "key?", "load", "wifi", "listen", "no Wi-Fi")) { step ->
-            if (step != "load") rig.at.remove("load")
-            rig.at[step] = { throw if (step == "load") OutOfMemoryError() else KeyStoreException("busy") }
+        forEach(listOf("pins", "get", "clear", "wifi", "listen", "no Wi-Fi")) { step ->
+            mendTheKey()
+            rig.at[step] = ::busy
             rig.hasWifi = step != "no Wi-Fi"
             val end = if (rig.hasWifi) PairingState.Failed else PairingState.NoWifi
             assertEquals(end, awaitEndOf(rig.pairing::open))
             repeat(2) { assertEquals(end, awaitEndOf(rig.pairing::again)) }
+            assertUntouched()
+        }
+
+    /** The look for the key, and the load where the look says that it is there, as on Android 10 and 11. */
+    @Test
+    fun eachWayAKeyCanFailLeadsThereAndTheyCountTogether() =
+        forEach(listOf("key? key?", "load load", "key? load", "load key?")) { steps ->
+            val (one, other) = steps.split(' ')
+            mendTheKey()
+            rig.at[one] = ::busy
+            assertEquals(first, awaitEndOf(rig.pairing::open))
+            mendTheKey()
+            rig.at[other] = ::busy
+            assertEquals(second, awaitEndOf(rig.pairing::again))
+            assertUntouched()
+        }
+
+    /** It is about the process and not about the key. */
+    @Test
+    fun anErrorInThoseTwoDoesNot() =
+        forEach(listOf("key?", "load")) { step ->
+            mendTheKey()
+            rig.at[step] = { throw OutOfMemoryError() }
+            assertEquals(PairingState.Failed, awaitEndOf(rig.pairing::open))
+            repeat(2) { assertEquals(PairingState.Failed, awaitEndOf(rig.pairing::again)) }
             assertUntouched()
         }
 
@@ -135,7 +166,7 @@ class WatchPairingStartOverTest {
         assertEquals(first, awaitEndOf(rig.pairing::open))
         rig.pairing.startOver()
         assertEquals(first, rig.state)
-        rig.at["key?"] = ::busy
+        rig.at["get"] = ::busy
         assertEquals(PairingState.Failed, awaitEndOf(rig.pairing::again))
         rig.pairing.startOver()
         assertEquals(PairingState.Failed, rig.state)
@@ -160,17 +191,44 @@ class WatchPairingStartOverTest {
         rig.at["replace"] = { rig.assertStored(null) }
         rig.pairing.startOver()
         val code = rig.awaitCode()
-        assertEquals(listOf("remove", "replaced", "get", "key?", "load", "replace", "wifi"), rig.steps.filter { it in names })
+        assertEquals(listOf("remove", "replaced", "get", "key?", "replace", "wifi"), rig.steps.filter { it in names })
         rig.phone(code.scanned(), HandOffKeys.other).assertPairs()
         rig.awaitState(PairingState.Paired)
         rig.assertStored(HandOffKeys.other)
+    }
+
+    /** The real identity over a Keystore that fails as Android's does. Only the making of a key is left out. */
+    @Test
+    fun aRealKeyThatIsBrokenIsReplaced() {
+        var key: () -> Key? = { throw UnrecoverableKeyException("broken") }
+        rig.close()
+        withKeystore({ key() }, HandOffKeys.watch.chain.toTypedArray()) {
+            val keys =
+                LinkIdentity(
+                    isPresent = { WatchKeystoreIdentity.exists() },
+                    load = { WatchKeystoreIdentity.load() },
+                    make = { WatchKeystoreIdentity.loadOrCreate() },
+                    replace = {
+                        key = { HandOffKeys.watch.key }
+                        WatchKeystoreIdentity.load()
+                    },
+                )
+            rig = PairingRig(dir, keys = keys)
+            failTwice()
+            rig.assertStored(HandOffKeys.phone)
+            rig.pairing.startOver()
+            rig.phone(rig.awaitCode().scanned(), HandOffKeys.other).assertPairs()
+            rig.awaitState(PairingState.Paired)
+            rig.assertStored(HandOffKeys.other)
+            assertEquals(1, rig.count("replace"))
+        }
     }
 
     /** A Keystore that only failed for a while: the key is as good as before. */
     @Test
     fun aKeyThatLoadsAgainIsKept() {
         failTwice()
-        rig.at.remove("load")
+        mendTheKey()
         rig.pairing.startOver()
         rig.phone(rig.awaitCode().scanned()).assertPairs()
         assertEquals(0, rig.count("replace") + rig.count("make"))

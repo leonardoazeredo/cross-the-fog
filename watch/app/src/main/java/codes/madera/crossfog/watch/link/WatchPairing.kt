@@ -131,7 +131,7 @@ internal class WatchPairing(
     fun again() = begin { it is PairingState.Ended }
 
     /**
-     * Gives up the stored pairing for a key that did not load twice in a row, and pairs as a watch with no pin does,
+     * Gives up the stored pairing for a key that was not usable twice in a row, and pairs as a watch with no pin does,
      * which makes a new key. Only from the state that says so.
      */
     fun startOver() = begin(removePin = true) { it == PairingState.KeyUnusable(again = true) }
@@ -574,26 +574,37 @@ private inline fun LinkIdentity.withoutAPin(notUsable: (Exception) -> Unit): Ide
 }
 
 /**
- * The key when a pin is stored, or null when it is there and does not load. Only an "absent" may lead to a new key
- * here. A load that finds none after a "present" is a Keystore that failed, and a new key would replace a good one and
- * leave the old pin reading as paired. An [Error] says nothing of the key.
+ * The key when a pin is stored, or null when the look for it or its load throws. From Android 12 on the look throws for
+ * a key that is there and broken, as it does for a Keystore that is down, so the two cannot be told apart. Only an
+ * "absent" may lead to a new key here. A load that finds none after a "present" is a Keystore that failed, and a new
+ * key would replace a good one and leave the old pin reading as paired. An [Error] says nothing of the key.
  *
  * An old pin whose key is absent is cleared: without the key it is a pairing in name only, and the key made next would
- * make it read as a working one. Throws, and so ends the attempt before a key is made, when the Keystore cannot say or
- * the clear fails; on Android 10 and 11 a Keystore that cannot be reached does not throw but reads as one without the
- * key, and the pin goes.
+ * make it read as a working one. Throws, and so ends the attempt before a key is made, when the clear fails. On Android
+ * 10 and 11 a Keystore that cannot be reached does not throw but reads as one without the key, and the pin goes.
  */
 private inline fun LinkIdentity.besideAPin(
     pins: PinStore,
     cleared: () -> Unit,
     notUsable: (Exception) -> Unit,
 ): Identity? {
-    val isAbsent = pins.clearIfStale { !isPresent() }
+    // Kept apart from what the clear throws, which says nothing of the key.
+    var lookFailed: Exception? = null
+    val isAbsent =
+        pins.clearIfStale {
+            try {
+                !isPresent()
+            } catch (e: Exception) {
+                lookFailed = e
+                false
+            }
+        }
     if (isAbsent) {
         cleared()
         return make()
     }
     return try {
+        lookFailed?.let { throw it }
         load()
     } catch (e: Exception) {
         notUsable(e)

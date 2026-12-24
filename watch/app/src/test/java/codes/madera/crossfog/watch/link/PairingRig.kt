@@ -210,6 +210,7 @@ internal class PairingRig(
     val clock: Clock = ManualClock(),
     config: LinkConfig = ENDLESS,
     acceptMs: Int = 20,
+    keys: LinkIdentity? = null,
 ) : AutoCloseable {
     val steps = CopyOnWriteArrayList<String>()
     val at = ConcurrentHashMap<String, () -> Unit>()
@@ -331,10 +332,7 @@ internal class PairingRig(
             }
         }
 
-    private fun key(how: String): Identity {
-        step(how)
-        return HandOffKeys.watch
-    }
+    private val keys = keys ?: HandOffKeys.watch.let { key -> LinkIdentity({ hasKey }, { key }, { key }, { key }) }
 
     val pairing: WatchPairing =
         WatchPairing(
@@ -347,11 +345,20 @@ internal class PairingRig(
                 LinkIdentity(
                     isPresent = {
                         step("key?")
-                        hasKey
+                        this.keys.isPresent()
                     },
-                    load = { key("load") },
-                    make = { key("make").also { hasKey = true } },
-                    replace = { key("replace").also { hasKey = true } },
+                    load = {
+                        step("load")
+                        this.keys.load()
+                    },
+                    make = {
+                        step("make")
+                        this.keys.make().also { hasKey = true }
+                    },
+                    replace = {
+                        step("replace")
+                        this.keys.replace().also { hasKey = true }
+                    },
                 ),
             requestWifi = { limit, onLost ->
                 assertEquals(90_000, limit)

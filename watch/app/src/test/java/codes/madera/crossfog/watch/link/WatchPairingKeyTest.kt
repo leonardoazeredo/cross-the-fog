@@ -72,11 +72,12 @@ class WatchPairingKeyTest {
     }
 
     @Test
-    fun besideAPinAKeystoreThatCannotAnswerFailsAndChangesNothing() {
+    fun besideAPinALookForTheKeyThatThrowsChangesNothing() {
         withOldPin()
         rig.at["key?"] = { throw KeyStoreException("busy") }
-        assertFails("get", "clear", "key?")
+        assertFails("get", "clear", "key?", state = PairingState.KeyUnusable(again = false))
         rig.assertStored(HandOffKeys.other)
+        assertEquals("pairing key not usable: KeyStoreException", rig.logged.first())
     }
 
     @Test
