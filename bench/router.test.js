@@ -122,5 +122,8 @@ assert.equal(LocalRouter.SNAP_M, 600, "main.js words the off-network hints with 
   assert.equal(hints.length, 2, "the suggestion card and the route hint each word off-network");
   for (const l of hints)
     assert.match(l, /is more than \$\{fmtDist\(LocalRouter\.SNAP_M \/ 1000\)\} from any walkable street\. Move it closer to a street\./, l.trim());
+  const none = main.split("\n").filter((l) => l.includes('"no-street-data" ?'));
+  assert.equal(none.length, 2, "the suggestion card and the route hint each word no-street-data");
+  for (const l of none) assert.match(l, /"No walkable streets were found around here\."/, l.trim());
 }
 console.log("router.test.js ok");
