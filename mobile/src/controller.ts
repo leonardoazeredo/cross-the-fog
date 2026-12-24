@@ -70,7 +70,9 @@ export function createController(deps: ControllerDeps): Controller {
     noticeQueue.push(text);
   }
 
+  // A page that died or is being reloaded cannot show them, so they wait for the next one's `ready`.
   function flushNotices(): void {
+    if (!pageReady) return;
     for (const text of noticeQueue.splice(0)) {
       deps.send({ v: 1, type: "notice", text });
     }
@@ -92,6 +94,15 @@ export function createController(deps: ControllerDeps): Controller {
       await guard.notSent(fingerprint);
     } catch (e) {
       warnClass("controller", "could not take back a reload attempt", e);
+    }
+  }
+
+  // Not a reason to end an import: at worst the next starts count from an attempt too many.
+  async function clearAttempts(fingerprint: string): Promise<void> {
+    try {
+      await guard.onLoaded(fingerprint);
+    } catch (e) {
+      warnClass("controller", "could not clear the reload attempts", e);
     }
   }
 
@@ -249,12 +260,7 @@ export function createController(deps: ControllerDeps): Controller {
     try {
       const pending = await store.pending();
       if (!onPending || pending?.sha256 !== msg.fingerprint) {
-        if (pending === null) {
-          const current = await store.current();
-          if (current?.sha256 === msg.fingerprint) {
-            await guard.onLoaded();
-          }
-        }
+        await clearAttempts(msg.fingerprint);
         return;
       }
     } catch (e) {
@@ -264,7 +270,9 @@ export function createController(deps: ControllerDeps): Controller {
     // The restore stages its copy and promotes it itself, with no import running meanwhile; a verdict on that copy
     // (the page died and was served it) must not drop it from under the restore.
     if (restoring) return;
-    await importFlow.loaded(msg);
+    // The saved copy the page died on can be this same file, and it has loaded now. Beside the import's end, not
+    // before it: the import must not wait undecided for longer.
+    await Promise.all([importFlow.loaded(msg), msg.ok ? clearAttempts(msg.fingerprint) : null]);
   }
 
   const handlers = {
@@ -390,6 +398,8 @@ export function createController(deps: ControllerDeps): Controller {
       await started;
       // First: a stream failing while the import is being dropped would end it a second time.
       stopPageRequests();
+      // Before the notice is queued: the dead page's `ready` may still be running, and would send it to nobody.
+      pageReady = false;
       await importFlow.processGone(restoring);
       await doRemount();
     },

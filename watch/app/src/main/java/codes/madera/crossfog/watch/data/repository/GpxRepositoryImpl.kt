@@ -8,12 +8,13 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 
 class GpxRepositoryImpl(
     private val context: Context,
-) {
+) : GpxFiles {
     private val gpxDir by lazy { context.getDir("gpx", Context.MODE_PRIVATE) }
 
     private val prefs: SharedPreferences by lazy {
@@ -24,7 +25,7 @@ class GpxRepositoryImpl(
         const val KEY_ACTIVE_GPX_FILES = "active_gpx_files"
     }
 
-    suspend fun listGpxFiles(): List<File> =
+    override suspend fun listGpxFiles(): List<File> =
         withContext(Dispatchers.IO) {
             if (!gpxDir.exists()) return@withContext emptyList()
 
@@ -77,13 +78,20 @@ class GpxRepositoryImpl(
             result.sha256
         }
 
-    suspend fun fileExists(fileName: String): Boolean =
+    override suspend fun saveGpx(
+        fileName: String,
+        gpx: ByteArray,
+    ) {
+        saveGpxFileAtomic(fileName, ByteArrayInputStream(gpx), onProgress = {}, expectedSize = gpx.size.toLong())
+    }
+
+    override suspend fun fileExists(fileName: String): Boolean =
         withContext(Dispatchers.IO) {
             val safeName = File(fileName).name
             File(gpxDir, safeName).exists()
         }
 
-    suspend fun deleteGpxFile(path: String) =
+    override suspend fun deleteGpxFile(path: String) =
         withContext(Dispatchers.IO) {
             val file = File(path)
             if (!file.exists()) return@withContext
@@ -107,7 +115,7 @@ class GpxRepositoryImpl(
             File(gpxDir, File(fileName).name).absolutePath
         }
 
-    fun getActiveGpxFiles(): Flow<Set<String>> =
+    override fun getActiveGpxFiles(): Flow<Set<String>> =
         callbackFlow {
             val listener =
                 SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
@@ -122,7 +130,7 @@ class GpxRepositoryImpl(
             awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
         }
 
-    suspend fun setActiveGpxFiles(paths: Set<String>) =
+    override suspend fun setActiveGpxFiles(paths: Set<String>) =
         withContext(Dispatchers.IO) {
             prefs.edit().putStringSet(KEY_ACTIVE_GPX_FILES, paths.toSet()).apply()
         }
