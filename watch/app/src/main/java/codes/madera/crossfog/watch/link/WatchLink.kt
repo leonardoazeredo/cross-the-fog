@@ -95,7 +95,7 @@ internal class WatchLink(
                 else -> pins.get() != null
             }
         } catch (e: Exception) {
-            // Not knowing is not unpairing: the pin stays and the next read asks again.
+            // Not knowing is not unpairing, and a clear that failed may have left the pin: the next read asks again.
             false
         }
 }
