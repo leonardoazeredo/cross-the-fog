@@ -4,10 +4,14 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 
 /**
- * Removes the outbox routes that can never be opened and returns how many it removed. A route is lost
+ * Removes the outbox routes that cannot be opened and returns how many it removed. A route is lost
  * when it fails to authenticate (every one sealed before a lost staging alias does), does not parse,
- * does not match its file name or cannot be read from disk (an oversized or unreadable file); the page
+ * does not match its file name, or cannot be read or looked up now (`IOException`: an oversized file, one
+ * the disk does not give, a folder that cannot be searched), even if it might read later; the page
  * tells the user to send it again, which a stuck file would only fail on at every drain.
+ *
+ * The store's monitor is held from the listing to the last delete, so a route queued again meanwhile is
+ * not deleted on what was read of the old copy. [read] is a parameter so a test can queue one right after a read.
  *
  * An unusable staging entry (`UnrecoverableKeyException`, `KeyPermanentlyInvalidatedException`) is not
  * a lost alias: nothing can be read, so no route is known to be lost, and the call keeps every file
@@ -15,6 +19,7 @@ import java.security.GeneralSecurityException
  */
 internal fun discardUnreadableRoutes(
   open: () -> StagingStore,
+  read: (StagingStore, String) -> ByteArray? = StagingStore::read,
   report: (String) -> Unit,
 ): Int {
   val store = try {
@@ -23,7 +28,7 @@ internal fun discardUnreadableRoutes(
     if (!isUnusableKey(e)) throw e
     return 0
   }
-  return discardUnreadableRoutes(store.list(), store::read, store::release, report)
+  return synchronized(store) { discardUnreadableRoutes(store.list(), { read(store, it) }, store::release, report) }
 }
 
 internal fun discardUnreadableRoutes(

@@ -197,6 +197,10 @@ it("accepts both shapes of loaded and names the field that broke the one it was 
     return r.ok ? null : r.drop;
   };
   expect(dropped({ ...ok, tiles: 0 })).toEqual({ type: "loaded", paths: ["tiles"] });
+  // the damaged tiles of a load that succeeded: kept by the schema, and left out rather than sent as 0
+  const damaged = inspectWebToNative(msg("loaded", { ...ok, corrupt: 2 }));
+  expect(damaged.ok && damaged.msg).toMatchObject({ corrupt: 2 });
+  expect(dropped({ ...ok, corrupt: 0 })).toEqual({ type: "loaded", paths: ["corrupt"] });
   expect(dropped({ ...failed, reason: "nope" })).toEqual({ type: "loaded", paths: ["reason"] });
   // A tie between the two shapes goes to the first listed.
   expect(dropped({ fingerprint, ok: "maybe" })).toEqual({ type: "loaded", paths: ["ok", "tiles"] });

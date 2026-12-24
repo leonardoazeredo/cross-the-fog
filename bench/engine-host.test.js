@@ -66,12 +66,12 @@ const KEY = "made-up-key/9"; // a made-up key, as in every other test
     }
     { // TileStore.open takes its IndexedDB from the host argument at each open
       delete global.indexedDB;
-      const s = await open({ indexedDB: createFakeIDB() }, "db", "tiles", { maxEntries: 3, timeoutMs: 60 });
+      const s = await open({ indexedDB: createFakeIDB() }, "db", "tiles", { maxEntries: 3 });
       assert.equal(s.backend, "indexeddb", "the host's IndexedDB");
       await s.put("a", 1);
       assert.equal(await s.get("a"), 1);
       global.indexedDB = createFakeIDB(); // a global one is not the host's
-      assert.equal((await open({}, "db", "tiles", { timeoutMs: 60 })).backend, "memory", "the global IndexedDB is not read");
+      assert.equal((await open({}, "db", "tiles")).backend, "memory", "the global IndexedDB is not read");
     }
     { // pageGlobals hands both modules the window it is given, which is not globalThis here
       delete global.indexedDB;
@@ -81,7 +81,7 @@ const KEY = "made-up-key/9"; // a made-up key, as in every other test
       Overpass._reset();
       await g.Overpass.post("data=x");
       assert.equal(calls.length, 1, "the post went through the given window's fetch");
-      const s = await g.TileStore.open("db", "tiles", { timeoutMs: 60 });
+      const s = await g.TileStore.open("db", "tiles");
       assert.equal(s.backend, "indexeddb", "the given window's IndexedDB");
     }
     { // Elevation's default tile source and decoder read the given window's fetch, createImageBitmap and OffscreenCanvas, and Elevation.open its IndexedDB

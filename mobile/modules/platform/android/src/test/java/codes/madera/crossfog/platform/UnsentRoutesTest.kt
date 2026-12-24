@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -31,7 +32,7 @@ class UnsentRoutesTest {
     """{"routeId":"$id","name":"Route","createdAt":"2026-11-16T10:00:00Z","gpx":"<gpx/>"}""".toByteArray()
 
   private fun discard(open: () -> StagingStore = { store() }) =
-    discardUnreadableRoutes(open, { reports += it })
+    discardUnreadableRoutes(open) { reports += it }
 
   // A lost staging alias means a new key: what was sealed under the old one can never be opened, so
   // it is counted and removed, and a route sealed under the current key is left for the drain.
@@ -75,6 +76,94 @@ class UnsentRoutesTest {
   @Test
   fun anOutboxWithNoItemsIsZero() {
     assertEquals(0, discard())
+  }
+
+  @Test
+  fun aRouteWhoseReadFailsIsCountedAndRemoved() {
+    store().stage(a, route(a))
+    val removed = discardUnreadableRoutes(listOf(a), { throw IOException("x") }, { store().release(it) }, { reports += it })
+    assertEquals(1, removed)
+    assertFalse(File(dir, "$a.bin").exists())
+  }
+
+  // The folder cannot be searched while the route is judged, and can again by the time it is deleted.
+  @Test
+  fun aRouteThatCannotBeLookedUpIsCountedAndRemoved() {
+    assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+    val s = store()
+    s.stage(a, route(a))
+    val removed = discardUnreadableRoutes(
+      listOf(a),
+      { id ->
+        check(dir.setExecutable(false))
+        try {
+          s.read(id)
+        } finally {
+          dir.setExecutable(true)
+        }
+      },
+      { s.release(it) },
+      { reports += it },
+    )
+    assertEquals(1, removed)
+    assertFalse(File(dir, "$a.bin").exists())
+  }
+
+  // The page queues a route again between the judging of it and its delete: the new copy must not be the one deleted.
+  @Test
+  fun aRouteQueuedAgainWhileTheDiscardRunsKeepsItsNewCopy() {
+    store(other).stage(a, route(a))
+    store(other).stage(b, route(b))
+    val shared = StagingStore(dir, sealing, StoreKind.STAGING, {}, delete = { it.name != "$a.bin" && it.delete() })
+    var queueing: Thread? = null
+    val removed = discardUnreadableRoutes({ shared }) {
+      val thread = Thread { shared.stage(b, route(b)) }
+      queueing = thread
+      thread.start()
+      // Limited: while the discard holds the store, the thread cannot finish before this returns.
+      thread.join(1000)
+    }
+    queueing!!.join()
+    assertEquals(1, removed)
+    assertEquals(route(b).toList(), shared.read(b)?.toList())
+  }
+
+  // The same between the last read and the first delete, which a monitor held for the deletes alone lets through.
+  @Test
+  fun aRouteQueuedAgainBetweenTheReadsAndTheDeletesKeepsItsNewCopy() {
+    store(other).stage(a, route(a))
+    val shared = store()
+    var queueing: Thread? = null
+    discardUnreadableRoutes(
+      { shared },
+      read = { s, id ->
+        try {
+          s.read(id)
+        } finally {
+          val thread = Thread { shared.stage(id, route(id)) }
+          queueing = thread
+          thread.start()
+          // Limited: while the discard holds the store, the thread cannot finish before this returns.
+          thread.join(1000)
+        }
+      },
+    ) { reports += it }
+    queueing!!.join()
+    assertEquals(route(a).toList(), shared.read(a)?.toList())
+  }
+
+  // With the item deleted first it would be gone and never counted, and the user never told.
+  @Test
+  fun aLostRouteWhoseTemporaryFileCannotBeDeletedIsCountedOnceItGoes() {
+    store(other).stage(a, route(a))
+    File(dir, "$a.tmp").writeText("x")
+    var failing = true
+    val shared = StagingStore(dir, sealing, StoreKind.STAGING, {}, delete = { !(failing && it.name.endsWith(".tmp")) && it.delete() })
+    assertEquals(0, discard { shared })
+    assertTrue(File(dir, "$a.bin").exists())
+    failing = false
+    assertEquals(1, discard { shared })
+    assertEquals(emptyList<String>(), dir.list()!!.toList())
   }
 
   // A delete that fails is reported by its class alone, and the item is not counted: it is still
@@ -131,7 +220,7 @@ class UnsentRoutesTest {
     store().stage(a, route(a))
     store(other).stage(b, route(b))
     for (e in listOf(UnrecoverableKeyException("x"), KeyPermanentlyInvalidatedException("x"))) {
-      assertEquals(0, discardUnreadableRoutes({ throw e }, { reports += it }))
+      assertEquals(0, discardUnreadableRoutes({ throw e }) { reports += it })
     }
     assertEquals(listOf(a, b), store().list())
     assertEquals(emptyList<String>(), reports)
@@ -159,7 +248,7 @@ class UnsentRoutesTest {
   fun anotherKeystoreFailureIsNotCaughtAndDeletesNothing() {
     store(other).stage(a, route(a))
     assertThrows(InvalidKeyException::class.java) {
-      discardUnreadableRoutes({ throw InvalidKeyException("x") }, { reports += it })
+      discardUnreadableRoutes({ throw InvalidKeyException("x") }) { reports += it }
     }
     assertThrows(InvalidKeyException::class.java) {
       discardUnreadableRoutes(listOf(a), { throw InvalidKeyException("x") }, { store().release(it) }, { reports += it })

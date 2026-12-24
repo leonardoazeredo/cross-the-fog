@@ -19,6 +19,11 @@ const LOAD_FAILURE_COPY: Record<Extract<Verdict, { ok: false }>["reason"], strin
   unknown: COPY.importFailed,
 };
 
+/** An import whose copy is staged and with the page. `ending` once something is ending it, so nothing else does. */
+interface WaitingImport {
+  ending: boolean;
+}
+
 /** `notify`, `queueNotice` and `setBusy` must not throw: the import's own failure handling calls them. */
 export interface ImportFlowDeps {
   store: FogStore;
@@ -53,6 +58,14 @@ export interface ImportFlow {
    * and the user told; one still picking or being taken is left alone, and with none running nothing is said.
    */
   fail(): Promise<void>;
+  /** The import that waits for the page's verdict, for `copyGone`; null when there is none or it is already ending. */
+  waiting(): WaitingImport | null;
+  /**
+   * The store no longer gives this import's staged copy, so no verdict can come: it is ended and the user told.
+   * Another import, or one already ending, is left alone. Not while a restore runs: this clears the pending copy,
+   * which may be the restore's.
+   */
+  copyGone(lost: WaitingImport): Promise<void>;
 }
 
 export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
@@ -64,12 +77,12 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
   // would delete the other's copy (a queued share's, or the one a running import is still reading). Every share the
   // flow has taken in holds its uri until it is done with it, and the file goes with the last holder.
   const holders = new Map<string, Set<SourceFile>>();
-  // The copy is staged and the page has it; only from here can the controller's store reads fail the import.
-  let awaitingVerdict = false;
+  // Set once the copy is staged and the page has it; only from here can the controller's store reads fail the import.
+  let awaitingVerdict: WaitingImport | null = null;
 
   function clearImportActive(): void {
     importActive = false;
-    awaitingVerdict = false;
+    awaitingVerdict = null;
     deps.setBusy(false);
   }
 
@@ -80,6 +93,13 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     if (queued) {
       await handleIncoming(queued);
     }
+  }
+
+  // For a notice about a dropped copy, once the page is reloaded. A queued notice waits for the next `ready`; a
+  // waiting share is taken before that and reloads the page again, so the notice would land on the share's page.
+  function tellAfterRemount(text: string): void {
+    if (pendingShare) deps.notify(text);
+    else deps.queueNotice(text);
   }
 
   // A promote that failed without saving the new fog leaves the copy pending and the page showing it, and the next
@@ -99,12 +119,22 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     // long as that share's question is open and the share's own remount is followed by a second one.
     try {
       await deps.remount();
-      deps.queueNotice(COPY.importFailed);
+      tellAfterRemount(COPY.importFailed);
     } catch (e) {
       warnClass("import", "could not reload after an import it could not keep", e);
       deps.notify(COPY.importFailed);
     }
     await endImport();
+  }
+
+  // Asked before a copy with damaged tiles replaces anything. A store that cannot answer may hold a saved copy.
+  async function mayHaveSavedCopy(): Promise<boolean> {
+    try {
+      return (await store.current()) !== null;
+    } catch (e) {
+      warnClass("import", "could not ask for the saved fog", e);
+      return true;
+    }
   }
 
   // The import took effect, so it ends as one that did: nothing is dropped from the page and nothing is said.
@@ -155,7 +185,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       return false;
     }
     await release(file);
-    awaitingVerdict = true;
+    awaitingVerdict = { ending: false };
     try {
       await deps.remount();
       return true;
@@ -278,15 +308,20 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         }
         return;
       }
+      awaitingVerdict.ending = true;
+      // A copy with tiles that could not be read would drop their fog from the saved one, so it only stands where
+      // nothing is saved.
+      const damaged = msg.ok ? (msg.corrupt ?? 0) : 0;
+      const keep = msg.ok && !(damaged > 0 && (await mayHaveSavedCopy()));
       // What the copy is before the promote, to tell afterwards whether the saved fog became it.
       let staged: CopyMeta | null = null;
       try {
-        if (msg.ok) {
+        if (keep) {
           staged = await store.pending();
           await store.promotePending();
         } else await store.discardPending();
       } catch (e) {
-        if (msg.ok) {
+        if (keep) {
           warnClass("import", "could not keep an import", e);
           if (await isSavedCopy(store, staged, "import")) {
             await settleKeptImport();
@@ -301,22 +336,45 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         await endImport();
         return;
       }
-      await endImport();
-      if (msg.ok) return;
-      const why = LOAD_FAILURE_COPY[msg.reason];
+      if (keep) {
+        await endImport();
+        return;
+      }
+      // The page goes back to the saved fog before a queued share is taken, or the share's question would sit over
+      // the dropped copy. With a share waiting the person is told by toast, at once (`tellAfterRemount`).
+      const why = msg.ok ? COPY.damagedTiles(damaged) : LOAD_FAILURE_COPY[msg.reason];
       try {
         await deps.remount();
-        deps.queueNotice(why);
+        tellAfterRemount(why);
       } catch (e) {
         warnClass("import", "could not reload after a bad import", e);
         deps.notify(why);
       }
+      await endImport();
     },
 
     async fail() {
-      if (!awaitingVerdict) return;
+      if (!awaitingVerdict || awaitingVerdict.ending) return;
       deps.notify(COPY.importFailed);
       await endImport();
+    },
+
+    waiting: () => (awaitingVerdict?.ending ? null : awaitingVerdict),
+
+    async copyGone(lost) {
+      if (awaitingVerdict !== lost || lost.ending) return;
+      lost.ending = true;
+      console.warn("crossfog: import the staged copy is missing or cannot be read");
+      deps.notify(COPY.importFailed);
+      // A pending.json that does not parse would make the next start say again that the import failed. Before the
+      // import ends, since a queued share stages its own.
+      try {
+        await store.discardPending();
+      } catch (e) {
+        warnClass("import", "could not clear a copy that cannot be read", e);
+      }
+      // The page can have died meanwhile, which ended the import and dropped the queued share.
+      if (awaitingVerdict === lost) await endImport();
     },
 
     async processGone() {

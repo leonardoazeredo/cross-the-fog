@@ -3,6 +3,7 @@ package codes.madera.crossfog.link
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,7 +37,7 @@ class TlsSessionTest {
     // TLS 1.3: the watch (client) is secure before the phone has checked its certificate, so its endpoint opened and wrote a hello ...
     assertTrue(n.watch.secured)
     assertTrue(n.watch.endpoint != null)
-    // ... which the phone never read, and the refusal reaches the watch as an end before any message from the phone.
+    // ... which the phone never read, and the refusal reaches the watch as an alert before any message from the phone.
     assertNull(n.phone.endpoint)
     assertEquals(0, n.phone.plainBytes)
     assertEquals(TlsEnd.REFUSED, n.watch.end)
@@ -44,14 +45,27 @@ class TlsSessionTest {
   }
 
   @Test
-  fun aClientThatLosesTheStreamAfterItsHandshakeWithNoAlertAndNoMessageIsToldItWasRefused() {
+  fun aPinThatCannotBeReadEndsTheHandshakeAndReadsAsARefusalOnTheWatch() {
+    val unreadable = object : PinStore by MemoryPins() {
+      override fun get(): ByteArray? = throw java.io.IOException("gone")
+    }
+    val n = NormalRig(phonePins = unreadable)
+    n.rig.run()
+    assertNull(n.phone.endpoint)
+    assertEquals(TlsEnd.FAILED, n.phone.end)
+    assertNull(n.phone.session.failure)
+    assertEquals(listOf(CloseReason.TLS_REFUSED), n.watch.events.closed)
+  }
+
+  @Test
+  fun aClientThatLosesTheStreamAfterItsHandshakeWithNoAlertAndNoMessageIsNotToldItWasRefused() {
     val n = NormalRig()
     n.rig.toClient = { if (n.watch.secured) null else it }
     n.rig.run()
     assertTrue(n.watch.secured)
     n.watch.session.onTransportClosed()
-    assertEquals(TlsEnd.REFUSED, n.watch.end)
-    assertEquals(listOf(CloseReason.TLS_REFUSED), n.watch.events.closed)
+    assertEquals(TlsEnd.TRUNCATED, n.watch.end)
+    assertEquals(listOf(CloseReason.TLS_TRUNCATED), n.watch.events.closed)
   }
 
   @Test
@@ -225,5 +239,145 @@ class TlsSessionTest {
     n.rig.run()
     n.watch.session.close()
     assertThrows(java.io.IOException::class.java) { n.watch.session.write(byteArrayOf(1)) }
+  }
+
+  @Test
+  fun aWriteAfterThePeersCloseNotifyThrowsAndSendsNothing() {
+    val n = NormalRig()
+    n.rig.run()
+    n.watch.session.close()
+    n.rig.settle()
+    assertEquals(TlsEnd.CLEAN, n.phone.end)
+    // The end closed the transport, which would refuse the write by itself; only the session may here.
+    n.phone.out.closed = false
+    val writes = n.phone.out.writes
+    assertThrows(java.io.IOException::class.java) { n.phone.session.write(byteArrayOf(1)) }
+    assertEquals(writes, n.phone.out.writes)
+  }
+
+  @Test
+  fun aCloseWhoseCloseNotifyThrowsStillClosesTheTransport() {
+    for (thrown in listOf(java.io.IOException("gone"), OutOfMemoryError("secret"))) {
+      val n = NormalRig()
+      n.rig.run()
+      n.phone.out.onWrite = { throw thrown }
+      n.phone.session.close()
+      assertTrue("${thrown.javaClass}", n.phone.out.closed)
+      assertThrows(java.io.IOException::class.java) { n.phone.session.write(byteArrayOf(1)) }
+    }
+  }
+
+  @Test
+  fun aThrowFromTheListenerGoesOutAsItIsAndIsNoTlsFailure() {
+    for (callback in listOf("onSecure", "onPlain", "onEnd")) {
+      val thrown = IllegalStateException("secret")
+      val out = QueueStream()
+      val ends = mutableListOf<TlsEnd>()
+      var writes = -1
+      fun reached(name: String) {
+        if (name != callback) return
+        writes = out.writes
+        throw thrown
+      }
+      val trust = PinningTrustManager.pinned(MemoryPins(TestKeys.watch.spkiHash()))
+      val session = TlsSession(out, Tls.engine(TestKeys.phone, trust, client = false), trust, FakeClock(), LinkConfig(), object : TlsListener {
+        override fun onSecure() = reached("onSecure")
+
+        override fun onPlain(bytes: ByteArray, offset: Int, length: Int) = reached("onPlain")
+
+        override fun onEnd(end: TlsEnd) {
+          ends += end
+          reached("onEnd")
+        }
+      })
+      val phone = object : RigSide {
+        override val out = out
+
+        override fun open() = session.open()
+
+        override fun onBytes(bytes: ByteArray, offset: Int, length: Int) = session.onBytes(bytes, offset, length)
+
+        override fun onTransportClosed() = session.onTransportClosed()
+      }
+      // the watch says hello, then close_notify
+      val watch = NormalRig().watch
+      val got = assertThrows(callback, IllegalStateException::class.java) {
+        Rig(phone, watch).apply { run() }.also { watch.session.close() }.settle()
+      }
+      assertSame(callback, thrown, got)
+      assertEquals("$callback: nothing was sent about it", writes, out.writes)
+      assertEquals(callback, if (callback == "onEnd") listOf(TlsEnd.CLEAN) else emptyList(), ends)
+    }
+  }
+
+  @Test
+  fun theAlertGoesOutAlsoWhenTheEngineDoesNotAskForAWrap() {
+    val n = NormalRig(
+      phonePins = MemoryPins(TestKeys.attacker.spkiHash()),
+      phoneEngine = { trust -> StandInEngine(Tls.engine(TestKeys.phone, trust, client = false), trust) },
+    )
+    n.rig.deliverEof = false
+    n.rig.run()
+    assertEquals(listOf(TlsEnd.FAILED), n.phone.ends)
+    assertEquals(listOf(TlsEnd.REFUSED), n.watch.ends)
+    assertEquals(false, n.phone.secured)
+    assertNull(n.phone.endpoint)
+    assertEquals(TlsFailure.PIN, n.phone.failureAtEnd)
+  }
+
+  @Test
+  fun aWriteThatFailsInTheHandshakeEndsItAndTheAlertBehindItDoesNotFinishIt() {
+    for (side in listOf("phone", "watch")) {
+      var tried = 0
+      for (nth in 1..20) {
+        val n = NormalRig()
+        val peer = if (side == "phone") n.phone else n.watch
+        var writes = 0
+        peer.out.onWrite = { if (!peer.secured && ++writes == nth) throw java.io.IOException("gone") }
+        n.rig.run()
+        // every write of its handshake has had its turn
+        if (writes < nth) break
+        tried++
+        assertEquals("$side, write $nth", false, peer.secured)
+        assertNull("$side, write $nth", peer.endpoint)
+        assertEquals("$side, write $nth", listOf(TlsEnd.FAILED), peer.ends)
+      }
+      assertTrue("$side: $tried", tried in 2 until 20)
+    }
+  }
+
+  @Test(timeout = WAIT_S * 1000)
+  fun aWriteThatFailsOnASecureSessionWithAHealthyEngineEndsItOnce() {
+    var engine: StandInEngine? = null
+    val n = NormalRig(phoneEngine = { trust -> StandInEngine(Tls.engine(TestKeys.phone, trust, client = false), trust).also { engine = it } })
+    n.rig.run()
+    assertEquals(1, n.phone.events.ready)
+    var tried = 0
+    n.phone.out.onWrite = {
+      tried++
+      throw java.io.IOException("gone")
+    }
+    engine!!.asksForWrap = true
+    n.phone.session.onBytes(ByteArray(0), 0, 0)
+    assertEquals("a healthy engine has no alert to send", 1, tried)
+    assertEquals(listOf(TlsEnd.FAILED), n.phone.ends)
+    assertEquals(listOf(CloseReason.TLS_FAILED), n.phone.events.closed)
+  }
+
+  @Test
+  fun anAlertThatRunsOutOfMemoryDoesNotHideTheFailureItWasAbout() {
+    val n = NormalRig(phonePins = MemoryPins(TestKeys.attacker.spkiHash()))
+    var tried = 0
+    n.phone.out.onWrite = {
+      if (n.phone.trust.failure != null) {
+        tried++
+        throw OutOfMemoryError("secret")
+      }
+    }
+    n.rig.run()
+    assertEquals("the alert was tried", 1, tried)
+    assertEquals(listOf(TlsEnd.FAILED), n.phone.ends)
+    assertEquals(TlsFailure.PIN, n.phone.failureAtEnd)
+    assertEquals("no alert came", listOf(TlsEnd.TRUNCATED), n.watch.ends)
   }
 }

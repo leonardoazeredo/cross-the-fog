@@ -1,6 +1,8 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { encodeBase64 } from "../../src/bridge/base64.js";
 import { openFogCache, type RevealStamp } from "../../web-adapter/fogCache.js";
+import { createSession } from "../../web-adapter/session.js";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -394,6 +396,92 @@ describe("a store that fails after it opened", () => {
       expect(JSON.stringify(warn.mock.calls)).toContain("QuotaExceededError");
     },
   );
+
+  describe("a copy that is slow to read, or never read", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    async function slowGet() {
+      const result = vi.fn(() => a);
+      const req: Record<string, unknown> = Object.defineProperty({}, "result", { get: result });
+      const t = tx(req);
+      const c = await openFogCache(
+        stubFactory(() => t),
+        true,
+      );
+      const got = vi.fn();
+      void c.get(A).then(got);
+      return { t, req, result, got };
+    }
+
+    it("gives null after the limit, logged once by a fixed name", async () => {
+      const { got } = await slowGet();
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(got).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(got.mock.calls).toEqual([[null]]);
+      expect(warn.mock.calls).toEqual([["crossfog: fog cache failed (timeout)"]]);
+    });
+
+    it("does nothing with an answer or an error after the limit", async () => {
+      const { t, req, result, got } = await slowGet();
+      await vi.advanceTimersByTimeAsync(10_000);
+      (req.onsuccess as Handler)?.();
+      (req.onerror as Handler)?.();
+      t.onabort?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(result).not.toHaveBeenCalled();
+      expect(got).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["an answer", "onsuccess", [[a]], 0],
+      ["an error", "onerror", [[null]], 1],
+    ])("takes %s just inside the limit and leaves no timer behind", async (_w, on, value, logs) => {
+      const { req, got } = await slowGet();
+      await vi.advanceTimersByTimeAsync(9_999);
+      (req[on] as Handler)?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(got.mock.calls).toEqual(value);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(warn).toHaveBeenCalledTimes(logs);
+    });
+
+    it("lets the page ask for the bytes once and answer once, whatever the store does later", async () => {
+      const req: Record<string, unknown> = { result: a };
+      const c = await openFogCache(
+        stubFactory(() => {
+          const t = tx(req);
+          t.objectStore = () => ({ get: () => req, clear: () => ({}), put: () => ({}) });
+          return t;
+        }),
+        true,
+      );
+      const sent: { type: string }[] = [];
+      const load = vi.fn(async () => ({ ok: true, tiles: 1 }));
+      const session = createSession({
+        send: (m: { type: string }) => sent.push(m),
+        cache: c,
+        status: { showProgress() {}, showSaved() {}, showRetry() {} },
+        load,
+        sha256Hex: async () => A,
+      } as unknown as Parameters<typeof createSession>[0]);
+      const copy = { name: "fog.zip", savedAt: "2026-01-01T00:00:00.000Z", size: a.length };
+      void session.onMessage({ v: 1, type: "reload", fingerprint: A, role: "pending", ...copy });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sent).toEqual([{ v: 1, type: "needBytes", fingerprint: A }]);
+
+      const data = encodeBase64(a);
+      // not awaited: this store never ends the write of the copy either, and the verdict does not wait for it
+      void session.onMessage({ v: 1, type: "chunk", fingerprint: A, index: 0, total: 1, data });
+      await vi.advanceTimersByTimeAsync(0);
+      (req.onsuccess as Handler)?.();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sent.map((m) => m.type)).toEqual(["needBytes", "loaded"]);
+      expect(load).toHaveBeenCalledTimes(1);
+    });
+  });
 
   it("an abort after a write completed logs nothing", async () => {
     const t = tx({});

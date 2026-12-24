@@ -149,9 +149,22 @@ class SettingsAdaptiveTokensTest {
 
     @Test
     fun rememberSettingsFirstItemTopPadding_offsetsRoundScreensFromTopCurve() {
-        assertEquals(48.dp, captureFirstItemTopPadding(SmallRoundWatch))
-        assertEquals(48.dp, captureFirstItemTopPadding(SmallRoundWatchLargeText))
-        assertEquals(72.dp, captureFirstItemTopPadding(SmallRoundWatchMaxText))
+        val configs = listOf(SmallRoundWatch, SmallRoundWatchLargeText, SmallRoundWatchMaxText)
+        val captured = arrayOfNulls<Dp>(configs.size)
+        // The rule allows one setContent, so the three configurations are composed side by side.
+        composeRule.setContent {
+            configs.forEachIndexed { index, config ->
+                withWearDeviceConfig(config = config) {
+                    GlanceMapTheme {
+                        val topPadding = rememberSettingsFirstItemTopPadding()
+                        SideEffect { captured[index] = topPadding }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(48.dp, 48.dp, 72.dp), captured.toList())
     }
 
     @Test

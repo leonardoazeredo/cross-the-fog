@@ -5,6 +5,8 @@ import * as native from "../platform/platformModule.js";
 import {
   activityOfferSchema,
   linkStatusSchema,
+  PairError,
+  type PairFailure,
   pendingActivitySchema,
   type WatchLink,
   type WatchLinkEvents,
@@ -20,27 +22,21 @@ const eventSchemas: { [E in keyof WatchLinkEvents]: z.ZodType<WatchLinkEvents[E]
   routeSaved: z.object({ routeId: z.uuid(), revision: routeRevision.optional() }),
 };
 
-export type PairFailure = "no-transport" | "invalid-qr" | "failed";
+const pairFailures = new Map<unknown, PairFailure>([
+  ["ERR_NO_TRANSPORT", "no-transport"],
+  ["ERR_INVALID_QR", "invalid-qr"],
+  ["ERR_PAIR_BUSY", "busy"],
+  ["ERR_PAIR_UNREACHABLE", "unreachable"],
+  ["ERR_PAIR_REFUSED", "refused"],
+  ["ERR_PAIR_WRONG_WATCH", "wrong-watch"],
+  ["ERR_PAIR_TIMEOUT", "timeout"],
+  ["ERR_PAIR_CANCELLED", "cancelled"],
+]);
 
-const PAIR_TEXT: Record<PairFailure, string> = {
-  "no-transport": "no transport",
-  "invalid-qr": "invalid pairing code",
-  failed: "pairing failed",
-};
-
-/** A failed pairing. The text is fixed: neither the scanned code nor the native message is repeated. */
-export class PairError extends Error {
-  override name = "PairError";
-  constructor(readonly reason: PairFailure) {
-    super(PAIR_TEXT[reason]);
-  }
-}
-
+// ERR_PAIR_FAILED, a staging code and anything unknown are all "failed".
 function pairFailure(e: unknown): PairFailure {
   const code = e instanceof Error ? (e as { code?: unknown }).code : undefined;
-  if (code === "ERR_NO_TRANSPORT") return "no-transport";
-  if (code === "ERR_INVALID_QR") return "invalid-qr";
-  return "failed";
+  return pairFailures.get(code) ?? "failed";
 }
 
 // The watch lists a saved route under this name; a route has none of its own. Local time, as the
@@ -63,6 +59,7 @@ export function createNativeWatchLink(): WatchLink {
         throw new PairError(pairFailure(e));
       }
     },
+    cancelPair: () => native.cancelPairWatch(),
     unpair: () => native.unpairWatch(),
     async status() {
       return linkStatusSchema.parse(await native.linkStatus());

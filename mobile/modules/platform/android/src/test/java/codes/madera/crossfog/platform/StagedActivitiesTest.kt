@@ -3,6 +3,7 @@ package codes.madera.crossfog.platform
 import codes.madera.crossfog.link.ActivityOffer
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import java.io.File
+import java.io.IOException
 import java.security.InvalidKeyException
 import java.security.UnrecoverableKeyException
 import javax.crypto.spec.SecretKeySpec
@@ -34,6 +35,20 @@ class StagedActivitiesTest {
     val staged = readStagedActivities(store())
     assertEquals(listOf(a), staged.readable.map { it.activityId })
     assertEquals(0, staged.unreadable)
+  }
+
+  // The page stored the walk and could not release it: it must still be listed, or the release is never tried again.
+  @Test
+  fun aWalkWhoseReleaseFailsOnTheTemporaryFileIsStillListedAndGoesLater() {
+    store().stage(a, offer(a))
+    File(dir, "$a.tmp").writeText("x")
+    var failing = true
+    val s = StagingStore(dir, sealing, StoreKind.STAGING, {}, delete = { !(failing && it.name.endsWith(".tmp")) && it.delete() })
+    assertThrows(IOException::class.java) { s.release(a) }
+    assertEquals(listOf(a), readStagedActivities(s).readable.map { it.activityId })
+    failing = false
+    s.release(a)
+    assertEquals(emptyList<String>(), dir.list()!!.toList())
   }
 
   // Items staged by an older build carry a travelMode; they must still be listed, not counted lost.
@@ -158,6 +173,14 @@ class StagedActivitiesTest {
     val staged = readStagedActivities(dir) { store() }
     assertEquals(listOf(a), staged.readable.map { it.activityId })
     assertEquals(0, staged.unreadable)
+  }
+
+  @Test
+  fun aDirectoryThatCannotBeReadIsNotCountedAsEmpty() {
+    dir.writeText("x")
+    assertThrows(IOException::class.java) { readStagedActivities(store()) }
+    assertThrows(IOException::class.java) { readStagedActivities(dir) { store() } }
+    assertThrows(IOException::class.java) { readStagedActivities(dir) { throw UnrecoverableKeyException() } }
   }
 
   @Test
