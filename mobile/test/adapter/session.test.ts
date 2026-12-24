@@ -1,12 +1,29 @@
 import { createHash } from "node:crypto";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeBase64 } from "../../src/bridge/base64.js";
 import type { NativeToWeb, WebToNative } from "../../src/bridge/protocol.js";
 import type { FogCache } from "../../web-adapter/fogCache.js";
 import type { LoadOutcome } from "../../web-adapter/loader.js";
 import type { PageApi } from "../../web-adapter/pageApi.js";
-import { createSession, createStatusActions } from "../../web-adapter/session.js";
+import { createSession, createStatusActions, type SessionDeps } from "../../web-adapter/session.js";
 import type { Status } from "../../web-adapter/status.js";
+
+// the receiver is not a session dependency: a throw while the chunks are joined is put in through the module
+const joining = vi.hoisted(() => ({ fault: null as Error | null }));
+vi.mock("../../web-adapter/receive.js", async (original) => {
+  const real = await original<typeof import("../../web-adapter/receive.js")>();
+  return {
+    createReceiver: (...args: Parameters<typeof real.createReceiver>) => {
+      const receiver = real.createReceiver(...args);
+      return {
+        accept: async (chunk: Parameters<typeof receiver.accept>[0]) => {
+          if (joining.fault) throw joining.fault;
+          return receiver.accept(chunk);
+        },
+      };
+    },
+  };
+});
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return createHash("sha256").update(bytes).digest("hex");
@@ -473,4 +490,270 @@ it("does not confirm settings it could not apply", async () => {
   });
   await sess.onMessage({ v: 1, type: "applySettings", json: "{}" });
   expect(sent).toEqual([]);
+});
+
+it.each([
+  ["pending", 2, false],
+  ["pending", undefined, true],
+  // a saved copy that loads with damaged tiles is the saved fog still
+  ["current", 2, true],
+] as const)("a %s copy with %s damaged tiles is cached: %s", async (role, corrupt, cached) => {
+  cache = makeCache(new Map([["other", new Uint8Array([9])]]));
+  const session = makeSession([{ ok: true, tiles: 1, ...(corrupt && { corrupt }) }]);
+  await session.onMessage({ v: 1, type: "reload", fingerprint: fp, name, savedAt, size, role });
+  for (const m of chunkMessages(bytes, fp)) await session.onMessage(m);
+
+  expect(sent.at(-1)).toEqual({
+    v: 1,
+    type: "loaded",
+    fingerprint: fp,
+    ok: true,
+    tiles: 1,
+    ...(corrupt && { corrupt }),
+  });
+  expect((await cache.get(fp)) !== null).toBe(cached);
+  expect((await cache.get("other")) !== null).toBe(!cached);
+});
+
+describe("a failure on the way ends the import with one verdict", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  beforeEach(() => {
+    joining.fault = null;
+    warn.mockClear();
+  });
+
+  type Role = "current" | "pending";
+  const reload = (role: Role = "pending"): NativeToWeb => ({
+    v: 1,
+    type: "reload",
+    fingerprint: fp,
+    name,
+    savedAt,
+    size,
+    role,
+  });
+  const lastChunk = () => chunkMessages(bytes, fp)[0] as NativeToWeb;
+  const corrupted = (): NativeToWeb => chunkMessages(new Uint8Array([9]), fp)[0] as NativeToWeb;
+  const verdicts = () => sent.filter((m) => m.type === "loaded");
+  const retries = () => status.calls.filter((c) => c[0] === "showRetry");
+  const boom = () => new TypeError("Sync/secret-name");
+
+  function session(over: Partial<SessionDeps> = {}) {
+    return createSession({
+      send: (m) => sent.push(m),
+      cache,
+      status,
+      load: async () => ({ ok: true, tiles: 2 }),
+      sha256Hex,
+      handleBack: () => true,
+      pageApi,
+      settings: noSettings,
+      ...over,
+    });
+  }
+  const failed = (reason: "memory" | "unknown") => ({
+    v: 1,
+    type: "loaded",
+    fingerprint: fp,
+    ok: false,
+    reason,
+  });
+  const LOAD = "crossfog: load failed";
+  const logged = (...lines: [string, string][]) => expect(warn.mock.calls).toEqual(lines);
+
+  it.each<[string, () => Partial<SessionDeps>, "memory" | "unknown", string]>([
+    [
+      "while the chunks are joined",
+      () => {
+        joining.fault = new RangeError("Array buffer allocation failed");
+        return {};
+      },
+      "memory",
+      "RangeError",
+    ],
+    [
+      "while the hash is made",
+      () => ({ sha256Hex: () => Promise.reject(boom()) }),
+      "unknown",
+      "TypeError",
+    ],
+    [
+      "at the hand-over",
+      () => ({
+        load: () => {
+          throw boom();
+        },
+      }),
+      "unknown",
+      "TypeError",
+    ],
+  ])("%s", async (_where, over, reason, kind) => {
+    for (const role of ["pending", "current"] as const) {
+      sent = [];
+      status = makeStatus();
+      const s = session(over());
+      await s.onMessage(reload(role));
+      await s.onMessage(lastChunk());
+      // a repeat of the chunk gets no second verdict
+      await s.onMessage(lastChunk());
+
+      expect(verdicts()).toEqual([failed(reason)]);
+      expect(retries()).toEqual(role === "current" ? [["showRetry", "failed"]] : []);
+    }
+    logged([LOAD, kind], [LOAD, kind]);
+  });
+
+  it("drops the receive state of a copy whose chunk failed", async () => {
+    const chunk = (index: number, part: Uint8Array): NativeToWeb => ({
+      v: 1,
+      type: "chunk",
+      fingerprint: fp,
+      index,
+      total: 2,
+      data: encodeBase64(part),
+    });
+    const first = chunk(0, bytes.slice(0, 2));
+    const second = chunk(1, bytes.slice(2));
+    const s = session();
+    await s.onMessage(reload());
+    joining.fault = new RangeError("Array buffer allocation failed");
+    await s.onMessage(first);
+    joining.fault = null;
+
+    await s.onMessage(first);
+    await s.onMessage(second);
+
+    expect(verdicts()).toEqual([failed("memory")]);
+  });
+
+  it("for a cached copy whose hand-over throws", async () => {
+    cache = makeCache(new Map([[fp, bytes]]));
+    const s = session({ load: () => Promise.reject(boom()) });
+    await s.onMessage(reload("current"));
+    expect(verdicts()).toEqual([failed("unknown")]);
+    expect(retries()).toEqual([["showRetry", "failed"]]);
+  });
+
+  it("for a cache that cannot be read", async () => {
+    const s = session({ cache: { ...cache, get: () => Promise.reject(boom()) } });
+    await s.onMessage(reload());
+    expect(verdicts()).toEqual([failed("unknown")]);
+    logged([LOAD, "TypeError"]);
+  });
+
+  it("answers once when the last chunk arrives twice without waiting", async () => {
+    const load = vi.fn(async (): Promise<LoadOutcome> => ({ ok: true, tiles: 2 }));
+    const s = session({ load });
+    await s.onMessage(reload());
+    await Promise.all([s.onMessage(lastChunk()), s.onMessage(lastChunk())]);
+
+    expect(verdicts()).toHaveLength(1);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("asks again once, with no verdict, when a corrupted last chunk arrives twice", async () => {
+    const s = session();
+    await s.onMessage(reload());
+    await Promise.all([s.onMessage(corrupted()), s.onMessage(corrupted())]);
+
+    expect(verdicts()).toEqual([]);
+    expect(sent.filter((m) => m.type === "needBytes")).toHaveLength(2);
+  });
+
+  it("says nothing of a chunk that throws after its copy was replaced", async () => {
+    let throwLate: (e: Error) => void = () => {};
+    const s = session({
+      sha256Hex: () =>
+        new Promise((_resolve, reject) => {
+          throwLate = reject;
+        }),
+    });
+    await s.onMessage(reload());
+    const first = s.onMessage(lastChunk());
+    await s.onMessage(reload());
+    throwLate(boom());
+    await first;
+
+    expect(verdicts()).toEqual([]);
+    logged([LOAD, "TypeError"]);
+  });
+
+  it("keeps the newer copy when an older one's load throws late", async () => {
+    let throwLate: (e: Error) => void = () => {};
+    const load = vi
+      .fn<SessionDeps["load"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            throwLate = reject;
+          }),
+      )
+      .mockResolvedValue({ ok: true, tiles: 2 });
+    const s = session({ load });
+    await s.onMessage(reload());
+    const first = s.onMessage(lastChunk());
+    await vi.waitFor(() => expect(load).toHaveBeenCalled());
+    await s.onMessage(reload());
+    throwLate(boom());
+    await first;
+    await s.onMessage(lastChunk());
+
+    expect(verdicts()).toEqual([
+      failed("unknown"),
+      { v: 1, type: "loaded", fingerprint: fp, ok: true, tiles: 2 },
+    ]);
+  });
+
+  it.each(["pending", "current"] as const)(
+    "sends no second verdict for a throw after a good one (%s)",
+    async (role) => {
+      const s = session({ cache: { ...cache, putOnly: () => Promise.reject(boom()) } });
+      await s.onMessage(reload(role));
+      await s.onMessage(lastChunk());
+
+      expect(verdicts()).toEqual([{ v: 1, type: "loaded", fingerprint: fp, ok: true, tiles: 2 }]);
+      expect(retries()).toEqual([]);
+      logged(["crossfog: failed after the verdict", "TypeError"]);
+    },
+  );
+
+  it("sends checksum once, also when something throws after it", async () => {
+    status.showRetry = () => {
+      throw boom();
+    };
+    const s = session();
+    await s.onMessage(reload("current"));
+    await s.onMessage(corrupted());
+    await s.onMessage(corrupted());
+
+    expect(verdicts()).toEqual([
+      { v: 1, type: "loaded", fingerprint: fp, ok: false, reason: "checksum" },
+    ]);
+    logged(["crossfog: failed after the verdict", "TypeError"]);
+  });
+
+  it.each([
+    ["current", [["showRetry", "failed"]]],
+    ["pending", []],
+  ] as const)("shows Retry after a second mismatch of a %s copy only", async (role, shown) => {
+    const s = session();
+    await s.onMessage(reload(role));
+    await s.onMessage(corrupted());
+    expect(retries()).toEqual([]);
+    await s.onMessage(corrupted());
+    expect(verdicts()).toHaveLength(1);
+    expect(retries()).toEqual(shown);
+  });
+
+  it("logs any other handler that throws by class, with no verdict", async () => {
+    const s = session({
+      handleBack: () => {
+        throw boom();
+      },
+    });
+    await expect(s.onMessage({ v: 1, type: "back" })).resolves.toBeUndefined();
+
+    expect(sent).toEqual([]);
+    expect(warn.mock.calls).toEqual([["crossfog: message handler failed", "TypeError"]]);
+  });
 });

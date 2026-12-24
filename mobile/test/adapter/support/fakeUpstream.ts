@@ -19,41 +19,49 @@ export function installFakeUpstream(win: Window, doc: Document): void {
     FogMap: new () => { addTile(name: string, data: Uint8Array): boolean };
   };
   const FogZip = winAny.FogZip as {
-    unzip(buf: ArrayBuffer): Array<{ name: string; data: Uint8Array }>;
+    unzip(buf: ArrayBuffer): Array<{ name: string; data: Uint8Array | null }>;
   };
 
   const ImportMessages = winAny.ImportMessages as {
     tally(): { added: number; corrupt: number };
-    decode(t: unknown, name: string, bytes: Uint8Array, env: unknown): void;
+    decode(t: unknown, name: string, bytes: Uint8Array | null, env: unknown): void;
   };
   const parseTileId = (FogParser as unknown as { parseTileId(name: string): number | null })
     .parseTileId;
 
   const fogMap = new FogParser.FogMap();
-  // main.js publishes the damaged-tile count of the latest import here; the loader hook reads it
-  const importStats = { corrupt: 0 };
+  // main.js publishes the damaged-tile count of the latest import here, and what stopped it; the loader hook reads both
+  const importStats = { corrupt: 0, failed: "" };
   winAny.CrossfogPage = { lastImport: importStats };
+  const importFailure = (e: unknown) => (e instanceof RangeError ? "memory" : "unknown");
+  const pako = winAny.pako as { inflate(data: Uint8Array): Uint8Array };
 
   doc.getElementById("zip")?.addEventListener("change", async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
     importStats.corrupt = 0;
-    const buf = await file.arrayBuffer();
-    let entries: Array<{ name: string; data: Uint8Array }>;
+    importStats.failed = "";
+    let entries: Array<{ name: string; data: Uint8Array | null }>;
     try {
-      entries = FogZip.unzip(buf);
-    } catch {
+      entries = FogZip.unzip(await file.arrayBuffer());
+    } catch (e) {
+      importStats.failed = importFailure(e);
       return;
     }
     const tally = ImportMessages.tally();
-    for (const ent of entries) {
-      const base = ent.name.split(/[\\/]/).pop() ?? "";
-      ImportMessages.decode(tally, base, ent.data, {
-        fogMap,
-        inflate: fflate.unzlibSync,
-        parseTileId,
-        tileName: (winAny.FogWriter as { tileName(id: number): string }).tileName,
-      });
+    try {
+      for (const ent of entries) {
+        const base = ent.name.split(/[\\/]/).pop() ?? "";
+        ImportMessages.decode(tally, base, ent.data, {
+          fogMap,
+          inflate: (bytes: Uint8Array) => pako.inflate(bytes),
+          parseTileId,
+          tileName: (winAny.FogWriter as { tileName(id: number): string }).tileName,
+        });
+      }
+    } catch (e) {
+      importStats.failed = importFailure(e);
+      return;
     }
     importStats.corrupt = tally.corrupt;
   });

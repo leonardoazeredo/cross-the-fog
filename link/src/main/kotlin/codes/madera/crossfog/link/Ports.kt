@@ -67,10 +67,14 @@ interface WatchRouteStore {
 
 /** The watch's queue of recorded activities for the phone. */
 interface ActivityOutbox {
-  /** The oldest activity not yet deleted, or null. */
+  /** The activity to send next, or null. One whose [delete] returned is not offered again while the app runs, even if it cannot be removed; after a restart it may be, once more. */
   fun next(): ActivityOffer?
 
-  /** Removes a stored activity; deleting one that is gone is not an error. */
+  /**
+   * Takes an activity the peer has stored out of the queue; deleting one that is gone is not an error. An
+   * outbox that cannot remove it does better to stop offering it than to throw: a throw closes the session
+   * [CloseReason.STORE_FAILED] with the activity still first in the queue, and counts against it in [ItemLedger].
+   */
   fun delete(activityId: String)
 }
 
@@ -94,17 +98,25 @@ enum class CloseReason {
   STORE_FAILED,
   /** An item whose frame would be over the frame cap, so it can never be sent. */
   UNSENDABLE_ITEM,
-  /** [Endpoint.close] was called. */
+  /** This end closed the session: [Endpoint.close] was called. */
   LOCAL,
+  /**
+   * A call into the session threw something it does not turn into a reason of its own (an `Error` from a store or
+   * from TLS, any throw from [LinkEvents.ready]), so the [SessionDriver] ended it. It says nothing about the item in
+   * flight, which stays queued: memory that ran out may be there again next time.
+   */
+  CALL_FAILED,
   /** The TLS handshake or a TLS record failed (the failure kind is on the session, never peer text). */
   TLS_FAILED,
   /**
-   * The peer ended or refused the session before it said anything. A TLS 1.3 client finishes its
-   * handshake before the server has checked the client certificate, so a server that does not pin
-   * this end shows as an alert or an end of stream after the client's handshake, and that is this reason.
+   * The peer most likely refused this end: a TLS 1.3 client finishes its handshake before the server has
+   * checked the client certificate, so a server that does not pin this end shows as an alert after the client's
+   * handshake and before the server has said anything. Likely and not certain: a damaged record or a failed write
+   * at that moment reads the same, and so does a server that could not read its pin (seen on the JVM's TLS only).
+   * An end of stream with no alert is [TLS_TRUNCATED].
    */
   TLS_REFUSED,
-  /** The stream ended without a TLS close_notify, so the end may have been cut by someone on the path. */
+  /** The stream ended without a TLS close_notify, so the end may have been cut by someone on the path; a refusal whose alert was lost reads the same. */
   TLS_TRUNCATED,
   /** A pairing session finished as designed (both pins committed). */
   PAIRING_COMPLETE,
@@ -135,7 +147,7 @@ data class CloseInfo(val reason: CloseReason, val failed: ItemRef?, val inFlight
  */
 data class Refusal(val item: ItemRef, val reason: RefusalReason, val revision: String?)
 
-/** What the caller wants to know about the link. */
+/** What the caller wants to know about the link. A throw from [ready] or [closedWith] is logged by the [SessionDriver], which then ends the session if it is not over. */
 interface LinkEvents {
   /** Hello exchanged and a version agreed; items flow from here on. Always before [closed], including when the first item sent closes the session. */
   fun ready()
@@ -169,16 +181,38 @@ interface LinkEvents {
 /**
  * How long an endpoint waits. [handshakeTimeoutMs] covers the TLS handshake until it finishes (the hello
  * wait is [helloTimeoutMs]); [pairingWindowMs] is how long a pairing code can be used (the spec gives none).
+ *
+ * [confirmTimeoutMs] runs from when an item is queued for sending, so it covers the item's whole way out and
+ * the answer's way back. The answer queues behind an item the peer is sending, so with 16 MiB each way the wait
+ * covers both: at the default that needs about 280 kB/s when each direction has its full speed at once, and about
+ * 560 kB/s when the two share it. A slower link would time out every time, so each radio sets it for its own speed.
+ *
+ * The last two are the [SessionDriver]'s: how long a peer may say nothing while no other wait is running, and
+ * how long the last messages and the peer's end of stream may take once the session is over (and how long a peer
+ * may go on sending to an end whose own send failed).
  */
 data class LinkConfig(
   val helloTimeoutMs: Long = 10_000,
   val confirmTimeoutMs: Long = 60_000,
   val handshakeTimeoutMs: Long = 10_000,
   val pairingWindowMs: Long = 5 * 60_000,
+  val silenceTimeoutMs: Long = 60_000,
+  val closeTimeoutMs: Long = 10_000,
 ) {
   init {
-    require(helloTimeoutMs > 0 && confirmTimeoutMs > 0 && handshakeTimeoutMs > 0 && pairingWindowMs > 0) {
-      "timeouts must be positive"
-    }
+    require(
+      helloTimeoutMs > 0 && confirmTimeoutMs > 0 && handshakeTimeoutMs > 0 && pairingWindowMs > 0 &&
+        silenceTimeoutMs > 0 && closeTimeoutMs > 0,
+    ) { "timeouts must be positive" }
   }
+}
+
+/**
+ * The limits of a normal session over Wi-Fi, one for each end. [LinkConfig.confirmTimeoutMs] leaves room for the biggest
+ * item each way at about 190 kB/s. The watch waits less long for a quiet peer than the phone, so it is the watch, whose
+ * battery and Wi-Fi the wait costs, that ends a session with nothing more to carry. Guesses until a real device has run them.
+ */
+object WifiLimits {
+  val PHONE = LinkConfig(confirmTimeoutMs = 180_000)
+  val WATCH = PHONE.copy(silenceTimeoutMs = 15_000)
 }

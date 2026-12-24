@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const disk = new Map<string, string>();
 
@@ -16,6 +16,7 @@ vi.mock("expo-file-system", () => {
 });
 
 beforeEach(() => disk.clear());
+afterEach(() => vi.useRealTimers());
 
 async function logged(error: unknown): Promise<string[]> {
   const { logCrash } = await import("../../../src/platform/crashLog.js");
@@ -23,15 +24,21 @@ async function logged(error: unknown): Promise<string[]> {
   return (disk.get("doc/crash.log") ?? "").trimEnd().split("\t");
 }
 
-it("writes the timestamp and the error's class, never its message", async () => {
-  const [stamp, name, ...rest] = await logged(
-    new TypeError("no street near 48.12345,16.54321 at /data/user/0/x"),
-  );
-  expect(stamp).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
-  expect(name).toBe("TypeError");
-  expect(rest).toEqual([]);
-  expect(disk.get("doc/crash.log") ?? "").not.toMatch(/48\.|16\.|street|\/data/);
-});
+// Seconds 16 and 48 put "16." and "48." into the time stamp itself, so a leak check must not read it.
+it.each(["16", "48"])(
+  "writes the timestamp and the error's class, never its message (second %s)",
+  async (second) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(`2026-01-01T00:00:${second}.000Z`) });
+    const [stamp, name, ...rest] = await logged(
+      new TypeError("no street near 48.12345,16.54321 at /data/user/0/x"),
+    );
+    expect(stamp).toBe(`2026-01-01T00:00:${second}.000Z`);
+    expect(name).toBe("TypeError");
+    expect(rest).toEqual([]);
+    const afterStamp = (disk.get("doc/crash.log") ?? "").slice(stamp?.length);
+    expect(afterStamp).not.toMatch(/48\.|16\.|street|\/data/);
+  },
+);
 
 it("logs a subclass by its own name", async () => {
   class Custom extends Error {

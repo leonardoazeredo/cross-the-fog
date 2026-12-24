@@ -1,6 +1,7 @@
 package codes.madera.crossfog.watch.presentation.features.recording
 
 import android.content.Context
+import android.util.Log
 import codes.madera.crossfog.watch.data.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -8,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.mapsforge.core.model.LatLong
 import java.io.File
+import java.nio.file.Files
 
 data class TraceRecordingDraftPersistStats(
     val jsonBytesWritten: Int,
@@ -15,10 +17,15 @@ data class TraceRecordingDraftPersistStats(
     val pointCount: Int,
 )
 
-class TraceRecordingDraftStore(
-    context: Context,
+class TraceRecordingDraftStore internal constructor(
+    private val draftDir: File,
+    private val log: (String) -> Unit,
 ) {
-    private val draftDir: File = context.getDir("recording_drafts", Context.MODE_PRIVATE)
+    constructor(context: Context) : this(
+        draftDir = context.getDir("recording_drafts", Context.MODE_PRIVATE),
+        log = { Log.w("TraceRecording", it) },
+    )
+
     private val metadataFile = File(draftDir, "current.json")
     private val metadataTempFile = File(draftDir, "current.json.tmp")
     private val legacyGpxFile = File(draftDir, "current.gpx")
@@ -93,12 +100,18 @@ class TraceRecordingDraftStore(
         )
     }
 
-    suspend fun clear() =
+    /**
+     * A draft that stays is logged and not thrown: it comes back as a running recording at the next start, but
+     * no caller can do more about it. By class only, since the message holds the path.
+     */
+    suspend fun clear(reason: String) {
         withContext(Dispatchers.IO) {
-            metadataFile.delete()
+            runCatching { Files.deleteIfExists(metadataFile.toPath()) }
+                .onFailure { log("event=draft_clear_failure reason=$reason error=${it.javaClass.simpleName}") }
             metadataTempFile.delete()
             deleteLegacyGpxArtifacts()
         }
+    }
 
     fun draftPath(): String = metadataFile.absolutePath
 

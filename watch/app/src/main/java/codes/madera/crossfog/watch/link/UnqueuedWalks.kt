@@ -102,8 +102,9 @@ internal class UnqueuedWalks(
     }
 
     /**
-     * Runs a rename of [fileName] with its walk left alone by [retry]: a rename that keeps the name
-     * deletes the file before it moves the new one in. No lock is held while [block] runs.
+     * Runs a rename of [fileName] with its walk left alone by [retry]: after a rename that keeps the name
+     * the file has a new hash before the walk does, and [retry] would give the walk up. No lock is held
+     * while [block] runs.
      */
     inline fun <T> whileRenaming(
         fileName: String,
@@ -127,7 +128,10 @@ internal class UnqueuedWalks(
         renaming.remove(fileName)
     }
 
-    /** Renames the file of a walk: [write] puts [gpx] under [newFileName], then [finish] removes the old one. */
+    /**
+     * Renames the file of a walk: [write] puts [gpx] under [newFileName], then [finish] removes the old file
+     * unless the name is kept. A [write] that fails leaves the walk with its old file.
+     */
     suspend fun <T> renaming(
         fileName: String,
         newFileName: String,

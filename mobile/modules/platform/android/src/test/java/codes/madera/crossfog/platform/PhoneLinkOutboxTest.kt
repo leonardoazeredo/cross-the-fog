@@ -41,7 +41,8 @@ class PhoneLinkOutboxTest {
   private val emitted = mutableListOf<Pair<String, Map<String, Any?>>>()
   private val logged = mutableListOf<String>()
   private var syncFails = false
-  /** Routes whose queued file cannot be deleted. */
+  private var outboxKey = key
+  /** Routes whose queued file cannot be deleted; an id with `.tmp` is that route's temporary file. */
   private val undeletable = mutableSetOf<String>()
   private var linkSyncFails = false
   /** Run as a route is being stored, before it replaces the old copy. */
@@ -60,7 +61,7 @@ class PhoneLinkOutboxTest {
 
   private fun newOutbox() = StagingStore(
     outboxDir,
-    key,
+    outboxKey,
     StoreKind.OUTBOX,
     syncDir = { if (syncFails) throw IOException("sync") },
     delete = { it.name.removeSuffix(".bin") !in undeletable && it.delete() },
@@ -72,7 +73,7 @@ class PhoneLinkOutboxTest {
     outbox = newOutbox().also { outbox = it },
     linkDir = File(tmp.root, "link"),
     syncDir = { if (linkSyncFails) throw IOException("sync") },
-    identityPresent = { true },
+    identity = noIdentity(),
     log = { logged += it },
   ) { name, payload -> emitted += name to payload }
 
@@ -129,7 +130,7 @@ class PhoneLinkOutboxTest {
   private class Session(val offered: List<String>, val closes: List<CloseReason>)
 
   /** One session, run until neither end has anything more to say. */
-  private fun session(refuse: Set<String> = setOf(a)): Session {
+  private fun session(refuse: Set<String> = setOf(a), walks: MutableList<String> = mutableListOf()): Session {
     val offered = mutableListOf<String>()
     val closes = mutableListOf<CloseReason>()
     val toWatch = Pipe()
@@ -155,9 +156,11 @@ class PhoneLinkOutboxTest {
         }
       },
       object : ActivityOutbox {
-        override fun next(): ActivityOffer? = null
+        override fun next(): ActivityOffer? = walks.firstOrNull()?.let { ActivityOffer(it, null, "1", "<gpx/>") }
 
-        override fun delete(activityId: String) = Unit
+        override fun delete(activityId: String) {
+          walks.remove(activityId)
+        }
       },
       object : LinkEvents {
         override fun ready() = Unit
@@ -371,6 +374,56 @@ class PhoneLinkOutboxTest {
   }
 
   @Test
+  fun aListingThatFailsDuringASessionLeavesItOpenForTheWatchsWalks() {
+    queue(a, 1)
+    val walks = mutableListOf(b)
+    val s = whileTheListingFails { session(refuse = emptySet(), walks = walks) }
+    assertEquals(emptyList<String>(), s.offered)
+    assertEquals(emptyList<CloseReason>(), s.closes)
+    assertEquals("the watch was told it is stored", emptyList<String>(), walks)
+    assertTrue(File(tmp.root, "staging/$b.bin").isFile)
+    assertLogged("queued routes not listed: IOException")
+  }
+
+  @Test
+  fun aRouteWhoseFileCannotBeReadDoesNotHoldUpTheOneBehindIt() {
+    queue(a, 1)
+    queue(b, 2)
+    check(file(a).setReadable(false))
+    try {
+      val s = deliver()
+      assertEquals(listOf(b), s.offered)
+      assertEquals(emptyList<CloseReason>(), s.closes)
+      assertEquals("no notice", listOf(saved(b)), emitted)
+      assertLogged("queued route not read: FileNotFoundException")
+    } finally {
+      file(a).setReadable(true)
+    }
+    assertEquals(listOf(a), deliver().offered)
+    assertEquals(listOf(saved(b), saved(a)), emitted)
+  }
+
+  @Test
+  fun aKeyErrorClosesTheSessionAndMovesNoCount() {
+    queue(a, 1)
+    queue(b, 2)
+    blockTheMove()
+    repeat(2) { assertFails(session()) }
+    val counts = File(tmp.root, "link/set-aside.v1").readText()
+    val ledger = ledgerText()
+    outboxKey = SecretKeySpec(ByteArray(5), "AES")
+    restart()
+    repeat(3) {
+      val s = session()
+      assertEquals(emptyList<String>(), s.offered)
+      assertEquals(listOf(CloseReason.STORE_FAILED), s.closes)
+    }
+    assertEquals(counts, File(tmp.root, "link/set-aside.v1").readText())
+    assertEquals(ledger, ledgerText())
+    assertEquals(emptyList<Any>(), emitted)
+  }
+
+  @Test
   fun aQueueThatCannotClearTheCountThrowsAndStagesNothingUntilItCan() {
     queue(a, 1)
     blockTheMove()
@@ -484,6 +537,20 @@ class PhoneLinkOutboxTest {
     assertEquals(emptyList<String>(), deliver().offered)
     assertTrue(!file(a).exists())
     assertEquals(listOf(saved(a)), emitted)
+  }
+
+  @Test
+  fun aConfirmedRouteWhoseTemporaryFileCannotBeDeletedIsDeliveredAndNotOfferedAgain() {
+    queue(a, 1)
+    val stale = File(outboxDir, "$a.tmp").apply { writeText("x") }
+    undeletable += stale.name
+    assertEquals(listOf(a), deliver().offered)
+    assertTrue("the queued copy goes last", file(a).isFile)
+    assertEquals(emptyList<String>(), deliver().offered)
+    assertEquals(listOf(saved(a)), emitted)
+    undeletable.clear()
+    assertEquals(emptyList<String>(), deliver().offered)
+    assertTrue(!file(a).exists() && !stale.exists())
   }
 
   @Test

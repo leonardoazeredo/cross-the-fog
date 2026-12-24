@@ -76,7 +76,7 @@ class SessionsTest {
     assertEquals(0, s.watchEvents.ready)
     assertTrue(s.routes.delivered.isEmpty())
     for (info in s.phoneEvents.infos + s.watchEvents.infos) assertNull(info.inFlight)
-    assertTrue(s.watchEvents.infos.single().reason in setOf(CloseReason.TLS_FAILED, CloseReason.TLS_REFUSED))
+    assertEquals(CloseReason.TLS_FAILED, s.watchEvents.infos.single().reason)
     assertEquals(1, s.phoneEvents.infos.size)
     assertEquals(TlsFailure.PIN, s.watch.failure)
   }
@@ -95,7 +95,7 @@ class SessionsTest {
     val watchEnd = s.watchEvents.infos.single()
     assertEquals(0, s.watchEvents.ready)
     assertNull(watchEnd.inFlight)
-    assertTrue(watchEnd.reason in setOf(CloseReason.TLS_REFUSED, CloseReason.TLS_FAILED))
+    assertEquals(CloseReason.TLS_REFUSED, watchEnd.reason)
     assertNull(watchEnd.failed)
   }
 
@@ -302,5 +302,14 @@ class SessionsTest {
     assertNull(watchPins.get())
     assertNull(phonePins.get())
     assertEquals(0, phoneEvents.ready)
+  }
+
+  /** The numbers are guesses; what they are for is not. */
+  @Test
+  fun theWifiLimitsLeaveRoomForTheBiggestItemsAndHaveTheWatchEndAQuietSession() {
+    for (limits in listOf(WifiLimits.PHONE, WifiLimits.WATCH)) {
+      assertTrue("16 MiB each way at 190 kB/s", limits.confirmTimeoutMs * 190 >= 2L * Framing.MAX_FRAME_BYTES)
+    }
+    assertTrue(WifiLimits.WATCH.silenceTimeoutMs < WifiLimits.PHONE.silenceTimeoutMs)
   }
 }

@@ -1,5 +1,7 @@
 package codes.madera.crossfog.platform
 
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import codes.madera.crossfog.link.ByteStream
 import codes.madera.crossfog.link.Clock
@@ -15,11 +17,13 @@ import codes.madera.crossfog.link.Sessions
 import codes.madera.crossfog.link.Spki
 import codes.madera.crossfog.link.spkiHash
 import java.security.MessageDigest
+import javax.crypto.KeyGenerator
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -52,6 +56,8 @@ class KeystoreIdentityTest {
     override fun clear() {
       pin = null
     }
+
+    override fun clearIfStale(keyIsGone: () -> Boolean) = keyIsGone().also { if (it) clear() }
   }
 
   private class Pipe : ByteStream {
@@ -117,10 +123,51 @@ class KeystoreIdentityTest {
   }
 
   @Test
+  fun anIdentityExistsFromItsFirstLoadUntilItIsDeleted() {
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
+    KeystoreIdentity.loadOrCreate(phoneAlias)
+    assertTrue(KeystoreIdentity.exists(phoneAlias))
+    KeystoreIdentity.delete(phoneAlias)
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
+  }
+
+  @Test
+  fun aLoadMakesNoKeyAndGivesTheOneThatWasMade() {
+    assertThrows(IllegalStateException::class.java) { KeystoreIdentity.load(phoneAlias) }
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
+    val made = KeystoreIdentity.loadOrCreate(phoneAlias)
+    assertArrayEquals(made.spkiHash(), KeystoreIdentity.load(phoneAlias).spkiHash())
+  }
+
+  @Test
   fun deletingTheIdentityMakesTheNextLoadANewKey() {
     val first = KeystoreIdentity.loadOrCreate(phoneAlias).spkiHash()
     KeystoreIdentity.delete(phoneAlias)
     assertFalse(first.contentEquals(KeystoreIdentity.loadOrCreate(phoneAlias).spkiHash()))
+  }
+
+  @Test
+  fun aReplaceMakesANewKeyInPlaceOfOneThatLoads() {
+    val first = KeystoreIdentity.loadOrCreate(phoneAlias).spkiHash()
+    val second = KeystoreIdentity.replace(phoneAlias).spkiHash()
+    assertFalse(first.contentEquals(second))
+    assertArrayEquals(second, KeystoreIdentity.load(phoneAlias).spkiHash())
+    assertArrayEquals("and it is kept", second, KeystoreIdentity.loadOrCreate(phoneAlias).spkiHash())
+  }
+
+  /** A key with no certificate, as a process killed while its first key was made leaves one on Android 10 and 11. */
+  @Test
+  fun aKeyWithoutACertificateIsReplacedAndOnlyByAReplace() {
+    val spec = KeyGenParameterSpec.Builder(phoneAlias, KeyProperties.PURPOSE_ENCRYPT)
+      .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+      .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+      .build()
+    KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply { init(spec) }.generateKey()
+    assertTrue(KeystoreIdentity.exists(phoneAlias))
+    assertThrows(IllegalStateException::class.java) { KeystoreIdentity.load(phoneAlias) }
+    assertThrows(IllegalStateException::class.java) { KeystoreIdentity.loadOrCreate(phoneAlias) }
+    val made = KeystoreIdentity.replace(phoneAlias)
+    assertArrayEquals(made.spkiHash(), KeystoreIdentity.load(phoneAlias).spkiHash())
   }
 
   @Test

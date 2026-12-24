@@ -31,11 +31,26 @@ it("stays suspended after the app restarts", async () => {
   expect(await guard2.beforeReload(A)).toBe("suspended");
 });
 
-it("a load clears the count", async () => {
+it("a load clears the count, its own only", async () => {
   await guard.beforeReload(A);
-  await guard.onLoaded();
+  await guard.onLoaded(B);
+  expect(fs.files.has("restoring.json")).toBe(true);
+  await guard.onLoaded(A);
   expect(await guard.beforeReload(A)).toBe("reload");
   expect(await guard.beforeReload(A)).toBe("reload");
+});
+
+it("takes back one attempt, not the ones before it, and only for its own copy", async () => {
+  await guard.notSent(A);
+  await guard.beforeReload(A);
+  await guard.beforeReload(A);
+  await guard.notSent(B);
+  await guard.notSent(A);
+  expect(await guard.beforeReload(A)).toBe("reload");
+  expect(await guard.beforeReload(A)).toBe("suspended");
+  await guard.notSent(A);
+  await guard.notSent(A);
+  expect(fs.files.has("restoring.json")).toBe(false);
 });
 
 it("another fingerprint starts again", async () => {

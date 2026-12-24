@@ -9,6 +9,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.espresso.Espresso
+import androidx.test.espresso.action.ViewActions
+import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.isRoot
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import codes.madera.crossfog.watch.presentation.design.theme.GlanceMapTheme
 import codes.madera.crossfog.watch.test.SmallRoundWatchMaxText
@@ -56,7 +59,9 @@ class MissingMapPromptUiTest {
     @Test
     fun backDismissesWithoutDisablingFutureSessions() {
         launch()
-        Espresso.pressBack()
+        // Plain pressBack() can pick the activity window before the dialog has taken focus from it,
+        // and then waits for a focus that window never gets.
+        Espresso.onView(isRoot()).inRoot(isDialog()).perform(ViewActions.pressBack())
         assertActions(dismiss = 1)
     }
 

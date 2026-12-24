@@ -6,6 +6,7 @@ import java.io.IOException
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import java.security.InvalidKeyException
 import java.security.KeyStoreException
+import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,7 +33,10 @@ class ModuleFailuresTest {
 
   @Test
   fun anyOtherKeyFailureIsUnavailableSoTheCallerMayRetry() {
-    for (e in listOf(KeyStoreException("busy"), IOException("disk"), ClassCastException("x"))) {
+    // The second and third are what `getKey` throws for a Keystore that fails, as it goes out when there is no key file.
+    val failures =
+      listOf(KeyStoreException("busy"), UnrecoverableKeyException("busy"), ProviderException("busy"), IOException("disk"), ClassCastException("x"))
+    for (e in failures) {
       assertEquals(e.toString(), "ERR_KEY_UNAVAILABLE", keyCallFailure(e).code)
     }
   }

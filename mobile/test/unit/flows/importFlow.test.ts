@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { COPY } from "../../../src/copy.js";
 import { createImportFlow } from "../../../src/flows/importFlow.js";
-import type { CopyMeta, FogStore, SourceFile } from "../../../src/fog/store.js";
+import {
+  type CopyMeta,
+  createFogStore,
+  type FogStore,
+  type SourceFile,
+} from "../../../src/fog/store.js";
+import { createMemoryFileStore } from "../../support/memoryFileStore.js";
 
 const META: CopyMeta = {
   name: "Sync.zip",
@@ -144,6 +150,24 @@ describe("import flow verdicts", () => {
   it("keeps a wrong file, a damaged one and a failed open worded apart", () => {
     expect(COPY.damagedBackup).not.toBe(COPY.notABackup);
     expect(COPY.importFailed).not.toBe(COPY.notABackup);
+  });
+});
+
+describe("a bad import whose page cannot be reloaded", () => {
+  it("says why, ends busy and reloads no second time", async () => {
+    let calls = 0;
+    const { flow, busy, notified, queued, remounts } = setup({}, async () => {
+      if (++calls === 2) await fail();
+    });
+    await flow.pick();
+
+    await flow.loaded(LOADED_BAD);
+
+    expect(notified).toEqual([COPY.notABackup]);
+    expect(queued).toEqual([]);
+    expect(remounts()).toBe(2);
+    expect(busy.at(-1)).toBe(false);
+    expect(flow.active()).toBe(false);
   });
 });
 
@@ -541,7 +565,7 @@ describe("import flow failures", () => {
     const { flow, busy, queued } = setup({ pending: fail });
     await flow.pick();
 
-    await expect(flow.processGone()).resolves.toBeUndefined();
+    await expect(flow.processGone(false)).resolves.toBeUndefined();
 
     expect(flow.active()).toBe(false);
     expect(busy.at(-1)).toBe(false);
@@ -586,7 +610,7 @@ describe("import flow failures", () => {
     });
     await flow.pick();
 
-    await flow.processGone();
+    await flow.processGone(false);
 
     expect(discarded).toEqual(["d"]);
     expect(flow.active()).toBe(false);
@@ -599,7 +623,7 @@ describe("import flow failures", () => {
     const { flow, queued } = setup({ pending: fail, discardPending: fail });
     await flow.pick();
 
-    await expect(flow.processGone()).resolves.toBeUndefined();
+    await expect(flow.processGone(false)).resolves.toBeUndefined();
 
     expect(flow.active()).toBe(false);
     expect(queued).toEqual([COPY.importFailed]);
@@ -607,18 +631,39 @@ describe("import flow failures", () => {
     onlyNamesLogged();
   });
 
-  it("says nothing when the page dies with no pending copy", async () => {
+  it("says nothing when the page dies before a copy was staged", async () => {
     const discarded: string[] = [];
-    const { flow, queued } = setup({
-      pending: async () => null,
-      discardPending: async () => void discarded.push("d"),
-    });
-    await flow.pick();
+    let choose: (file: SourceFile | null) => void = () => undefined;
+    const { flow, queued } = setup(
+      { pending: async () => null, discardPending: async () => void discarded.push("d") },
+      undefined,
+      undefined,
+      () =>
+        new Promise((resolve) => {
+          choose = resolve;
+        }),
+    );
+    const picking = flow.pick();
 
-    await flow.processGone();
+    await flow.processGone(false);
 
     expect(queued).toEqual([]);
     expect(discarded).toEqual([]);
+    choose(null);
+    await picking;
+  });
+
+  it("says once that a staged copy the store no longer gives failed when the page dies", async () => {
+    const discardPending = vi.fn(async () => undefined);
+    const { flow, queued, busy } = setup({ pending: async () => null, discardPending });
+    await flow.pick();
+
+    await flow.processGone(false);
+    await flow.processGone(false);
+
+    expect(queued).toEqual([COPY.importFailed]);
+    expect(discardPending).toHaveBeenCalledOnce();
+    expect(busy).toEqual([true, false]);
   });
 
   it("releases the cached file of a share queued behind an import when the page dies", async () => {
@@ -627,19 +672,19 @@ describe("import flow failures", () => {
     await flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" });
     expect(released).toEqual(["file:///cache/a.zip"]);
 
-    await flow.processGone();
+    await flow.processGone(false);
 
     expect(released).toEqual(["file:///cache/a.zip", "file:///cache/b.zip"]);
     expect(flow.active()).toBe(false);
     expect(busy.at(-1)).toBe(false);
-    expect(queued).toEqual([]);
+    expect(queued).toEqual([COPY.importFailed]);
   });
 
   it("releases nothing more when the page dies with no share queued", async () => {
     const { flow, released } = setup({ pending: async () => null });
     await flow.pick();
 
-    await flow.processGone();
+    await flow.processGone(false);
 
     expect(released).toEqual(["file:///cache/a.zip"]);
   });
@@ -648,7 +693,7 @@ describe("import flow failures", () => {
     const { flow, released, remounts } = setup({ pending: async () => null });
     await flow.pick();
     await flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" });
-    await flow.processGone();
+    await flow.processGone(false);
     const before = remounts();
 
     await flow.pick();
@@ -670,12 +715,12 @@ describe("import flow failures", () => {
     await flow.pick();
     await flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" });
 
-    await expect(flow.processGone()).resolves.toBeUndefined();
+    await expect(flow.processGone(false)).resolves.toBeUndefined();
 
     expect(released).toContain("file:///cache/b.zip");
     expect(flow.active()).toBe(false);
     expect(busy.at(-1)).toBe(false);
-    expect(queued).toEqual([]);
+    expect(queued).toEqual([COPY.importFailed]);
     expect(warn).toHaveBeenCalledTimes(1);
     onlyNamesLogged();
   });
@@ -816,6 +861,81 @@ function racing(opts: {
     askAgain,
   };
 }
+
+describe("an import whose staged copy is gone", () => {
+  // Starts an import and holds the discard of its end open until `finish`.
+  async function endingImport(over: Partial<FogStore> = {}) {
+    let finish!: () => void;
+    const discarding = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const s = setup({ discardPending: () => discarding, ...over });
+    await s.flow.pick();
+    const waiting = s.flow.waiting();
+    if (!waiting) throw new Error("no import is waiting");
+    return { ...s, waiting, ended: s.flow.copyGone(waiting), finish };
+  }
+
+  it("is not ended a second time by a store read that fails meanwhile", async () => {
+    const { flow, notified, busy, ended, finish } = await endingImport();
+    expect(flow.waiting()).toBeNull();
+    await flow.fail();
+    finish();
+    await ended;
+    expect(notified).toEqual([COPY.importFailed]);
+    expect(busy).toEqual([true, false]);
+  });
+
+  it("stays the running import when the page dies meanwhile, until it has ended", async () => {
+    const { flow, notified, queued, busy, ended, finish } = await endingImport({
+      pending: async () => null,
+    });
+    await flow.processGone(false);
+    expect(flow.active()).toBe(true);
+    finish();
+    await ended;
+    expect(flow.active()).toBe(false);
+    expect(busy).toEqual([true, false]);
+    expect(notified).toEqual([COPY.importFailed]);
+    expect(queued).toEqual([]);
+  });
+
+  it("is not told a second time while a dead page's import is being dropped", async () => {
+    let finish: () => void = () => undefined;
+    const discarding = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const { flow, notified, queued } = setup({
+      pending: async () => null,
+      discardPending: () => discarding,
+    });
+    await flow.pick();
+    const waiting = flow.waiting();
+    const gone = flow.processGone(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    if (waiting) await Promise.race([flow.copyGone(waiting), Promise.resolve()]);
+    finish();
+    await gone;
+    expect(waiting).not.toBeNull();
+    expect(notified).toEqual([]);
+    expect(queued).toEqual([COPY.importFailed]);
+  });
+
+  it("touches nothing of the import that came after the one it was asked about", async () => {
+    const discardPending = vi.fn(async () => undefined);
+    const { flow, notified } = setup({ discardPending });
+    await flow.pick();
+    const first = flow.waiting();
+    await flow.fail();
+    await flow.pick();
+    if (first) await flow.copyGone(first);
+    expect(first).not.toBeNull();
+    expect(notified).toEqual([COPY.importFailed]); // the first one's
+    expect(discardPending).not.toHaveBeenCalled();
+    expect(flow.active()).toBe(true);
+  });
+});
 
 describe("a share that waits while a pick starts", () => {
   it("queues the share when the user confirms, then asks again after the pick ends", async () => {
@@ -1177,7 +1297,7 @@ describe("one file shared twice", () => {
     await t.tick();
     await t.share("b.zip");
 
-    await t.flow.processGone();
+    await t.flow.processGone(false);
     expect(t.released).toEqual([]);
 
     held.open();
@@ -1209,5 +1329,101 @@ describe("one file shared twice", () => {
     t.answers[1]?.(true);
     await Promise.all([ended, second]);
     expect(t.begun).toEqual(["a.zip", "c.zip"]);
+  });
+});
+
+describe("a backup with damaged tiles, over the real fog store", () => {
+  const SOURCES = {
+    "file:///cache/saved.zip": new Uint8Array([1]),
+    "file:///cache/a.zip": new Uint8Array([2]),
+  };
+
+  async function damagedImport(savedBefore: boolean) {
+    const fs = createMemoryFileStore({ sources: SOURCES });
+    let clock = 0;
+    const store = createFogStore(fs, {
+      sha256Hex: async (b) => String(b[0]).repeat(64),
+      now: () => ++clock,
+    });
+    if (savedBefore) {
+      await store.beginImport({ uri: "file:///cache/saved.zip", name: "saved.zip" }, "picker");
+      await store.promotePending();
+    }
+    const h = setup(store);
+    await h.flow.pick();
+    const before = h.remounts();
+    const verdict = (corrupt: number) =>
+      h.flow.loaded({ ...LOADED_OK, fingerprint: "2".repeat(64), corrupt });
+    return { ...h, fs, store, before, verdict };
+  }
+
+  it.each([
+    [
+      1,
+      "That backup is damaged: 1 of its fog tiles couldn't be read. Your saved fog is unchanged.",
+    ],
+    [
+      3,
+      "That backup is damaged: 3 of its fog tiles couldn't be read. Your saved fog is unchanged.",
+    ],
+  ])("keeps the saved copy and says so once (%i damaged)", async (corrupt, text) => {
+    const h = await damagedImport(true);
+
+    await h.verdict(corrupt);
+
+    expect((await h.store.current())?.name).toBe("saved.zip");
+    expect(await h.store.pending()).toBeNull();
+    expect(h.queued).toEqual([text]);
+    expect(h.notified).toEqual([]);
+    expect(h.remounts()).toBe(h.before + 1);
+    expect(h.flow.active()).toBe(false);
+    expect(h.busy.at(-1)).toBe(false);
+  });
+
+  it("keeps the good tiles when nothing is saved", async () => {
+    const h = await damagedImport(false);
+
+    await h.verdict(1);
+
+    expect((await h.store.current())?.name).toBe("a.zip");
+    expect(h.queued).toEqual([]);
+    expect(h.remounts()).toBe(h.before);
+    expect(h.busy.at(-1)).toBe(false);
+  });
+
+  it("does not replace the saved copy when the store cannot say there is one", async () => {
+    const h = await damagedImport(true);
+    const { readText } = h.fs;
+    // The pointer is read by the question; the discard after it reads pending.json and the pointer again.
+    let failures = 1;
+    h.fs.readText = async (name) => {
+      if (name.startsWith("current-") && failures-- > 0) throw new Error("disk at /data/user/0");
+      return readText(name);
+    };
+
+    await h.verdict(1);
+
+    expect((await h.store.current())?.name).toBe("saved.zip");
+    expect(await h.store.pending()).toBeNull();
+    expect(h.queued).toHaveLength(1);
+    onlyNamesLogged();
+  });
+
+  it("keeps the saved copy, and says so once, when the damaged one cannot be dropped", async () => {
+    const h = await damagedImport(true);
+    const { remove } = h.fs;
+    h.fs.remove = async (name) => {
+      if (name === "pending.json") throw new Error("disk at /data/user/0");
+      return remove(name);
+    };
+
+    await h.verdict(1);
+
+    expect((await h.store.current())?.name).toBe("saved.zip");
+    expect(h.notified).toEqual([COPY.importFailed]);
+    expect(h.queued).toEqual([]);
+    expect(h.remounts()).toBe(h.before);
+    expect(h.busy.at(-1)).toBe(false);
+    onlyNamesLogged();
   });
 });

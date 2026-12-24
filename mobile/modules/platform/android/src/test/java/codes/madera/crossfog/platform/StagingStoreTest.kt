@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -196,6 +197,80 @@ class StagingStoreTest {
     File(dir, "notes.bin").writeBytes(byteArrayOf(1))
     File(dir, "$b.tmp").writeBytes(byteArrayOf(1))
     assertEquals(listOf(a), s.list())
+  }
+
+  private fun assertNotListed(s: StagingStore) {
+    for (listing in listOf(s::list, s::listOldestFirst)) {
+      val failure = assertThrows(IOException::class.java) { listing() }
+      assertFalse("names a path", failure.message!!.contains(tmp.root.name))
+    }
+  }
+
+  @Test
+  fun aFileWhereTheDirectoryBelongsIsNotAnEmptyStore() {
+    dir.writeText("x")
+    assertNotListed(store())
+  }
+
+  // Whether the directory is there cannot be asked either, which must not read as "not there".
+  @Test
+  fun aDirectoryUnderAParentThatCannotBeSearchedIsNotAnEmptyStore() {
+    val parent = tmp.newFolder("parent")
+    val s = StagingStore(File(parent, "staging"), key, StoreKind.STAGING, {})
+    s.stage(a, byteArrayOf(1))
+    check(parent.setExecutable(false))
+    try {
+      assertNotListed(s)
+    } finally {
+      parent.setExecutable(true)
+    }
+  }
+
+  // "Could not find out" must not read as "not there": a set-aside or a release would report success with the file
+  // still there.
+  @Test
+  fun anItemThatCannotBeLookedUpThrowsFromEveryCallThatAsksForIt() {
+    assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+    val parent = tmp.newFolder("parent")
+    val s = StagingStore(File(parent, "staging"), key, StoreKind.STAGING, {})
+    s.stage(a, byteArrayOf(1))
+    s.setAside(a)
+    s.stage(a, byteArrayOf(2))
+    val calls = mapOf<String, () -> Unit>(
+      "holds" to { s.holds(a) },
+      "read" to { s.read(a) },
+      "readAside" to { s.readAside(a) },
+      "setAside" to { s.setAside(a) },
+      "release" to { s.release(a) },
+    )
+    check(parent.setExecutable(false))
+    val failures = try {
+      calls.mapValues { (_, call) -> runCatching(call).exceptionOrNull() }
+    } finally {
+      parent.setExecutable(true)
+    }
+    assertEquals("returned normally", emptySet<String>(), failures.filterValues { it == null }.keys)
+    for ((name, failure) in failures) {
+      assertEquals(name, IOException::class.java, failure!!.javaClass)
+      assertFalse("$name names a path", failure.message!!.contains(tmp.root.name))
+    }
+    assertArrayEquals(byteArrayOf(2), s.read(a))
+  }
+
+  // The folder stops being searchable once the item has moved, so only the temporary file cannot be looked up.
+  @Test
+  fun aTemporaryFileThatCannotBeLookedUpMakesASetAsideThrow() {
+    assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+    store().stage(a, byteArrayOf(1))
+    File(dir, "$a.tmp").writeText("x")
+    val s = store(syncDir = { if (it == dir) check(dir.setExecutable(false)) })
+    val failure = try {
+      runCatching { s.setAside(a) }.exceptionOrNull()
+    } finally {
+      dir.setExecutable(true)
+    }
+    assertEquals("cannot tell whether a staged file is there", failure?.message)
+    assertTrue(File(dir, "aside/$a.bin").isFile)
   }
 
   @Test

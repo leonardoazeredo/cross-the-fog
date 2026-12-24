@@ -23,6 +23,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import codes.madera.crossfog.watch.presentation.design.theme.GlanceMapTheme
@@ -53,7 +54,9 @@ class RecordingDashboardLifecycleTest {
         composeRule.mainClock.autoAdvance = false
 
         composeRule.runOnIdle { expanded = true }
-        composeRule.mainClock.advanceTimeBy(100L)
+        // Closing early in the fade-in replaces its tween with a spring of about 190 ms, which is the
+        // exit tested here. The close comes at 500 ms and the check 100 ms later, while that spring runs.
+        composeRule.mainClock.advanceTimeBy(500L)
         composeRule.runOnIdle { expanded = false }
         composeRule.mainClock.advanceTimeBy(100L)
 
@@ -95,7 +98,7 @@ class RecordingDashboardLifecycleTest {
         composeRule.onNode(isEditable()).assertTextEquals("Morning hike")
         composeRule.onAllNodesWithText("Save")[0].performClick()
         composeRule.onNodeWithText("Morning hike").assertIsDisplayed()
-        composeRule.onNodeWithText("Save").performClick()
+        composeRule.onNodeWithText("Save").performScrollTo().performClick()
 
         assertEquals("Morning hike", savedTitle)
     }

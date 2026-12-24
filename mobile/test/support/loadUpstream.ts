@@ -10,7 +10,7 @@ export interface UpstreamFogMap {
 }
 
 export interface UpstreamApi {
-  unzip(zip: Uint8Array): Array<{ name: string; data: Uint8Array }>;
+  unzip(zip: Uint8Array): Array<{ name: string; data: Uint8Array | null }>;
   newFogMap(): UpstreamFogMap;
   parseTileId(name: string): number | null;
   tileName(id: number): string;
@@ -68,7 +68,7 @@ export function loadZipLikeDefog(zip: Uint8Array): {
   for (const ent of entries) {
     const base = ent.name.split(/[\\/]/).pop() ?? "";
     try {
-      if (fogMap.addTile(base, fflate.unzlibSync(ent.data))) tiles++;
+      if (ent.data && fogMap.addTile(base, fflate.unzlibSync(ent.data))) tiles++;
     } catch {}
   }
   return { tiles, fogMap };

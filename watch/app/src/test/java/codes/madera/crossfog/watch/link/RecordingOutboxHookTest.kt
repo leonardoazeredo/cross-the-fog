@@ -256,9 +256,9 @@ class RecordingOutboxHookTest {
         outboxDir.writeText("in the way")
         val box = box()
         assertFalse(hook({ box }).save())
-        assertEquals(1, logs.size)
-        assertFalse(logs.single().contains("gpx"))
-        assertFalse(logs.single().contains("outbox"))
+        // The write, then the question whether the walk got through: under a file in the way neither can be answered.
+        assertEquals(2, logs.size)
+        assertFalse(logs.any { it.contains("gpx") || it.contains("outbox") })
     }
 
     @Test

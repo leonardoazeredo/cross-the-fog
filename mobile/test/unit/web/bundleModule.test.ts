@@ -1,17 +1,26 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import vm from "node:vm";
 import { inflateSync, unzlibSync, zipSync } from "fflate";
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { bundleModule } from "../../../scripts/web/bundleModule.js";
 import { BuildError } from "../../../scripts/web/transform.js";
 
 const APP_SRC = join(import.meta.dirname, "../../../../app/src");
 
+// Not os.tmpdir(): esbuild lists every folder above an input, and the per-user temp folder can hold enough
+// entries to make each build take seconds.
+const TMP = "/tmp";
+const trees: string[] = [];
+
+afterEach(() => {
+  for (const dir of trees.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
 function tree(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "bundle-module-"));
+  const dir = mkdtempSync(join(TMP, "bundle-module-"));
+  trees.push(dir);
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(join(dir, name, ".."), { recursive: true });
     writeFileSync(join(dir, name), text);

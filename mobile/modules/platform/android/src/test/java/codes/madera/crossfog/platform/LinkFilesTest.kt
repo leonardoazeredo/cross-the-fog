@@ -9,15 +9,42 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+
+/** Runs [block] while nothing in [folder] can be looked up. */
+internal fun whileNotSearchable(folder: File, block: () -> Unit) {
+  assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+  check(folder.setExecutable(false))
+  try {
+    block()
+  } finally {
+    folder.setExecutable(true)
+  }
+}
 
 class LinkFilesTest {
   @get:Rule val tmp = TemporaryFolder()
 
   private val dir get() = File(tmp.root, "link")
   private val pin = ByteArray(32) { (it + 1).toByte() }
+
+  @Test
+  fun aPinThatCannotBeReadIsNotNoPin() {
+    // A folder in its place is there and gives no bytes, whoever runs the test.
+    File(dir, StoredNames.LINK_PIN_FILE).mkdirs()
+    assertThrows(IOException::class.java) { FilePinStore(dir, {}).get() }
+  }
+
+  @Test
+  fun aPinThatCannotBeLookedUpIsNotNoPin() {
+    val store = FilePinStore(dir, {})
+    store.put(pin)
+    whileNotSearchable(dir) { assertThrows(IOException::class.java) { store.get() } }
+    assertArrayEquals(pin, store.get())
+  }
 
   @Test
   fun aPinReadsBackAfterItWasPut() {
@@ -224,5 +251,31 @@ class LinkFilesTest {
     val counts = SetAsideCounts(dir, { throw IOException("sync") })
     counts.set(first, 3)
     assertEquals(3, counts.of(first))
+  }
+
+  @Test
+  fun clearingAPinThatCannotBeLookedUpThrows() {
+    val store = FilePinStore(dir, {})
+    store.put(pin)
+    whileNotSearchable(dir) { assertThrows(IOException::class.java) { store.clear() } }
+    assertArrayEquals(pin, store.get())
+  }
+
+  @Test
+  fun clearingAPinWhoseFolderCannotBeLookedUpThrows() {
+    val parent = File(tmp.root, "parent")
+    val store = FilePinStore(File(parent, "link"), {})
+    store.put(pin)
+    whileNotSearchable(parent) { assertThrows(IOException::class.java) { store.clear() } }
+    assertArrayEquals(pin, store.get())
+  }
+
+  @Test
+  fun aCountThatCouldNotBeLookedUpIsStillClearedFromTheFile() {
+    SetAsideCounts(dir, {}).set(first, 3)
+    val counts = SetAsideCounts(dir, {})
+    whileNotSearchable(dir) { assertEquals(0, counts.of(first)) }
+    assertEquals(0, counts.clear(first))
+    assertEquals(0, SetAsideCounts(dir, {}).of(first))
   }
 }

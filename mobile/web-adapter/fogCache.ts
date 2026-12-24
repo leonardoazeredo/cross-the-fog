@@ -25,6 +25,12 @@ interface CachedReveal extends RevealStamp {
   cells: ArrayBuffer;
 }
 
+// The page sends `ready` only once the open has ended, and asks the phone for the bytes only once the read of its
+// cached copy has, so a store that never answers either would leave an import waiting for good. The same wait as
+// TileStore's (app/src/tileStore.ts): well past what a healthy read of a large copy needs, since giving up on a slow
+// one costs sending it all over the bridge again.
+const LIMIT_MS = 10_000;
+
 const DB_NAME = "crossfog";
 const STORE = "copies";
 const REVEALS = "reveals";
@@ -45,17 +51,27 @@ function openDb(idb: IDBFactory): Promise<IDBDatabase> {
         db.createObjectStore(REVEALS);
       }
     };
-    let blocked = false;
+    let gaveUp = false;
+    const timer = setTimeout(() => {
+      gaveUp = true;
+      console.warn("crossfog: fog cache not opened (timeout)");
+      reject(new Error("timeout"));
+    }, LIMIT_MS);
     req.onsuccess = () => {
-      // The holder closed after we gave up: nobody will use this connection, and it would block the next upgrade.
-      if (blocked) req.result.close();
+      clearTimeout(timer);
+      // It opened after we gave up: nobody will use this connection, and it would block the next upgrade.
+      if (gaveUp) req.result.close();
       else resolve(req.result);
     };
-    req.onerror = () => reject(req.error);
+    req.onerror = () => {
+      clearTimeout(timer);
+      reject(req.error);
+    };
     // Another connection to the old version stays open: the upgrade would wait for it, and `ready` with it,
     // so the page runs without the cache instead.
     req.onblocked = () => {
-      blocked = true;
+      clearTimeout(timer);
+      gaveUp = true;
       reject(new Error("blocked"));
     };
   });
@@ -64,24 +80,34 @@ function openDb(idb: IDBFactory): Promise<IDBDatabase> {
 // Every call resolves to `fallback` on a throw, an error or an abort (a full disk aborts at commit and
 // fires onabort, not onerror), so a broken store never stalls the history sync that awaits it.
 // The failure is logged once, by error name only: a message can carry the key or a file name.
+// With `limitMs` a call that has not answered by then fails as "timeout"; `over()` tells a late answer so.
 function run<T>(
   fallback: T,
-  body: (done: (value: T) => void, fail: (err?: unknown) => void) => void,
+  body: (done: (value: T) => void, fail: (err?: unknown) => void, over: () => boolean) => void,
+  limitMs?: number,
 ): Promise<T> {
   return new Promise((resolve) => {
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const fail = (err?: unknown) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       const name = (err as { name?: unknown } | null)?.name;
       console.warn(`crossfog: fog cache failed (${typeof name === "string" ? name : "unknown"})`);
       resolve(fallback);
     };
+    if (limitMs !== undefined) timer = setTimeout(() => fail({ name: "timeout" }), limitMs);
     try {
-      body((value) => {
-        settled = true;
-        resolve(value);
-      }, fail);
+      body(
+        (value) => {
+          settled = true;
+          clearTimeout(timer);
+          resolve(value);
+        },
+        fail,
+        () => settled,
+      );
     } catch (err) {
       fail(err);
     }
@@ -130,26 +156,32 @@ export async function openFogCache(
 
   return {
     get(fingerprint) {
-      return run<Uint8Array | null>(null, (done, fail) => {
-        const tx = db.transaction(STORE, "readonly");
-        const req = tx.objectStore(STORE).get(fingerprint);
-        req.onsuccess = guarded(fail, () => {
-          const raw = req.result as Uint8Array | undefined;
-          if (raw == null) {
-            done(null);
-            return;
-          }
-          // Normalize to a detached, plain Uint8Array: fake-indexeddb returns Node.js Buffer
-          // values, which fail strict equality checks (e.g. toEqual in tests) because Buffer
-          // and Uint8Array have different constructors despite Buffer being a subclass.
-          // A plain copy also avoids returning a view over an engine-internal backing store.
-          const copy = new Uint8Array(raw.length);
-          copy.set(raw);
-          done(copy);
-        });
-        req.onerror = () => fail(req.error);
-        tx.onabort = () => fail(tx.error);
-      });
+      return run<Uint8Array | null>(
+        null,
+        (done, fail, over) => {
+          const tx = db.transaction(STORE, "readonly");
+          const req = tx.objectStore(STORE).get(fingerprint);
+          req.onsuccess = guarded(fail, () => {
+            // The bytes are on their way over the bridge by now, and a second copy of them could use up the memory.
+            if (over()) return;
+            const raw = req.result as Uint8Array | undefined;
+            if (raw == null) {
+              done(null);
+              return;
+            }
+            // Normalize to a detached, plain Uint8Array: fake-indexeddb returns Node.js Buffer
+            // values, which fail strict equality checks (e.g. toEqual in tests) because Buffer
+            // and Uint8Array have different constructors despite Buffer being a subclass.
+            // A plain copy also avoids returning a view over an engine-internal backing store.
+            const copy = new Uint8Array(raw.length);
+            copy.set(raw);
+            done(copy);
+          });
+          req.onerror = () => fail(req.error);
+          tx.onabort = () => fail(tx.error);
+        },
+        LIMIT_MS,
+      );
     },
 
     putOnly(fingerprint, bytes) {

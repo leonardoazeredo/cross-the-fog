@@ -14,6 +14,9 @@ const native = {
   copyFromUri: vi.fn(),
   databaseFileIsShort: vi.fn(),
   status: vi.fn(),
+  pair: vi.fn(),
+  cancelPair: vi.fn(),
+  unpair: vi.fn(),
   pendingActivities: vi.fn(),
   readActivity: vi.fn(),
   release: vi.fn(),
@@ -36,6 +39,9 @@ const {
   KeyLostError,
   KeyUnavailableError,
   linkStatus,
+  pairWatch,
+  cancelPairWatch,
+  unpairWatch,
   pendingActivities,
   readActivity,
   releaseActivity,
@@ -168,6 +174,22 @@ describe("staging and outbox calls", () => {
     expect(native.readActivity).toHaveBeenCalledWith("a");
     expect(native.release).toHaveBeenCalledWith("a");
     expect(native.queueRoute).toHaveBeenCalledWith("{}");
+  });
+
+  it("forwards each pairing call to its own native function, a refusal unchanged", async () => {
+    const refusal = Object.assign(new Error("the pairing failed"), { code: "ERR_PAIR_FAILED" });
+    native.pair.mockResolvedValueOnce(undefined).mockRejectedValueOnce(refusal);
+    native.cancelPair.mockResolvedValue(undefined);
+    native.unpair.mockResolvedValue(undefined);
+    await pairWatch("code");
+    expect(native.pair).toHaveBeenCalledExactlyOnceWith("code");
+    await expect(pairWatch("code")).rejects.toBe(refusal);
+    expect(native.cancelPair).not.toHaveBeenCalled();
+    await cancelPairWatch();
+    expect(native.cancelPair).toHaveBeenCalledExactlyOnceWith();
+    expect(native.unpair).not.toHaveBeenCalled();
+    await unpairWatch();
+    expect(native.unpair).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("subscribes through addListener and unsubscribes through the subscription", () => {

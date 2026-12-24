@@ -19,6 +19,41 @@ export type LinkStatus = z.infer<typeof linkStatusSchema>;
 export type PendingActivity = z.infer<typeof pendingActivitySchema>;
 export type ActivityOffer = z.infer<typeof activityOfferSchema>;
 
+/**
+ * Why a pairing failed. After `cancelled`, `timeout` and `failed` the watch may trust this phone all the same;
+ * pairing again settles it.
+ */
+export type PairFailure =
+  | "no-transport"
+  | "invalid-qr"
+  | "busy"
+  | "unreachable"
+  | "refused"
+  | "wrong-watch"
+  | "timeout"
+  | "cancelled"
+  | "failed";
+
+const PAIR_TEXT: Record<PairFailure, string> = {
+  "no-transport": "no transport",
+  "invalid-qr": "invalid pairing code",
+  busy: "a pairing is running",
+  unreachable: "the watch cannot be reached",
+  refused: "the watch refused the code",
+  "wrong-watch": "not the watch of this code",
+  timeout: "the watch did not answer in time",
+  cancelled: "the pairing was cancelled",
+  failed: "pairing failed",
+};
+
+/** A failed pairing. The text is fixed and not for the user: neither the scanned code nor the native message is repeated. */
+export class PairError extends Error {
+  override name = "PairError";
+  constructor(readonly reason: PairFailure) {
+    super(PAIR_TEXT[reason]);
+  }
+}
+
 export interface WatchLinkEvents {
   activityStaged: { activityId: string };
   linkStatus: LinkStatus;
@@ -29,9 +64,26 @@ export interface WatchLinkEvents {
 }
 
 export interface WatchLink {
-  /** Rejects with a `PairError` (`no-transport` while no radio adapter exists). Never resolves for a link that is not paired. */
+  /**
+   * Resolves once this phone has stored the watch's key; rejects with a `PairError`, `no-transport` for a code that asks
+   * for Bluetooth, which the phone does not speak yet.
+   *
+   * A page reload does not end it. The new page hears `linkStatus` if the pairing got as far as storing the key; one that
+   * fails before that does not announce its end, so do not wait for an event. A `linkStatus` that says not paired can come
+   * at its start: this phone's own key was gone, so the old pairing was cleared.
+   *
+   * An `unpair` in the last moment, while that `linkStatus` goes out, comes too late for the answer: `pair` resolves
+   * although the link is unpaired. The last `linkStatus` is right.
+   */
   pair(qrPayload: string): Promise<void>;
-  /** Forgets the paired watch; a link that is not paired stays so. */
+  /**
+   * Ends the pairing that runs, if any: its `pair` rejects with `cancelled`, unless this phone had begun to store the
+   * watch's key or the pairing had failed already; then it answers that. Does nothing when none has begun. Resolves
+   * before the pairing has ended, so a new `pair` can still reject with `busy` for some seconds; wait for the first
+   * `pair` to settle.
+   */
+  cancelPair(): Promise<void>;
+  /** Forgets the paired watch and ends a pairing that runs; a link that is not paired stays so. */
   unpair(): Promise<void>;
   status(): Promise<LinkStatus>;
   /** Persists the route on the phone, across the app closing, until the watch confirms it with `routeSaved`. Nothing delivers it yet. */
@@ -48,9 +100,10 @@ export interface WatchLink {
   /** Only after the activity is committed to the phone's activity store. A well-formed id that is not staged is a no-op; a malformed id rejects. */
   release(id: string): Promise<void>;
   /**
-   * Removes the queued routes that can never be opened (sealed before a lost staging alias) and returns
+   * Removes the queued routes that do not open (sealed before a lost staging alias, say), parse or match
+   * their file name, and those whose file cannot be read or looked up now, even if it might be later. Returns
    * how many it removed: the user sends them again. With an unusable staging entry nothing is known to
-   * be lost, so it keeps every route and returns 0.
+   * be lost, so it keeps every route and returns 0. Rejects when the queue cannot be listed.
    */
   discardUnreadableRoutes(): Promise<number>;
   /** Returns the function that removes the listener. */
