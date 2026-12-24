@@ -328,6 +328,7 @@
     const finish = () => {
       end();
       unsuppress();
+      this._emitWps(); // the list was filled at the grab, with the place the line was held
       this._recalc();
     };
     this._abortGrab = () => {

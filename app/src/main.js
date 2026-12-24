@@ -196,13 +196,18 @@
   const loadStatus = $("loadStatus");
   const setLoad = (m) => { loadStatus.textContent = m; };
   const decodeEnv = { fogMap, inflate: (bytes) => pako.inflate(bytes), parseTileId: FogParser.parseTileId, tileName: FogWriter.tileName };
-  // how many tile files of the latest import could not be decoded: the phone adapter reads it once the import is done
-  const importStats = { corrupt: 0 };
+  // how many tile files of the latest import could not be decoded, and what stopped it if something other than the
+  // files did: the phone adapter reads both once the import is done
+  const importStats = { corrupt: 0, failed: "" };
+  const importFailure = (e) => (e instanceof RangeError ? "memory" : "unknown");
   // classes and the count only: a tile's name, or the parser's message, would say which ground the person has been to
   const warnDamaged = (t) => { if (t.corrupt) console.warn("[import] tiles could not be read (damaged files):", t.corrupt, [...t.classes].join(",")); };
   function finishLoad() {
-    const b = fogMap.latLngBounds();
-    if (b) map.fitBounds(b, { padding: [20, 20] });
+    // the tiles are in the map by now, so a view that cannot move must not keep the fog from being drawn
+    try {
+      const b = fogMap.latLngBounds();
+      if (b) map.fitBounds(b, { padding: [20, 20] });
+    } catch (e) { console.warn("[import] map not moved:", (e && e.name) || typeof e); }
     setLoad(`${fogMap.tileCount} tiles loaded ✓`);
     fogChanged();
   }
@@ -211,12 +216,24 @@
     const t = ImportMessages.tally();
     let readErr = 0, i = 0;
     importStats.corrupt = 0;
-    for (const f of files) {
-      let buf;
-      try { buf = await f.arrayBuffer(); }
-      catch (e) { readErr++; continue; } // e.g. a cloud placeholder that isn't downloaded to the device
-      ImportMessages.decode(t, f.name, new Uint8Array(buf), decodeEnv);
-      if (++i % 50 === 0) setLoad(`Decoding… ${i}/${files.length}`);
+    importStats.failed = "";
+    try {
+      for (const f of files) {
+        let buf;
+        try { buf = await f.arrayBuffer(); }
+        catch (e) {
+          if (e instanceof RangeError) throw e;
+          readErr++; continue; // e.g. a cloud placeholder that isn't downloaded to the device
+        }
+        ImportMessages.decode(t, f.name, new Uint8Array(buf), decodeEnv);
+        if (++i % 50 === 0) setLoad(`Decoding… ${i}/${files.length}`);
+      }
+    } catch (e) {
+      importStats.failed = importFailure(e);
+      const kind = (e && e.name) || typeof e;
+      console.warn("import stopped:", importStats.failed, kind);
+      setLoad("Couldn't open that folder.");
+      return;
     }
     importStats.corrupt = t.corrupt;
     warnDamaged(t);
@@ -231,19 +248,30 @@
     if (!file) return;
     setLoad("Reading .zip…");
     importStats.corrupt = 0; // before the unzip, so a failed one leaves no count of an earlier load behind
+    importStats.failed = "";
     let entries;
     try { entries = FogZip.unzip(await file.arrayBuffer()); }
     catch (e) {
+      importStats.failed = importFailure(e);
       const kind = (e && e.name) || typeof e;
       console.warn("zip not opened:", kind);
       setLoad((e && ZIP_REFUSALS[e.reason]) || "Couldn't open that .zip.");
       return; }
     const t = ImportMessages.tally();
     let i = 0;
-    for (const ent of entries) {
-      const base = ent.name.split(/[\\/]/).pop(); // tile filenames live under Sync/ inside the zip (tolerate \ or /)
-      ImportMessages.decode(t, base, ent.data, decodeEnv);
-      if (++i % 200 === 0) setLoad(`Decoding… ${i}/${entries.length}`);
+    try {
+      for (const ent of entries) {
+        const base = ent.name.split(/[\\/]/).pop(); // tile filenames live under Sync/ inside the zip (tolerate \ or /)
+        ImportMessages.decode(t, base, ent.data, decodeEnv);
+        if (++i % 200 === 0) setLoad(`Decoding… ${i}/${entries.length}`);
+      }
+    } catch (e) {
+      // published before anything can yield: the phone's hook reads it in the task unzip queued
+      importStats.failed = importFailure(e);
+      const kind = (e && e.name) || typeof e;
+      console.warn("import stopped:", importStats.failed, kind);
+      setLoad("Couldn't open that .zip.");
+      return;
     }
     importStats.corrupt = t.corrupt;
     warnDamaged(t);
@@ -462,7 +490,7 @@
       const w = s.why || {};
       const pin = (i) => (suggest.mode === "loop" ? "The start" : i ? "B" : "A");
       const msg = s.reason === "streets-fetch" ? StreetMessages.describe(s.download, Date.now())
-        : s.reason === "no-street-data" ? "No streets were found around here."
+        : s.reason === "no-street-data" ? "No walkable streets were found around here."
         : s.reason === "off-network" ? `${pin(w.point)} is more than ${fmtDist(LocalRouter.SNAP_M / 1000)} from any walkable street. Move it closer to a street.`
         : s.reason === "one-way" ? "A and B are on the same street network, but one-way streets block every way between them."
         : s.reason === "no-path" ? `A and B sit on separate pieces of the street map${w.gap ? ` (about ${fmtDist(w.gap.m / 1000)} apart)` : ""}. Move a pin.`

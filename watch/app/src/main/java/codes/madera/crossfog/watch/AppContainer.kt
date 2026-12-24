@@ -165,7 +165,7 @@ class AppContainer(
                 onRecordingSaved = { fileName, gpx, sha256 ->
                     recordingOutboxHook.onSaved(fileName, gpx, sha256).also {
                         // Launched, so the save waits for no other walk. The user may have freed space since they
-                        // failed. Guarded: this is inside the save, which it must not fail.
+                        // failed. Guarded: a throw here would report a queued walk as not queued.
                         runCatching { coroutineScope.launch { retryUnqueuedWalks() } }
                             .onFailure { Log.w("WatchLink", "retry not started: ${it.javaClass.simpleName}") }
                     }

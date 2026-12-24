@@ -118,7 +118,7 @@ class MapFocusModeUiTest {
         launch()
         enterFocus()
         composeRule.onNodeWithContentDescription("Exit full screen", useUnmergedTree = true).assertWidthIsEqualTo(22.dp)
-        composeRule.waitUntil(timeoutMillis = 3_000) { !focus.exitHighlightVisible }
+        composeRule.mainClock.advanceTimeUntil(timeoutMillis = 3_000) { !focus.exitHighlightVisible }
         composeRule.waitForIdle()
         assertTrue(focus.mapFocusMode)
         composeRule.onNodeWithContentDescription("Exit full screen", useUnmergedTree = true).assertWidthIsEqualTo(18.dp)
@@ -178,7 +178,8 @@ class MapFocusModeUiTest {
         launch()
         enterFocus()
         composeRule.onNodeWithText("Full screen").assertIsDisplayed()
-        composeRule.waitUntil(timeoutMillis = 4_000) { !focus.hintVisible }
+        composeRule.mainClock.advanceTimeUntil(timeoutMillis = 4_000) { !focus.hintVisible }
+        composeRule.waitForIdle()
         assertTrue(focus.mapFocusMode)
         composeRule.onNodeWithContentDescription("Exit full screen").assertIsDisplayed().performClick()
         composeRule.onNodeWithContentDescription("Open shortcuts").performClick()
