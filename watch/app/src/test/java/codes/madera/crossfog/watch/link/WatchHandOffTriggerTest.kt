@@ -106,6 +106,23 @@ class WatchHandOffTriggerTest {
         assertAppOpens("no recording", true)
     }
 
+    /** The first look fails with a note left behind it. */
+    @Test
+    fun aWalkSavedDuringALookThatThrowsStartsAnAttempt() {
+        val gate = rig.gate()
+        rig.at["recording?"] = {
+            gate.hold()
+            error("nobody knows")
+        }
+        rig.handOff.appOpened()
+        gate.awaitArrival("the look")
+        rig.hasWifi = false
+        rig.handOff.walkSaved()
+        gate.open()
+        rig.awaitIdle()
+        assertEquals(1, attempts)
+    }
+
     // A trigger during an attempt.
 
     /** From the first step to the one before the session: the walk goes out in the session this attempt gets to. */
@@ -217,6 +234,7 @@ class WatchHandOffTriggerTest {
         rig.awaitIdle()
         assertEquals(2, attempts)
         assertTrue(rig.isQueued(ID_A))
+        assertTrue("the ledger heard of both ends", rig.ledgerTexts.last().contains("$ID_A 0 2 0"))
     }
 
     @Test

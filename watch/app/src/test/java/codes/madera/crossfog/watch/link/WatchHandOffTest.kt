@@ -1,6 +1,7 @@
 package codes.madera.crossfog.watch.link
 
 import codes.madera.crossfog.link.CloseReason
+import codes.madera.crossfog.link.RouteOffer
 import codes.madera.crossfog.link.spkiHash
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -181,17 +182,20 @@ class WatchHandOffTest {
     fun aHostThatSaysNothingIsCutAsSoonAsItsHandshakeIsOver() {
         rig.close()
         rig = HandOffRig(tmp.newFolder(), config = PATIENT.copy(handshakeTimeoutMs = 50))
-        val silent = silentHost()
+        val greeted = CountDownLatch(1)
+        val silent =
+            TestHost {
+                it.getInputStream().read()
+                greeted.countDown()
+            }.also(opened::add)
         rig.address = silent.address
         rig.found += phone.address
         rig.walk(ID_A)
         rig.handOff.walkSaved()
-        eventually("the connection") { silent.accepted == 1 }
-        rig.awaitStep("start")
-        eventually("the timeout") {
-            clock.move(50)
-            rig.reasons.isNotEmpty()
-        }
+        greeted.within("the start of the handshake")
+        // Once, or it could be the phone's handshake that runs out.
+        clock.move(50)
+        eventually("the timeout") { rig.reasons.isNotEmpty() }
         assertEquals(CloseReason.TIMEOUT, rig.reasons.first().reason)
         eventually("the walk at the phone") { ID_A in phone.stored }
         phone.hangUp()
@@ -383,6 +387,44 @@ class WatchHandOffTest {
         assertEquals(emptyList<String>(), rig.ledgerTexts.toList())
     }
 
+    /**
+     * Who unpairs clears the pin and then stops; [held] is where the session is by then, always past its look at the
+     * pin.
+     */
+    private fun assertAnUnpairedSessionCarriesNothing(held: String) {
+        val route = RouteOffer(ID_C, "Route", "2026-11-16T10:00:00Z", "g".repeat(4_000))
+        phone.routes += route
+        rig.found += phone.address
+        rig.walk(ID_A)
+        val pin = rig.gate()
+        rig.at["pin"] = {
+            // The phone's hello and its route come in one read, so nothing is between them to stop the session.
+            if (held != "pin") rig.gather = route.gpx.length
+            pin.hold()
+        }
+        val session = if (held == "pin") pin else rig.holdAt(held).also { pin.open() }
+        rig.handOff.walkSaved()
+        session.awaitArrival("the session at $held")
+        rig.gather = 0
+        rig.link.pins.clear()
+        rig.handOff.stop()
+        session.open()
+        rig.awaitIdle()
+        assertEquals("walks sent", emptyList<String>(), phone.stored.toList())
+        assertEquals("a walk was read", 0, rig.count("read"))
+        assertEquals("routes saved", emptyList<String>(), rig.savedRoutes.toList())
+        assertEquals("the phone keeps it", listOf(route), phone.routes.toList())
+        assertEquals("addresses stored", emptyList<InetSocketAddress>(), rig.stored.toList())
+        assertEquals("nothing counts against the walk", emptyList<String>(), rig.ledgerTexts.toList())
+        assertEquals(listOf("-disc", "-multi", "-net", "-wake"), rig.steps.filter { it.startsWith("-") })
+    }
+
+    @Test
+    fun aStopEndsASessionThatHasLookedAtThePin() = assertAnUnpairedSessionCarriesNothing("pin")
+
+    @Test
+    fun aStopJustBeforeReadyLetsNothingInThatHadArrived() = assertAnUnpairedSessionCarriesNothing("before ready")
+
     @Test
     fun aStopWithNothingRunningDoesNothing() {
         rig.handOff.stop()
@@ -429,7 +471,7 @@ class WatchHandOffTest {
             stopped.within("the return of the stop")
             gate.open()
             rig.awaitIdle()
-            assertEquals(0, rig.dialled.size)
+            assertEquals("no socket is made", 0, rig.sockets.size)
             assertEquals(if (step == "await") 0 else 1, rig.count("+multi"))
         }
 }

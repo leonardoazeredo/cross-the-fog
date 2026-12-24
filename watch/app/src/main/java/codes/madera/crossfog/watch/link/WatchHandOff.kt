@@ -11,6 +11,8 @@ import codes.madera.crossfog.link.Identity
 import codes.madera.crossfog.link.LinkConfig
 import codes.madera.crossfog.link.LinkEvents
 import codes.madera.crossfog.link.PinStore
+import codes.madera.crossfog.link.RouteOffer
+import codes.madera.crossfog.link.SaveResult
 import codes.madera.crossfog.link.SecureSession
 import codes.madera.crossfog.link.SessionDriver
 import codes.madera.crossfog.link.Sessions
@@ -144,7 +146,8 @@ internal class WatchHandOff(
             while (true) {
                 val next = Attempt()
                 val kind = lock.withLock { takeNote(next) } ?: return
-                if (isDue(kind, previous)) next.run()
+                // Each by itself: a note left meanwhile must still be looked at.
+                guarded { if (isDue(kind, previous)) next.run() }
                 previous = next
             }
         } catch (t: Throwable) {
@@ -171,17 +174,12 @@ internal class WatchHandOff(
         kind: Trigger,
         previous: Attempt?,
     ): Boolean =
-        try {
-            when {
-                kind == Trigger.APP_OPENED && recording() -> false
-                // Left during an attempt. The walk itself is asked for, not the count, or a file that cannot be read
-                // would cost an attempt each time. A walk that always fails gets one more for each trigger and no loop.
-                previous != null && previous.remembers -> previous.reachedReady && link.outbox.next() != null
-                else -> kind == Trigger.WALK_SAVED || hasWaited()
-            }
-        } catch (t: Throwable) {
-            note(t)
-            false
+        when {
+            kind == Trigger.APP_OPENED && recording() -> false
+            // Left during an attempt. The walk itself is asked for, not the count, or a file that cannot be read
+            // would cost an attempt each time. A walk that always fails gets one more for each trigger and no loop.
+            previous != null && previous.remembers -> previous.reachedReady && link.outbox.next() != null
+            else -> kind == Trigger.WALK_SAVED || hasWaited()
         }
 
     private fun hasWaited(): Boolean {
@@ -224,8 +222,6 @@ internal class WatchHandOff(
                 if (known == null || !serve(network, known, identity) {}) search(network, known, identity)
             } catch (e: EndedException) {
                 // told to end, which is not news
-            } catch (t: Throwable) {
-                note(t)
             } finally {
                 releaseDownTo(0)
                 if (passedPairing) last = Ended(clock.nowMillis(), reachedReady)
@@ -354,7 +350,8 @@ internal class WatchHandOff(
         private val socket: Socket,
         identity: Identity,
     ) : LinkEvents by link.events,
-        ActivityOutbox by link.outbox {
+        ActivityOutbox by link.outbox,
+        WatchRouteStore {
         // These are read and written under the lock.
         var ready = false
         private var told = false
@@ -371,30 +368,25 @@ internal class WatchHandOff(
                 config,
                 log,
                 onEnd = { mark { over = true } },
-            ) { raw -> newSession(raw, identity, link.pins, link.routes, this, clock, config, this) }
+            ) { raw -> newSession(raw, identity, link.pins, this, this, clock, config, this) }
 
         /**
-         * Ends it from any thread. One that is not ready loses its socket too: the driver alone would wait for the end
-         * of a silent host's stream.
+         * Ends it from any thread. Who unpairs clears the pin and then stops, but the pin is read in the handshake
+         * only. So from here on no item is taken from the session or offered on it, whatever had arrived.
          */
         fun shut() {
-            val cut =
-                lock.withLock {
-                    told = true
-                    !ready
-                }
+            lock.withLock { told = true }
             driver.close()
-            if (cut) guarded(socket::close)
         }
 
         /**
-         * Waits for the driver's end, and says whether the session got ready. [onReady] is called here and not in the
-         * event, so that nothing in it can end the session.
+         * Waits for the driver's end, and says whether the session got ready and was not told to close before that was
+         * seen here. [onReady] is called here and not in the event, so that nothing in it can end the session.
          */
         fun awaitEnd(onReady: () -> Unit): Boolean {
             await { ready || closed || over }
-            val served = lock.withLock { ready }
-            // A host that never got ready has nothing to be told, and may be a silent one.
+            val served = lock.withLock { ready && !told }
+            // The driver alone would wait for the end of a silent host's stream, and a host not served is owed nothing.
             if (served) onReady() else guarded(socket::close)
             await { over }
             return served
@@ -412,9 +404,15 @@ internal class WatchHandOff(
 
         /**
          * Nothing for a session that is to close: it looks at the queue once more right after [ready], and a walk
-         * offered on a socket that is gone would count as one the phone did not confirm.
+         * offered then would hold up the end, and on a network that is gone count as one the phone did not confirm.
          */
         override fun next(): ActivityOffer? = if (lock.withLock { told }) null else link.outbox.next()
+
+        /** The phone keeps a route whose save throws, and sends it again. */
+        override fun save(offer: RouteOffer): SaveResult {
+            if (lock.withLock { told }) throw IOException("the session is over")
+            return link.routes.save(offer)
+        }
 
         private inline fun mark(what: () -> Unit) =
             lock.withLock {

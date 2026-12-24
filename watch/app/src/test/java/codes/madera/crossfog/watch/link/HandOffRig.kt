@@ -24,7 +24,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.ConnectException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -299,6 +301,9 @@ internal class HandOffRig(
     val found = CopyOnWriteArrayList<InetSocketAddress>()
     val refusing = CopyOnWriteArrayList<InetSocketAddress>()
 
+    /** A read waits until so many bytes are there, so that what the phone wrote in pieces arrives as one. */
+    @Volatile var gather = 0
+
     /** Reads of a walk's file for which there is no memory. */
     @Volatile var unreadable = false
     private val faults = CopyOnWriteArrayList<String>()
@@ -382,7 +387,6 @@ internal class HandOffRig(
         override fun next(limitMs: Long): InetSocketAddress? {
             limits += "next" to limitMs
             step("next")
-            if (cancelled.count == 0L) return null
             if (found.isEmpty()) (clock as ManualClock).move(limitMs)
             return found.removeFirstOrNull()
         }
@@ -406,7 +410,19 @@ internal class HandOffRig(
             super.connect(endpoint, timeout)
         }
 
-        override fun getInputStream() = step("streams").let { super.getInputStream() }
+        override fun getInputStream(): InputStream {
+            step("streams")
+            return object : FilterInputStream(super.getInputStream()) {
+                override fun read(
+                    b: ByteArray,
+                    off: Int,
+                    len: Int,
+                ): Int {
+                    eventually("$gather bytes to read at once") { `in`.available() >= gather }
+                    return super.read(b, off, len)
+                }
+            }
+        }
 
         override fun close() {
             noted("close")
@@ -458,7 +474,12 @@ internal class HandOffRig(
                 ),
             pins =
                 object : PinStore by filePins {
-                    override fun get() = noted("pin").let { filePins.get() }
+                    override fun get(): ByteArray? {
+                        val pin = filePins.get()
+                        // The session's look at it, in the handshake. The status looks too.
+                        if (Thread.currentThread().name == "link-session") step("pin")
+                        return pin
+                    }
                 },
             identityPresent = {
                 step("key?")
