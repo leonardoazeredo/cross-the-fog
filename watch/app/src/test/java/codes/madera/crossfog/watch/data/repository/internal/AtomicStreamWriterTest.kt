@@ -10,6 +10,8 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.io.SyncFailedException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.security.MessageDigest
 
@@ -365,6 +367,108 @@ class AtomicStreamWriterTest {
 
             assertArrayEquals(valid, File(dir, "retry.map").readBytes())
         }
+
+    @Test
+    fun aMoveThatFailsLeavesNothingUnderAFreeName() =
+        runTest {
+            val dir = createTempDir()
+            val error = writeWithFailingMove(dir, keepPartialOnFailure = false)
+
+            assertEquals("Rename failed: FileSystemException", error?.message)
+            assertEquals(emptyList<String>(), dir.list()!!.toList())
+        }
+
+    @Test
+    fun aMoveThatFailsLeavesTheOlderFileWhole() =
+        runTest {
+            val dir = createTempDir()
+            val finalFile = File(dir, "sample.map").apply { writeText("known-good-map") }
+            val error = writeWithFailingMove(dir, keepPartialOnFailure = false)
+
+            assertTrue(error is IOException)
+            assertEquals("known-good-map", finalFile.readText())
+            assertFalse(File(dir, ".sample.map.part").exists())
+        }
+
+    @Test
+    fun aMoveThatFailsKeepsThePartialWhenAsked() =
+        runTest {
+            val dir = createTempDir()
+            val finalFile = File(dir, "sample.map").apply { writeText("known-good-map") }
+            writeWithFailingMove(dir, keepPartialOnFailure = true)
+
+            assertEquals("known-good-map", finalFile.readText())
+            assertEquals("replacement", File(dir, ".sample.map.part").readText())
+        }
+
+    @Test
+    fun aResumedWriteWhoseMoveFailsFollowsTheSameRules() =
+        runTest {
+            listOf(true, false).forEach { keep ->
+                val dir = createTempDir()
+                val finalFile = File(dir, "sample.map").apply { writeText("known-good-map") }
+                val partFile = File(dir, ".sample.map.part").apply { writeText("first-half-") }
+                val error = writeWithFailingMove(dir, keepPartialOnFailure = keep, resumeOffset = partFile.length())
+
+                assertTrue(error is IOException)
+                assertEquals("known-good-map", finalFile.readText())
+                assertEquals(if (keep) "first-half-replacement" else null, partFile.takeIf { it.exists() }?.readText())
+            }
+        }
+
+    @Test
+    fun aWriteReplacesAnOlderFile() =
+        runTest {
+            val dir = createTempDir()
+            File(dir, "sample.map").writeText("known-good-map")
+            AtomicStreamWriter.writeAtomic(dir, "sample.map", "replacement".byteInputStream(), onProgress = {})
+
+            assertEquals("replacement", File(dir, "sample.map").readText())
+            assertEquals(listOf("sample.map"), dir.list()!!.toList())
+        }
+
+    @Test
+    fun aSyncThatFailsIsLoggedByItsClassAndTheWriteGoesOn() =
+        runTest {
+            val dir = createTempDir()
+            val logs = mutableListOf<String>()
+            val disk =
+                AtomicStreamWriter.DiskSteps(
+                    sync = { throw SyncFailedException("sample.map") },
+                    log = { logs += it },
+                )
+            AtomicStreamWriter.writeAtomic(
+                dir = dir,
+                fileName = "sample.map",
+                inputStream = "payload".byteInputStream(),
+                onProgress = {},
+                options = AtomicStreamWriter.Options(disk = disk),
+            )
+
+            assertEquals("payload", File(dir, "sample.map").readText())
+            assertEquals(listOf("event=sync_failure error=SyncFailedException"), logs)
+        }
+
+    private suspend fun writeWithFailingMove(
+        dir: File,
+        keepPartialOnFailure: Boolean,
+        resumeOffset: Long = 0L,
+    ): Throwable? =
+        runCatching {
+            AtomicStreamWriter.writeAtomic(
+                dir = dir,
+                fileName = "sample.map",
+                inputStream = "replacement".byteInputStream(),
+                onProgress = {},
+                options =
+                    AtomicStreamWriter.Options(
+                        fsync = false,
+                        resumeOffset = resumeOffset,
+                        keepPartialOnFailure = keepPartialOnFailure,
+                        disk = AtomicStreamWriter.DiskSteps(move = { from, _ -> throw FileSystemException(from.path) }),
+                    ),
+            )
+        }.exceptionOrNull()
 
     private fun createTempDir(): File =
         Files.createTempDirectory("atomic-stream-writer-test").toFile().apply {
