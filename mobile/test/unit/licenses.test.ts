@@ -69,6 +69,10 @@ describe("the libraries that come through Gradle", () => {
   it("are listed among the packages, in order", () => {
     const listed = withGradleDependencies(parsePnpmLicenses(sample, plainManifest));
     expect(listed.map((d) => d.name)).toEqual([
+      "androidx.camera:camera-camera2",
+      "androidx.camera:camera-core",
+      "androidx.camera:camera-lifecycle",
+      "androidx.camera:camera-view",
       "com.google.zxing:core",
       "expo",
       "tslib",
@@ -83,5 +87,21 @@ describe("the libraries that come through Gradle", () => {
     expect(text).toContain("END OF TERMS AND CONDITIONS");
     expect(text).toContain("NOTICES FOR BARCODE4J");
     expect(read("app/about.tsx")).toContain("<LicenseBlock text={licenses.zxing} />");
+  });
+
+  it("ship the BSD notice of libyuv, which is compiled into camera-core", () => {
+    const text = read("licenses/libyuv-LICENSE.txt");
+    expect(text).toContain("The LibYuv Project Authors");
+    expect(text).toContain("Redistributions in binary form must reproduce");
+    expect(read("app/about.tsx")).toContain("<LicenseBlock text={licenses.libyuv} />");
+    const core = GRADLE_DEPENDENCIES.find((d) => d.name === "androidx.camera:camera-core");
+    expect(core?.license).toBe("Apache-2.0 AND BSD-3-Clause");
+  });
+
+  it("are named in About by the approved text", () => {
+    const about = read("app/about.tsx").replace(/\s+/g, " ");
+    expect(about).toContain(
+      '<Section title="CameraX and ZXing"> <Text style={styles.body}>The pairing QR is read with CameraX and ZXing.</Text>',
+    );
   });
 });

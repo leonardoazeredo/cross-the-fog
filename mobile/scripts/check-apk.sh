@@ -13,15 +13,26 @@ LLVM_READELF="$NDK_DIR/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-readelf"
 
 fail() { echo "FAIL $1"; exit 1; }
 
-# 1. Permissions — only android.permission.INTERNET is expected
-PERMS="$("$AAPT2" dump permissions "$APK")"
-EXTRA="$(echo "$PERMS" | grep 'android.permission\.' | grep -v 'android.permission.INTERNET' || true)"
-[[ -z "$EXTRA" ]] || fail "permissions (unexpected: $EXTRA)"
-echo "OK permissions"
+BADGING="$("$AAPT2" dump badging "$APK")"
+
+# 1. Permissions: exactly these two. androidx.core adds the one other name, the app's own receiver permission.
+APP_ID="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<<"$BADGING")"
+WANT="android.permission.CAMERA android.permission.INTERNET"
+PERMS="$("$AAPT2" dump permissions "$APK" | sed -n "s/^uses-permission[^:]*: name='\([^']*\)'.*/\1/p" |
+  { grep -vxF "$APP_ID.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" || true; } | LC_ALL=C sort -u | paste -sd ' ' -)"
+[[ "$PERMS" == "$WANT" ]] || fail "permissions (want: $WANT; found: $PERMS)"
+echo "OK permissions: $PERMS"
+
+# A camera feature that is required, by itself or because the permission implies it, hides the app in the Play
+# Store from devices without one.
+CAMERA_FEATURES="$(sed -n "s/^ *\(uses-[a-z-]*feature[a-z-]*: name='android\.hardware\.camera[^']*'\).*/\1/p" <<<"$BADGING" | LC_ALL=C sort -u)"
+WANT_FEATURES="uses-feature-not-required: name='android.hardware.camera'
+uses-feature-not-required: name='android.hardware.camera.autofocus'"
+[[ "$CAMERA_FEATURES" == "$WANT_FEATURES" ]] || fail "camera features (want: $WANT_FEATURES; found: $CAMERA_FEATURES)"
+echo "OK camera features not required: android.hardware.camera android.hardware.camera.autofocus"
 
 # 2. Target SDK must be 36
-BADGING="$("$AAPT2" dump badging "$APK")"
-echo "$BADGING" | grep -q "targetSdkVersion:'36'" || fail "targetSdk (want 36)"
+grep -q "targetSdkVersion:'36'" <<<"$BADGING" || fail "targetSdk (want 36)"
 echo "OK targetSdk"
 
 # 3. Zip alignment at 16 KB pages
