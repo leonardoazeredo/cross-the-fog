@@ -80,9 +80,9 @@ class Keys(
   }
 
   /**
-   * Which halves are present, with no read of the key: FRESH, LOST or (both present) EXISTING, which
-   * may still be unreadable. A caller that is about to read the key anyway uses this and asks
-   * `keyState()` only when that read fails, so a start unwraps the key once.
+   * Which halves are present, without unwrapping the database key: FRESH, LOST or (both present)
+   * EXISTING, which may still be unreadable. A caller that is about to read the key anyway uses
+   * this and asks `keyState()` only when that read fails, so a start unwraps the key once.
    *
    * A Keystore that fails counts as one that has its key, so beside the file it reads EXISTING and the read of the
    * key says what is wrong. On Android 10 and 11 that is not certain: `getKey` answers null there also when its lookup
