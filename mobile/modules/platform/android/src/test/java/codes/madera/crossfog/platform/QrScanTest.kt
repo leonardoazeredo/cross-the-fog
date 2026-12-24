@@ -264,4 +264,24 @@ class QrScanTest {
     scan.frame(frame)
     assertEquals(1, codes.size)
   }
+
+  @Test
+  fun aCodeWhoseReportThrowsIsReportedAgainAtTheNextFrame() {
+    var reports = 0
+    val scan = QrScan({ if (++reports == 1) throw IllegalStateException(longest) else codes += it }, { others++ }, { logged += it }) { longest }
+    repeat(3) { scan.frame(LumaFrame(ByteArray(1), 1, 1, 1)) }
+    assertEquals(2, reports)
+    assertTrue("the code, once", codes.size == 1 && codes[0] == longest)
+    assertTrue("the class and nothing else", logged == listOf("qr: IllegalStateException"))
+  }
+
+  @Test
+  fun anotherQrWhoseReportThrowsIsToldAtTheNextFrameAndTheScanGoesOn() {
+    val texts = ArrayDeque(listOf("another", "another", "another", longest))
+    val scan = QrScan({ codes += it }, { if (++others == 1) throw IllegalStateException("another") }, { logged += it }) { texts.removeFirst() }
+    repeat(4) { scan.frame(LumaFrame(ByteArray(1), 1, 1, 1)) }
+    assertEquals(2, others)
+    assertEquals(1, codes.size)
+    assertTrue("the class and nothing else", logged == listOf("qr: IllegalStateException"))
+  }
 }
