@@ -85,6 +85,7 @@ class LinkEmulatorRunTest {
       { KeystoreIdentity.exists(alias) },
       load = { KeystoreIdentity.load(alias) },
       make = { KeystoreIdentity.loadOrCreate(alias) },
+      replace = { KeystoreIdentity.replace(alias) },
     )
     val thrown = CopyOnWriteArrayList<String>()
     val said = CopyOnWriteArrayList<Any?>()

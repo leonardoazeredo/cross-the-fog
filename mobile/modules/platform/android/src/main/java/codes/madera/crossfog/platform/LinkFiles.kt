@@ -31,14 +31,15 @@ internal fun writeFileAtomically(dir: File, name: String, bytes: ByteArray, sync
 /**
  * The one peer this end trusts, as the key hash pairing stored. The hash identifies a public key and
  * is no secret, so the file is plain; a file that is not exactly one hash reads as no pin, which is
- * the safe reading (nothing is trusted).
+ * the safe reading (nothing is trusted). One that cannot be looked up throws and is not "no pin": with no pin a pairing
+ * may replace this phone's key.
  */
 internal class FilePinStore(private val dir: File, private val syncDir: (File) -> Unit) : PinStore {
   private val file get() = File(dir, StoredNames.LINK_PIN_FILE)
 
   @Synchronized
   override fun get(): ByteArray? {
-    if (!file.isFile) return null
+    if (Files.notExists(file.toPath())) return null
     val bytes = file.readBytes()
     return if (bytes.size == Spki.HASH_BYTES) bytes else null
   }
