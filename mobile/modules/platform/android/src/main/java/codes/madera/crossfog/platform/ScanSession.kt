@@ -3,6 +3,8 @@ package codes.madera.crossfog.platform
 import androidx.camera.core.CameraState
 import androidx.camera.core.CameraState.ErrorType
 import androidx.camera.core.CameraState.Type
+import androidx.camera.core.ImageProxy
+import java.util.concurrent.ExecutionException
 
 /** How long the camera may take to open. A guess; CameraX itself mostly stops trying after as long. */
 private const val OPEN_WITHIN_MS = 10_000L
@@ -11,7 +13,7 @@ private const val OPEN_WITHIN_MS = 10_000L
  * One camera view's scan as the main thread sees it. It ends once: with a code, with a camera that failed or with
  * [stop]. The end gives back what the view took before it is told, and nothing is told after it.
  *
- * All but [frame] is for the main thread. [QrScan] reports on the analysis thread and holds its monitor meanwhile, for
+ * All but [image] and [frame] is for the main thread. [QrScan] reports on the analysis thread and holds its monitor meanwhile, for
  * which a stop waits, so a report from there is only posted. The view may stop before the post has run, which is why
  * each post looks again.
  *
@@ -28,6 +30,10 @@ internal class ScanSession(
   read: (LumaFrame) -> String? = ::readQr,
 ) {
   private val scan: QrScan = QrScan(::postCode, ::postOther, log, read)
+
+  /** The brightness of the image that is read. Only the analysis thread uses it. */
+  private var bytes = ByteArray(0)
+
   private var inFront = false
 
   /** The wait for the camera to open; another object for each wait. */
@@ -55,7 +61,19 @@ internal class ScanSession(
 
   /** Notes how a thing is given back; before it is taken, since taking it can fail halfway. */
   fun willTake(giveBack: () -> Unit) {
+    check(!isOver)
     undo += giveBack
+  }
+
+  /** On the analysis thread. CameraX hands on no other image until this one is closed. */
+  fun image(image: ImageProxy) = image.use {
+    frame {
+      val plane = it.planes[0]
+      val buffer = plane.buffer
+      if (bytes.size != buffer.remaining()) bytes = ByteArray(buffer.remaining())
+      buffer.get(bytes)
+      LumaFrame(bytes, it.width, it.height, plane.rowStride)
+    }
   }
 
   /** On the analysis thread. A throw out of here would end the app, and a big picture can be too much for the memory. */
@@ -82,7 +100,11 @@ internal class ScanSession(
   /**
    * CameraX tells only by the camera's states, after a bind that worked, that the camera is in use or disabled.
    * [observe] hands on the state that is there already before it returns. A state is the camera's and not this bind's,
-   * so that one may be of an earlier scan and does not count: each bind has an OPEN of its own.
+   * so that one may be of an earlier scan and does not count: each bind has an OPEN of its own. To be called in the
+   * same turn of the main thread as the bind, whose own first state could be there already in a later one.
+   *
+   * That, and what [cameraState] says of the errors, is how CameraX 1.6.0 works inside (`CameraStateAdapter`), not what
+   * it promises: to be looked up again when it is updated.
    */
   fun hearStates(observe: (hear: (CameraState) -> Unit) -> Unit) {
     var isNew = false
@@ -95,7 +117,8 @@ internal class ScanSession(
     if (state.type == Type.OPEN) wait = null else if (wait == null) waitForOpen()
     val error = state.error ?: return
     wait?.error = error.code
-    // CameraX goes on trying after a recoverable error, and after any that it tells while it still says OPENING.
+    // With OPENING, CameraX tells an error only when it is about to try again. With another state it has given up, and
+    // tries anew only if the camera becomes free, which the scan does not wait for.
     if (error.type == ErrorType.CRITICAL && state.type != Type.OPENING) cameraFailed("error ${error.code}")
   }
 
@@ -112,7 +135,9 @@ internal class ScanSession(
 
   private fun postOther() = post { if (!isOver) onOtherQr() }
 
-  private fun fail(e: Throwable) = cameraFailed(e.javaClass.simpleName)
+  /** The camera provider wraps what went wrong in an [ExecutionException]. */
+  private fun fail(e: Throwable) =
+    cameraFailed(listOfNotNull(e, (e as? ExecutionException)?.cause).joinToString { it.javaClass.simpleName })
 
   private fun cameraFailed(why: String) {
     if (isOver) return
@@ -133,7 +158,7 @@ internal class ScanSession(
       try {
         giveBack()
       } catch (e: Exception) {
-        log("camera: ${e.javaClass.simpleName}")
+        log("not given back: ${e.javaClass.simpleName}")
       }
     }
   }

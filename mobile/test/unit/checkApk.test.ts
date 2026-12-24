@@ -42,6 +42,9 @@ function tool(path: string, script: string): void {
   chmodSync(file, 0o755);
 }
 
+/** What a library holds that the APK keeps with a wrong checksum. */
+const DAMAGED = "damaged";
+
 /** Runs the script on an APK that stand-ins for `aapt2` and `llvm-readelf` describe; the latter prints the library. */
 function check(
   permissions: string[],
@@ -65,7 +68,10 @@ function check(
   );
   const files = Object.entries({ "classes.dex": "", ...libraries });
   const apk = join(home, "made-up.apk");
-  writeFileSync(apk, zipSync(Object.fromEntries(files.map(([n, text]) => [n, Buffer.from(text)]))));
+  const zip = zipSync(Object.fromEntries(files.map(([n, text]) => [n, Buffer.from(text)])), {
+    level: 0,
+  });
+  writeFileSync(apk, Buffer.from(zip).toString("latin1").replaceAll(DAMAGED, "DAMAGED"), "latin1");
   const env = { ...process.env, ANDROID_HOME: home };
   const run = spawnSync("bash", [SCRIPT, apk], { env, encoding: "utf8" });
   return { status: run.status, out: run.stdout };
@@ -157,6 +163,11 @@ it.each([
     "a library cannot be read",
     { ...ALIGNED, "lib/x86_64/libe.so": "not a library" },
     "lib/x86_64/libe.so could not be read",
+  ],
+  [
+    "a library cannot be unpacked",
+    { ...ALIGNED, "lib/x86_64/libf.so": `${segments("0x4000")}\n${DAMAGED}` },
+    "the libraries could not be unpacked",
   ],
 ])("fails when %s", (_what, libraries, why) => {
   const { status, out } = check(uses(INTERNET, CAMERA), NOT_REQUIRED, libraries);
