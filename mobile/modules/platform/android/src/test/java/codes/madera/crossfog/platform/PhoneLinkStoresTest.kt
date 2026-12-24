@@ -437,6 +437,8 @@ class PhoneLinkStoresTest {
     val r = shortOfMemory()
     queueOldestFirst(r)
     tooBig += a
+    assertEquals(b, r.nextQueued()!!.routeId)
+    assertTrue(File(outboxDir, "$a.bin").isFile && File(outboxDir, "$b.bin").isFile)
     assertEquals(listOf(b), session(r))
     assertEquals(emptyList<String>(), session(r))
     assertTrue("kept in the queue", File(outboxDir, "$a.bin").isFile)

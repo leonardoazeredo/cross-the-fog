@@ -11,11 +11,11 @@ import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
 
-// Not exists() alone: that is also false when the question itself fails, as under a folder that cannot be searched.
+// Not isFile alone: that is also false when the question itself fails, as under a folder that cannot be searched.
 private fun isThere(file: File): Boolean =
     when {
-        file.exists() -> true
-        Files.notExists(file.toPath()) -> false
+        file.isFile -> true
+        file.exists() || Files.notExists(file.toPath()) -> false
         else -> throw IOException("cannot tell whether a walk is there")
     }
 

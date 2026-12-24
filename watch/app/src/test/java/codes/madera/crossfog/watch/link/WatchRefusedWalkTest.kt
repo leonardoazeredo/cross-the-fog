@@ -245,6 +245,12 @@ class WatchRefusedWalkTest {
     }
 
     @Test
+    fun aFolderUnderAWalksNameIsNotAWalkHeld() {
+        check(queued(ID_A).mkdirs())
+        assertFalse(Watch().box.holds(ID_A))
+    }
+
+    @Test
     fun aNewWalkUnderARememberedIdIsOffered() {
         blockTheMove()
         val watch = Watch()
@@ -366,6 +372,8 @@ class WatchRefusedWalkTest {
         watch.add(ID_A, 1)
         watch.add(ID_B, 2)
         tooBig += ID_A
+        assertEquals(ID_B, watch.box.next()?.activityId)
+        assertTrue(queued(ID_A).isFile && queued(ID_B).isFile)
         assertEquals(listOf(ID_B), watch.session())
         assertEquals(emptyList<String>(), watch.session())
         assertTrue("kept in the queue", queued(ID_A).isFile)
