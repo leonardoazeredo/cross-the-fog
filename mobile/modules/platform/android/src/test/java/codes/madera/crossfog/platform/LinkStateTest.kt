@@ -1,6 +1,7 @@
 package codes.madera.crossfog.platform
 
 import codes.madera.crossfog.link.PinStore
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -68,14 +69,73 @@ class LinkStateTest {
     assertEquals(listOf(false to false), seen)
   }
 
+  /** Unpairs with a clear that throws, once it has removed the pin or before that; returns what was told, in order. */
+  private fun toldByAFailedUnpair(removes: Boolean): List<String> {
+    val told = mutableListOf<String>()
+    val pins = Pins(hash)
+    val state = LinkState(
+      pins,
+      onChange = { told += if (it.paired) "paired" else "not paired" },
+      clearPin = {
+        if (removes) pins.clear()
+        told += "clear"
+        throw java.io.IOException("cannot delete the pin")
+      },
+      onUnpair = { told += "unpair" },
+    )
+    assertThrows(java.io.IOException::class.java) { state.unpair() }
+    return told
+  }
+
   @Test
-  fun anUnpairWhoseClearFailsThrowsAndAnnouncesNothing() {
+  fun anUnpairWhoseClearFailsThrowsAndAnnouncesWhatIsStored() {
+    assertEquals(listOf("clear", "unpair", "paired"), toldByAFailedUnpair(removes = false))
+    assertEquals(listOf("clear", "unpair", "not paired"), toldByAFailedUnpair(removes = true))
+  }
+
+  @Test
+  fun anUnpairIsToldOnceThePinIsGone() {
+    val pins = Pins(hash)
+    val left = mutableListOf<ByteArray?>()
+    LinkState(pins, onUnpair = { left += pins.pin }).unpair()
+    assertEquals(listOf<ByteArray?>(null), left)
+  }
+
+  @Test
+  fun aStatusAndAnAnnouncementTellOfNoUnpair() {
+    var unpairs = 0
+    val state = LinkState(Pins(hash), identityPresent = { false }, onUnpair = { unpairs++ })
+    state.status()
+    state.announce()
+    assertEquals(0, unpairs)
+  }
+
+  // The look with three answers.
+
+  @Test
+  fun aLookGivesThePinThatIsStored() {
+    val look = LinkState(Pins(hash)).look()
+    assertArrayEquals(hash, (look as PairedLook.Paired).pin)
+  }
+
+  @Test
+  fun aLookFindsNoPairingWithoutAPinOrWithoutItsKeyAndClearsNothing() {
     val seen = mutableListOf<Boolean>()
-    val stuck = object : PinStore by Pins(hash) {
-      override fun clear() = throw java.io.IOException("cannot delete the pin")
-    }
-    assertThrows(java.io.IOException::class.java) { LinkState(stuck, onChange = { seen += it.paired }).unpair() }
+    val pins = Pins(hash)
+    assertEquals(PairedLook.NotPaired, LinkState(Pins()).look())
+    assertEquals(PairedLook.NotPaired, LinkState(pins, identityPresent = { false }, onChange = { seen += it.paired }).look())
+    assertTrue(pins.pin != null)
     assertTrue(seen.isEmpty())
+  }
+
+  @Test
+  fun aLookAtAPinOrAKeyThatThrowsCannotTell() {
+    val broken = object : PinStore by Pins() {
+      override fun get() = throw java.io.IOException("gone")
+    }
+    val busy = LinkState(Pins(hash), identityPresent = { throw java.security.KeyStoreException("busy") })
+    assertTrue((LinkState(broken).look() as PairedLook.CannotTell).why is java.io.IOException)
+    assertTrue((busy.look() as PairedLook.CannotTell).why is java.security.KeyStoreException)
   }
 
   @Test

@@ -4,20 +4,43 @@ import codes.madera.crossfog.link.PinStore
 
 internal data class LinkStatus(val paired: Boolean, val reachable: Boolean)
 
+/** What [LinkState.look] found. */
+internal sealed interface PairedLook {
+  /** With the pin, so that a caller can tell one watch from the next. */
+  class Paired(val pin: ByteArray) : PairedLook
+
+  data object NotPaired : PairedLook
+
+  /** The pin or the key could not be looked up, which is no proof of either. */
+  class CannotTell(val why: Exception) : PairedLook
+}
+
 /**
- * What the page can ask of the link today. Nothing looks for the watch yet, so [status] reports nothing reachable.
- * "Paired" is a pin together with the Keystore key it was paired for. [clearPin] is what [unpair] clears the pin with:
- * the pairing's, which also ends a pairing that runs.
+ * What the page can ask of the link today, and the listener with [look]. Nothing looks for the watch yet, so [status]
+ * reports nothing reachable. "Paired" is a pin together with the Keystore key it was paired for. [clearPin] is what
+ * [unpair] clears the pin with: the pairing's, which also ends a pairing that runs.
  */
 internal class LinkState(
   private val pins: PinStore,
   private val identityPresent: () -> Boolean = { true },
   private val onChange: (LinkStatus) -> Unit = {},
   private val clearPin: () -> Unit = pins::clear,
+  private val onUnpair: () -> Unit = {},
 ) {
   fun status(): LinkStatus {
     val (status, cleared) = read()
     return if (cleared) announce() else status
+  }
+
+  /**
+   * Whether the phone is paired, for a caller to whom a failure must not read as "not paired", as it does in [status].
+   * Unlike that, it leaves a pin whose key is gone where it is. It may block in the Keystore.
+   */
+  fun look(): PairedLook = try {
+    val pin = pins.get()
+    if (pin != null && identityPresent()) PairedLook.Paired(pin) else PairedLook.NotPaired
+  } catch (e: Exception) {
+    PairedLook.CannotTell(e)
   }
 
   /**
@@ -58,8 +81,17 @@ internal class LinkState(
     return LinkStatus(paired, reachable = false) to cleared
   }
 
+  /**
+   * Clears the pin, and throws what the clear throws. Also then [onUnpair] is called and the status announced: the
+   * sessions with the watch must end whatever became of the pin, and a clear that throws may have removed it. Neither
+   * comes before the clear, or who hears of it could still find the old pin.
+   */
   fun unpair() {
-    clearPin()
-    announce()
+    try {
+      clearPin()
+    } finally {
+      onUnpair()
+      announce()
+    }
   }
 }

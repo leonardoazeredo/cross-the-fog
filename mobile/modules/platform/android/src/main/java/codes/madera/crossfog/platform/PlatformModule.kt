@@ -42,7 +42,7 @@ class PlatformModule : Module() {
         make = KeystoreIdentity::loadOrCreate,
         replace = KeystoreIdentity::replace,
       )
-      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, identity, log, emit)
+      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, identity, log, emit = emit)
     }
 
   private val saveAs by lazy { SaveAs(context.contentResolver, context.cacheDir) }
