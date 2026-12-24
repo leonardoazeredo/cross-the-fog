@@ -391,13 +391,14 @@ internal class WatchHandOff(
         }
 
         /**
-         * Waits for the driver's end, and says whether the session got ready and was not told to close before that was
-         * seen here. [onReady] is called here and not in the event, so that nothing in it can end the session.
+         * Waits for the driver's end, and says whether the session got ready. [onReady] is called here and not in the
+         * event, so that nothing in it can end the session.
          */
         fun awaitEnd(onReady: () -> Unit): Boolean {
             await { ready || closed || over }
-            val served = lock.withLock { ready && !told }
-            // The driver alone would wait for the end of a silent host's stream, and a host not served is owed nothing.
+            val served = lock.withLock { ready }
+            // The driver alone would wait for the end of a silent host's stream, and a host never ready is owed
+            // nothing.
             if (served) onReady() else guarded(socket::close)
             await { over }
             return served
