@@ -496,8 +496,8 @@ class PairingTest {
 
   @Test
   fun aCutOnThePhonesLastHandshakeFlightStoresNothingAndTheSameQrStillPairs() =
-    // The phone, the TLS client, has finished its own half by then, so to it the watch refused it.
-    cutInsideTheHandshake(CloseReason.TLS_REFUSED) { rig ->
+    // The phone, the TLS client, has finished its own half by then, and no alert says that the watch refused it.
+    cutInsideTheHandshake(CloseReason.TLS_TRUNCATED) { rig ->
       var watchSpoke = false
       rig.toClient = {
         watchSpoke = true

@@ -213,15 +213,17 @@ class EndpointBaseTest {
 
   @Test
   fun aStreamThatThrowsOnCloseStillGetsTheLinkReportedClosed() {
-    val solo = Solo()
-    val stream = object : ByteStream {
-      override fun write(bytes: ByteArray) = Unit
-      override fun close() = throw IllegalStateException("already gone")
+    for (thrown in listOf(IllegalStateException("already gone"), OutOfMemoryError("secret"))) {
+      val solo = Solo()
+      val stream = object : ByteStream {
+        override fun write(bytes: ByteArray) = Unit
+        override fun close() = throw thrown
+      }
+      val phone = PhoneEndpoint(stream, solo.clock, solo.phoneRoutes, solo.sink, solo.events, solo.config)
+      phone.open()
+      phone.onClosed()
+      assertEquals(listOf(CloseReason.PEER_CLOSED), solo.events.closed)
     }
-    val phone = PhoneEndpoint(stream, solo.clock, solo.phoneRoutes, solo.sink, solo.events, solo.config)
-    phone.open()
-    phone.onClosed()
-    assertEquals(listOf(CloseReason.PEER_CLOSED), solo.events.closed)
   }
 
   @Test
