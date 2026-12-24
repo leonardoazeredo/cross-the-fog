@@ -51,8 +51,11 @@ export interface ImportFlow {
   refuse(file: SourceFile): Promise<void>;
   /** The page's verdict on the pending copy; the caller has checked that the copy is the pending one. */
   loaded(msg: Extract<WebToNative, { type: "loaded" }>): Promise<void>;
-  /** The page died: an import in progress (picking, or waiting for the verdict) is abandoned, and a share queued behind it is dropped. */
-  processGone(): Promise<void>;
+  /**
+   * The page died: an import in progress (picking, or waiting for the verdict) is abandoned, and a share queued behind
+   * it is dropped. While a restore runs, a pending copy that seems to be missing may be the one it is staging.
+   */
+  processGone(restoring: boolean): Promise<void>;
   /**
    * A store read failed while the page was being served: an import waiting for the page's verdict is ended
    * and the user told; one still picking or being taken is left alone, and with none running nothing is said.
@@ -377,7 +380,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       if (awaitingVerdict === lost) await endImport();
     },
 
-    async processGone() {
+    async processGone(restoring) {
       if (!importActive) return;
       // A pending copy that cannot be read may still be on disk, and the next `ready` would serve it with no import
       // active, so it is dropped unread.
@@ -389,9 +392,12 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         warnClass("import", "could not read an interrupted import", e);
         unreadable = true;
       }
-      if (pending || unreadable) {
+      // Staged, not yet decided, and the store gives no copy: pending.json is missing or does not parse.
+      const lost = !pending && !unreadable && awaitingVerdict !== null && !awaitingVerdict.ending;
+      if (pending || unreadable || lost) {
+        if (awaitingVerdict) awaitingVerdict.ending = true;
         try {
-          await store.discardPending();
+          if (!(lost && restoring)) await store.discardPending();
         } catch (e) {
           warnClass("import", "could not drop an interrupted import", e);
         }

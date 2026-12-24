@@ -19,7 +19,9 @@ const C = new Uint8Array([7, 8, 9]);
 const aSrc = "file:///cache/a.zip";
 const bSrc = "file:///cache/b.zip";
 const cSrc = "file:///cache/c.zip";
-const sources = { [aSrc]: A, [bSrc]: B, [cSrc]: C };
+const LONG = new Uint8Array(9).fill(1);
+const longSrc = "file:///cache/long.zip";
+const sources = { [aSrc]: A, [bSrc]: B, [cSrc]: C, [longSrc]: LONG };
 const NOW = Date.parse("2026-10-01T09:00:00.000Z");
 
 const ready: WebToNative = { v: 1, type: "ready" };
@@ -62,7 +64,13 @@ interface Harness {
 }
 
 function createHarness(
-  opts: { devHandler?: boolean; releaseFails?: boolean; bareFlows?: boolean } = {},
+  opts: {
+    devHandler?: boolean;
+    releaseFails?: boolean;
+    releasing?: (uri: string) => Promise<void>;
+    bareFlows?: boolean;
+    chunkBytes?: number;
+  } = {},
 ): Harness {
   const fs = createMemoryFileStore({ sources });
   const clock = { value: NOW };
@@ -121,11 +129,11 @@ function createHarness(
       released.push(uri);
       return opts.releaseFails
         ? Promise.reject(new Error(`cannot delete ${uri} under /data/user/0`))
-        : Promise.resolve();
+        : (opts.releasing?.(uri) ?? Promise.resolve());
     },
     now: () => clock.value,
     setBusy: (on) => busy.push(on),
-    chunkBytes: 1_048_576,
+    chunkBytes: opts.chunkBytes ?? 1_048_576,
     flows: opts.bareFlows
       ? {
           ready: flows.ready,
@@ -378,6 +386,231 @@ it("trips the guard after two crashed reloads", async () => {
     v: 1,
     type: "reloadSuspended",
     savedAt: "2026-10-01T09:00:00.000Z",
+  });
+});
+
+// The saved fog is A, the page died on it twice, and the next start would be suspended.
+describe("the count of a page that died, when the same file is imported again", () => {
+  const loadedA: WebToNative = { v: 1, type: "loaded", fingerprint: sha(A), ok: true, tiles: 2 };
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
+  const diedOnA = async (times: number) => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    for (let i = 0; i < times; i++) {
+      await h.c.onWebMessage(ready);
+      await h.c.onProcessGone();
+    }
+    h.picks.push({ uri: aSrc, name: "a.zip" });
+    return h;
+  };
+  const nextStart = async (h: Harness) => {
+    await h.c.onWebMessage(ready);
+    return h.sent.findLast((m) => m.type === "reload" || m.type === "reloadSuspended");
+  };
+
+  it("is cleared by a kept import", async () => {
+    const h = await diedOnA(2);
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ type: "reloadSuspended" });
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(loadedA);
+    expect(h.busy).toEqual([true, false]);
+    expect(await nextStart(h)).toMatchObject({ type: "reload", role: "current" });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("stands when that import did not load", async () => {
+    const h = await diedOnA(2);
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage({
+      v: 1,
+      type: "loaded",
+      fingerprint: sha(A),
+      ok: false,
+      reason: "memory",
+    });
+    expect(await nextStart(h)).toMatchObject({ type: "reloadSuspended" });
+  });
+
+  it("is cleared by the saved copy's verdict, also when the import has staged its copy by then", async () => {
+    const h = await diedOnA(1);
+    await h.c.onWebMessage(ready); // the second start on it
+    const begin = h.store.beginImport;
+    vi.spyOn(h.store, "beginImport").mockImplementation(async (...args) => {
+      const meta = await begin(...args);
+      await h.c.onWebMessage(loadedA);
+      return meta;
+    });
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    await h.c.onProcessGone(); // so the import is not what clears it
+    expect(await nextStart(h)).toMatchObject({ type: "reload", role: "current" });
+  });
+
+  it("keeps the import, and logs the class, when the count cannot be cleared", async () => {
+    const h = await diedOnA(1);
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    const remove = h.fs.remove.bind(h.fs);
+    h.fs.remove = async (name) => {
+      if (name === "restoring.json") throw new Error("path detail");
+      return remove(name);
+    };
+    await expect(h.c.onWebMessage(loadedA)).resolves.toBeUndefined();
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([]);
+    expect(await h.store.pending()).toBeNull();
+    expect(warn.mock.calls).toEqual([
+      ["crossfog: controller could not clear the reload attempts", "Error"],
+    ]);
+  });
+});
+
+describe("a saved copy the phone could not read", () => {
+  const needBytesA: WebToNative = { v: 1, type: "needBytes", fingerprint: sha(A) };
+  const suspended = (h: Harness) => h.sent.some((m) => m.type === "reloadSuspended");
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+  const started = async (opts?: { chunkBytes: number }) => {
+    const h = createHarness(opts);
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    return h;
+  };
+  const unreadable = async () => {
+    throw new Error("path detail");
+  };
+  // A start whose copy goes bad after the page was told of it. The page asks twice, as it may: one attempt is meant.
+  const failedStart = async (h: Harness, damage: (h: Harness) => void) => {
+    await h.c.onWebMessage(ready);
+    const { list, readBytes } = h.fs;
+    const files = new Map(h.fs.files);
+    damage(h);
+    await h.c.onWebMessage(needBytesA);
+    await h.c.onWebMessage(needBytesA);
+    Object.assign(h.fs, { list, readBytes });
+    for (const [name, data] of files) if (name !== "restoring.json") h.fs.files.set(name, data);
+  };
+  const noRead = (h: Harness) => {
+    h.fs.readBytes = unreadable;
+  };
+
+  const NOT_SENT = ["crossfog: controller could not send the saved fog to the page", "Error"];
+  it.each<[string, (h: Harness) => void, string[]]>([
+    ["the file cannot be read", noRead, NOT_SENT],
+    ["the file is missing", (h) => h.fs.files.delete(`${sha(A)}.zip`), NOT_SENT],
+    [
+      "its pointer cannot be read",
+      (h) => {
+        h.fs.list = unreadable;
+      },
+      ["crossfog: controller could not read the saved fog for the page", "Error"],
+    ],
+    [
+      "its pointer is gone",
+      (h) => h.fs.files.delete("current-000001.json"),
+      ["crossfog: controller the page asked for a copy the store no longer has"],
+    ],
+  ])("does not count towards the guard when %s", async (_w, damage, line) => {
+    const h = await started();
+    for (let i = 0; i < 4; i++) await failedStart(h, damage);
+    expect(h.sent.filter((m) => m.type === "reload")).toHaveLength(4);
+    expect(suspended(h)).toBe(false);
+    expect(h.fs.files.has("restoring.json")).toBe(false);
+    expect(warn.mock.calls).toEqual(Array(8).fill(line)); // four starts that ask twice each
+  });
+
+  it("keeps a dead page's count when the same file, imported next, cannot be read", async () => {
+    const h = await started();
+    await h.c.onWebMessage(ready);
+    await h.c.onProcessGone();
+    const before = h.fs.files.get("restoring.json");
+    h.picks.push({ uri: aSrc, name: "a.zip" });
+    await h.c.onWebMessage(pickBackup);
+    await failedStart(h, noRead);
+    expect(h.fs.files.get("restoring.json")).toEqual(before);
+  });
+
+  it("keeps the count of a start before it in which the page died", async () => {
+    const h = await started();
+    await h.c.onWebMessage(ready);
+    await h.c.onProcessGone();
+    await failedStart(h, noRead);
+    await h.c.onWebMessage(ready);
+    await h.c.onProcessGone();
+    await h.c.onWebMessage(ready);
+    expect(suspended(h)).toBe(true);
+  });
+
+  it("still counts a start whose page got a part of the copy before the sending failed", async () => {
+    const h = await started({ chunkBytes: 1 });
+    const push = h.sent.push.bind(h.sent);
+    h.sent.push = (msg) => {
+      if (msg.type === "chunk" && msg.index === 1) throw new Error("path detail");
+      return push(msg);
+    };
+    for (let i = 0; i < 2; i++) {
+      await h.c.onWebMessage(ready);
+      await h.c.onWebMessage(needBytesA);
+    }
+    expect(h.sent.flatMap((m) => (m.type === "chunk" ? [m.index] : []))).toEqual([0, 0]);
+    await h.c.onWebMessage(ready);
+    expect(suspended(h)).toBe(true);
+  });
+
+  it("still counts a start whose page got the whole copy and asked again in vain", async () => {
+    const h = await started();
+    for (let i = 0; i < 2; i++) {
+      await h.c.onWebMessage(ready);
+      await h.c.onWebMessage(needBytesA);
+      const read = h.fs.readBytes;
+      h.fs.readBytes = unreadable;
+      await h.c.onWebMessage(needBytesA);
+      h.fs.readBytes = read;
+    }
+    await h.c.onWebMessage(ready);
+    expect(suspended(h)).toBe(true);
+  });
+
+  it("still counts a start whose page died during the read", async () => {
+    const h = await started();
+    for (let i = 0; i < 2; i++) {
+      const read = h.fs.readBytes;
+      const gate = deferred<Uint8Array>();
+      h.fs.readBytes = () => gate.promise;
+      await h.c.onWebMessage(ready);
+      const asking = h.c.onWebMessage(needBytesA);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await h.c.onProcessGone();
+      gate.reject(new Error("path detail"));
+      await asking;
+      h.fs.readBytes = read;
+    }
+    await h.c.onWebMessage(ready);
+    expect(suspended(h)).toBe(true);
+  });
+
+  it("logs a count it could not take back by class, and does not reject", async () => {
+    const h = await started();
+    await h.c.onWebMessage(ready);
+    h.fs.readBytes = unreadable;
+    h.fs.remove = unreadable;
+    await expect(h.c.onWebMessage(needBytesA)).resolves.toBeUndefined();
+    expect(warn.mock.calls).toEqual([
+      NOT_SENT,
+      ["crossfog: controller could not take back a reload attempt", "Error"],
+    ]);
   });
 });
 
@@ -1206,19 +1439,6 @@ it("ends the import and says so when the store read fails on loaded", async () =
   expect(h.pickFile).toHaveBeenCalledTimes(2);
 });
 
-it("ends the import and says so when the current copy read fails on loaded", async () => {
-  const h = await importingHarness();
-  await h.c.onWebMessage(ready);
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  // current() is read only when no pending copy is found, so the pending read answers null here.
-  vi.spyOn(h.store, "pending").mockResolvedValue(null);
-  vi.spyOn(h.store, "current").mockRejectedValue(new Error("secret detail"));
-  await expect(h.c.onWebMessage(loadedB)).resolves.toBeUndefined();
-  expect(h.busy).toEqual([true, false]);
-  expect(h.notified).toEqual([COPY.importFailed]);
-  expect(JSON.stringify(warn.mock.calls)).not.toContain("secret detail");
-});
-
 it("ends the import and says so when the store read fails on ready", async () => {
   const h = await importingHarness();
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -1291,6 +1511,122 @@ it("still runs the flows' ready, and sends no verdict, when the store read fails
   expect(h.sent.filter((m) => m.type === "none" || m.type === "reload")).toEqual([]);
 });
 
+it("says once that an import failed when a ready's read fails while the dead page's copy is dropped", async () => {
+  const h = await importingHarness();
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const read = deferred<never>();
+  vi.spyOn(h.store, "pending").mockImplementationOnce(() => read.promise);
+  const readying = h.c.onWebMessage(ready);
+  await vi.waitFor(() => expect(h.store.pending).toHaveBeenCalled());
+  const drop = deferred<void>();
+  const discard = h.store.discardPending;
+  vi.spyOn(h.store, "discardPending").mockImplementationOnce(async () => {
+    await drop.promise;
+    await discard();
+  });
+  const gone = h.c.onProcessGone();
+  await vi.waitFor(() => expect(h.store.discardPending).toHaveBeenCalled());
+  read.reject(new Error("x"));
+  await readying;
+  drop.resolve();
+  await gone;
+  h.sent.length = 0;
+  await h.c.onWebMessage(ready);
+
+  expect(h.notified).toEqual([]);
+  expect(h.sent).toEqual([
+    { v: 1, type: "none" },
+    { v: 1, type: "notice", text: COPY.importFailed },
+  ]);
+  expect(h.busy).toEqual([true, false]);
+  vi.restoreAllMocks();
+});
+
+// `pending.json` does not parse, and the page dies at each file operation that its `ready` makes.
+describe("a page that dies while its ready is handled", () => {
+  // Holds the nth file operation from now on; `undefined` once there are fewer.
+  function holdOperation(h: Harness, n: number) {
+    const reached = deferred<true>();
+    const gate = deferred<void>();
+    let left = n;
+    for (const op of ["list", "readText", "createText", "remove"] as const) {
+      const real = h.fs[op].bind(h.fs) as (...args: string[]) => Promise<unknown>;
+      h.fs[op] = (async (...args: string[]) => {
+        if (--left === 0) {
+          reached.resolve(true);
+          await gate.promise;
+        }
+        return real(...args);
+      }) as never;
+    }
+    return { reached: reached.promise, release: () => gate.resolve() };
+  }
+
+  it.each([
+    ["before the ready goes on", false],
+    ["while the ready goes on", true],
+  ])("tells the next page, once, that the import failed (cleaned up %s)", async (_w, beside) => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let steps = 0;
+    for (let n = 1; ; n++) {
+      const h = createHarness();
+      await saveToStore(h.store, aSrc, "a.zip");
+      h.picks.push({ uri: bSrc, name: "b.zip" });
+      await h.c.start();
+      await h.c.onWebMessage(pickBackup);
+      h.fs.files.set("pending.json", new TextEncoder().encode("{"));
+      const { reached, release } = holdOperation(h, n);
+      const readying = h.c.onWebMessage(ready);
+      if (!(await Promise.race([reached, readying]))) break;
+      steps++;
+
+      const gone = h.c.onProcessGone();
+      if (!beside) await gone;
+      release();
+      await Promise.all([gone, readying]);
+      // What the dead page was sent is lost. Once the ready itself had claimed the import, a toast has said it.
+      h.sent.length = 0;
+      await h.c.onWebMessage(ready);
+      await h.c.onWebMessage(ready);
+
+      const notices = h.sent.flatMap((m) => (m.type === "notice" ? [m.text] : []));
+      expect([...h.notified, ...notices], `step ${n}`).toEqual([COPY.importFailed]);
+      expect(h.busy, `step ${n}`).toEqual([true, false]);
+      expect((await h.store.current())?.sha256).toBe(sha(A));
+    }
+    expect(steps).toBeGreaterThan(6); // past the notices and into the clean-up of `copyGone`
+    vi.restoreAllMocks();
+  });
+
+  it("does not hand the notice to the dead page's ready while a queued share is being released", async () => {
+    const gate = deferred<void>();
+    const h = createHarness({
+      releasing: async (uri) => (uri === cSrc ? gate.promise : undefined),
+    });
+    const pick = deferred<SourceFile | null>();
+    h.pickFile.mockReturnValueOnce(pick.promise);
+    await h.c.start();
+    const picking = h.c.onWebMessage(pickBackup);
+    await h.c.onIncoming({ uri: cSrc, name: "c.zip" });
+    pick.resolve({ uri: bSrc, name: "b.zip" });
+    await picking;
+    const { reached, release } = holdOperation(h, 1);
+    const readying = h.c.onWebMessage(ready);
+    await reached;
+
+    const gone = h.c.onProcessGone();
+    await vi.waitFor(() => expect(h.released).toContain(cSrc)); // the notice is queued by then
+    release();
+    await readying;
+    expect(noNotice(h)).toEqual([]);
+    gate.resolve();
+    await gone;
+    await h.c.onWebMessage(ready);
+    expect(noNotice(h)).toEqual([{ v: 1, type: "notice", text: COPY.importFailed }]);
+    expect(h.notified).toEqual([]);
+  });
+});
+
 describe("a ready that finds no pending copy", () => {
   const damagePending = (h: Harness) =>
     h.fs.files.set("pending.json", new TextEncoder().encode('{"name":"b.zi'));
@@ -1316,6 +1652,9 @@ describe("a ready that finds no pending copy", () => {
     expect(h.notified).toEqual([COPY.importFailed]);
     expect(warn.mock.calls).toEqual([GONE]);
     expect((await h.store.current())?.sha256).toBe(sha(A));
+    // asked before `recover`, which clears up by itself: the import's own end removes its copy, and only that one
+    expect(h.fs.files.has(`${sha(B)}.zip`)).toBe(false);
+    expect(h.fs.files.has(`${sha(A)}.zip`)).toBe(true);
     // nothing is left for the next start to report a second time
     expect(await h.store.recover()).toEqual({ discardedPending: false });
     await h.c.onWebMessage(pickBackup);
@@ -1349,6 +1688,82 @@ describe("a ready that finds no pending copy", () => {
     await h.c.onWebMessage(ready);
     expect(h.sent.at(-1)).toMatchObject({ type: "reload", role: "pending", fingerprint: sha(C) });
     expect(h.notified).toEqual([COPY.importFailed]);
+  });
+
+  it("is told once when the page dies before it, and the file does not outlive the import", async () => {
+    const h = await savedThenImportingB();
+    await h.c.onIncoming({ uri: cSrc, name: "c.zip" });
+    damagePending(h);
+    h.sent.length = 0;
+
+    await h.c.onProcessGone();
+    expect(h.busy).toEqual([true, false]);
+    expect(h.released).toContain(cSrc);
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(ready);
+
+    expect(noNotice(h)).toEqual([{ v: 1, type: "notice", text: COPY.importFailed }]);
+    expect(h.notified).toEqual([]);
+    expect(h.sent[0]).toMatchObject({ type: "reload", role: "current", fingerprint: sha(A) });
+    expect(await h.store.recover()).toEqual({ discardedPending: false });
+  });
+
+  it("is not told a second time when the page dies while the ready ends it", async () => {
+    const h = await importingHarness();
+    damagePending(h);
+    const gate = deferred<void>();
+    const discard = h.store.discardPending;
+    vi.spyOn(h.store, "discardPending").mockImplementationOnce(async () => {
+      await gate.promise;
+      await discard();
+    });
+    const readying = h.c.onWebMessage(ready);
+    await vi.waitFor(() => expect(h.store.discardPending).toHaveBeenCalled());
+    await h.c.onProcessGone();
+    gate.resolve();
+    await readying;
+    await h.c.onWebMessage(ready);
+    expect(h.notified).toEqual([COPY.importFailed]);
+    expect(noNotice(h)).toEqual([]);
+    expect(h.busy.at(-1)).toBe(false);
+  });
+
+  it("is not told that a kept import failed when the page dies as it is kept", async () => {
+    const h = await importingHarness();
+    await h.c.onWebMessage(ready);
+    const promote = h.store.promotePending;
+    vi.spyOn(h.store, "promotePending").mockImplementation(async () => {
+      await promote();
+      await h.c.onProcessGone();
+    });
+    await h.c.onWebMessage(loadedB);
+    await h.c.onWebMessage(ready);
+    expect(noNotice(h)).toEqual([]);
+    expect(h.sent.at(-1)).toMatchObject({ role: "current", fingerprint: sha(B) });
+  });
+
+  it("is told, and the restore's copy left alone, when the page dies while a restore is staging", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    const question = deferred<boolean>();
+    h.confirmReplace.mockReturnValueOnce(question.promise);
+    const sharing = h.c.onIncoming({ uri: bSrc, name: "b.zip" });
+    await vi.waitFor(() => expect(h.confirmReplace).toHaveBeenCalled());
+    const restoring = deferred<boolean>();
+    h.flows.restore.mockReturnValueOnce(restoring.promise);
+    const running = h.c.onWebMessage({ v: 1, type: "restore" });
+    question.resolve(true);
+    await sharing;
+    const discard = vi.spyOn(h.store, "discardPending");
+    vi.spyOn(h.store, "pending").mockResolvedValueOnce(null);
+    await h.c.onProcessGone();
+    expect(discard).not.toHaveBeenCalled();
+    expect(h.busy).toEqual([true, false]);
+    await h.c.onWebMessage(ready);
+    expect(noNotice(h)).toHaveLength(1);
+    restoring.resolve(false);
+    await running;
   });
 
   it("does not hold the flows up behind the queued share's question", async () => {
@@ -1875,6 +2290,95 @@ it("logs the reason before the pending copy is looked up", async () => {
   warn.mockRestore();
 });
 
+// The saved backup imported again: the same fingerprint for the saved and the pending copy.
+describe("a verdict on the saved copy while the same file is imported", () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
+  const reimporting = async () => {
+    const h = createHarness();
+    await saveToStore(h.store, bSrc, "b.zip");
+    await h.c.start();
+    await h.c.onWebMessage(ready);
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    return h;
+  };
+  const stillWaitingThenKept = async (h: Harness) => {
+    expect((await h.store.pending())?.sha256).toBe(sha(B));
+    expect(h.busy).toEqual([true]);
+    expect(h.remounts.count).toBe(1);
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ type: "reload", role: "pending" });
+    await h.c.onWebMessage(loadedB);
+    expect(h.busy).toEqual([true, false]);
+    expect(await h.store.pending()).toBeNull();
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect(h.notified).toEqual([]);
+  };
+
+  it.each([
+    ["good", loadedB],
+    ["bad", badVerdict(sha(B))],
+  ])("leaves the pending copy alone between the staging and the wait (%s)", async (_w, verdict) => {
+    const h = await reimporting();
+    const begin = h.store.beginImport;
+    vi.spyOn(h.store, "beginImport").mockImplementation(async (...args) => {
+      const meta = await begin(...args);
+      await h.c.onWebMessage(verdict);
+      return meta;
+    });
+    await h.c.onWebMessage(pickBackup);
+    await stillWaitingThenKept(h);
+  });
+
+  it("leaves it alone when an earlier page was served that file as the pending one", async () => {
+    const h = createHarness();
+    await h.c.start();
+    h.picks.push({ uri: bSrc, name: "b.zip" }, { uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(loadedB);
+    await h.c.onWebMessage({ v: 1, type: "retryReload" });
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ type: "reload", role: "current" });
+    const begin = h.store.beginImport;
+    vi.spyOn(h.store, "beginImport").mockImplementation(async (...args) => {
+      const meta = await begin(...args);
+      await h.c.onWebMessage(badVerdict(sha(B)));
+      return meta;
+    });
+    await h.c.onWebMessage(pickBackup);
+    expect((await h.store.pending())?.sha256).toBe(sha(B));
+  });
+
+  it("leaves it alone after the reload, before the new page is ready", async () => {
+    const h = await reimporting();
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(badVerdict(sha(B)));
+    await stillWaitingThenKept(h);
+  });
+
+  it("leaves it alone when the new page is served it while the store is read", async () => {
+    const h = await reimporting();
+    const gate = deferred<void>();
+    const pending = h.store.pending;
+    vi.spyOn(h.store, "pending").mockImplementationOnce(async () => {
+      await gate.promise;
+      return pending();
+    });
+    const verdict = h.c.onWebMessage(badVerdict(sha(B)));
+    await vi.waitFor(() => expect(h.store.pending).toHaveBeenCalled());
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    gate.resolve();
+    await verdict;
+    await stillWaitingThenKept(h);
+  });
+});
+
 it("ends the import when the copy cannot be sent to the page", async () => {
   const h = await savedThenImportingB();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -1886,8 +2390,127 @@ it("ends the import when the copy cannot be sent to the page", async () => {
 
   expect(h.busy.at(-1)).toBe(false);
   expect(h.notified).toEqual([COPY.importFailed]);
-  expect(JSON.stringify(warn.mock.calls)).not.toContain("path detail");
+  expect(warn.mock.calls).toEqual([
+    ["crossfog: controller could not send the saved fog to the page", "Error"],
+  ]);
   warn.mockRestore();
+});
+
+describe("a page that asks for a copy the store no longer has", () => {
+  const ASKED = ["crossfog: controller the page asked for a copy the store no longer has"];
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
+  it("ends the import as failed, once, and logs it", async () => {
+    const h = await savedThenImportingB();
+    h.fs.files.set("pending.json", new TextEncoder().encode("{"));
+
+    await h.c.onWebMessage(needBytesB);
+    expect(h.busy).toEqual([true, false]);
+    await h.c.onWebMessage(needBytesB);
+    await h.c.onWebMessage(ready);
+
+    expect(warn.mock.calls[0]).toEqual(ASKED);
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([COPY.importFailed]);
+    expect((await h.store.current())?.sha256).toBe(sha(A));
+    expect(await h.store.recover()).toEqual({ discardedPending: false });
+  });
+
+  it("takes the share queued behind it", async () => {
+    const h = await importingWithShareQueued(true);
+    h.fs.files.delete("pending.json");
+    await h.c.onWebMessage(needBytesB);
+    expect(h.busy).toEqual([true, false, true]);
+    expect((await h.store.pending())?.sha256).toBe(sha(C));
+  });
+
+  it("says and ends nothing when the request was stopped during the read", async () => {
+    const h = await savedThenImportingB();
+    const gate = holdNextRead(h);
+    const asking = h.c.onWebMessage(needBytesB);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    h.fs.files.delete("pending.json");
+    await h.c.onWebMessage({ v: 1, type: "retryReload" });
+    gate.resolve();
+    await asking;
+    expect(warn).not.toHaveBeenCalled();
+    expect(h.busy).toEqual([true]);
+    expect(h.notified).toEqual([]);
+  });
+
+  it("only logs it for the saved copy, and leaves an import that waits on another copy alone", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    // A `ready` whose read began before the staging serves the saved copy after the import has begun to wait.
+    const read = deferred<null>();
+    vi.spyOn(h.store, "pending").mockReturnValueOnce(read.promise);
+    const readying = h.c.onWebMessage(ready);
+    await vi.waitFor(() => expect(h.store.pending).toHaveBeenCalled());
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup);
+    read.resolve(null);
+    await readying;
+    expect(h.sent.at(-1)).toMatchObject({ role: "current", fingerprint: sha(A) });
+    vi.spyOn(h.store, "current").mockResolvedValueOnce(null);
+
+    await h.c.onWebMessage({ v: 1, type: "needBytes", fingerprint: sha(A) });
+
+    expect(warn.mock.calls).toEqual([ASKED]);
+    expect(h.busy).toEqual([true]);
+    expect((await h.store.pending())?.sha256).toBe(sha(B));
+  });
+
+  it("leaves alone an import of that same file which begins while the guard is written", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, bSrc, "b.zip");
+    await h.c.start();
+    await h.c.onWebMessage(ready);
+    vi.spyOn(h.store, "current").mockResolvedValueOnce(null);
+    const gate = deferred<void>();
+    const remove = h.fs.remove.bind(h.fs);
+    h.fs.remove = async (name) => {
+      if (name === "restoring.json") await gate.promise;
+      return remove(name);
+    };
+    const asking = h.c.onWebMessage(needBytesB);
+    await vi.waitFor(() => expect(warn.mock.calls).toEqual([ASKED]));
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    gate.resolve();
+    await asking;
+
+    expect(h.busy).toEqual([true]);
+    expect(h.notified).toEqual([]);
+    expect((await h.store.pending())?.sha256).toBe(sha(B));
+  });
+
+  it("clears nothing while a restore runs", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    const question = deferred<boolean>();
+    h.confirmReplace.mockReturnValueOnce(question.promise);
+    const sharing = h.c.onIncoming({ uri: bSrc, name: "b.zip" });
+    await vi.waitFor(() => expect(h.confirmReplace).toHaveBeenCalled());
+    const restoring = deferred<boolean>();
+    h.flows.restore.mockReturnValueOnce(restoring.promise);
+    const running = h.c.onWebMessage({ v: 1, type: "restore" });
+    question.resolve(true);
+    await sharing;
+    await h.c.onWebMessage(ready);
+    await h.store.beginImport({ uri: cSrc, name: "c.zip" }, "picker"); // the restore stages over the import's copy
+    await h.c.onWebMessage(needBytesB);
+    expect(warn.mock.calls).toEqual([ASKED]);
+    expect((await h.store.pending())?.sha256).toBe(sha(C));
+    restoring.resolve(true);
+    await running;
+  });
 });
 
 it("leaves the import alone when a stream a reload stopped fails", async () => {
@@ -1946,7 +2569,12 @@ it.each([
     expect(chunks(h)).toBe(0);
     expect(h.busy.at(-1)).toBe(true);
     expect(h.notified).toEqual([]);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain("path detail");
+    // a reloaded page's copy is not read any more, so there only the store can fail
+    expect(warn.mock.calls).toEqual(
+      fails === "store"
+        ? [["crossfog: controller could not read the saved fog for the page", "Error"]]
+        : [],
+    );
     warn.mockRestore();
   },
 );
@@ -2014,6 +2642,73 @@ it("leaves the new page's import alone when an earlier request's stream fails af
   expect(h.busy.at(-1)).toBe(true);
   expect(h.notified).toEqual([]);
   warn.mockRestore();
+});
+
+// Asks for B, whose bytes come only when the test gives them.
+async function askingForB() {
+  const h = await savedThenImportingB();
+  const bytes = deferred<Uint8Array>();
+  h.fs.readBytes = () => bytes.promise;
+  const asking = h.c.onWebMessage(needBytesB);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return { h, bytes, asking };
+}
+
+it("keeps sending the served copy after a verdict on another one", async () => {
+  const { h, bytes, asking } = await askingForB();
+  await h.c.onWebMessage({ v: 1, type: "loaded", fingerprint: sha(A), ok: true, tiles: 1 });
+  bytes.resolve(B);
+  await asking;
+  expect(chunks(h)).toBe(1);
+
+  await h.c.onWebMessage(loadedB);
+  expect((await h.store.current())?.sha256).toBe(sha(B));
+  expect(h.notified).toEqual([]);
+});
+
+it.each([
+  ["comes", (bytes: { resolve(b: Uint8Array): void }) => bytes.resolve(B)],
+  ["fails", (bytes: { reject(e: unknown): void }) => bytes.reject(new Error("path detail"))],
+])(
+  "keeps an import whose good verdict lands while its copy is still read, when the rest %s",
+  async (_w, end) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { h, bytes, asking } = await askingForB();
+    await h.c.onWebMessage(loadedB);
+    end(bytes);
+    await asking;
+
+    expect(chunks(h)).toBe(0);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([]);
+    warn.mockRestore();
+  },
+);
+
+it("stops sending between two chunks when a good verdict lands, and keeps the import", async () => {
+  const h = createHarness({ chunkBytes: 1 });
+  h.picks.push({ uri: longSrc, name: "long.zip" });
+  await h.c.start();
+  await h.c.onWebMessage(pickBackup);
+  await h.c.onWebMessage(ready);
+  const fingerprint = sha(LONG);
+  let verdict: Promise<void> | null = null;
+  const push = h.sent.push.bind(h.sent);
+  h.sent.push = (msg) => {
+    if (msg.type === "chunk")
+      verdict ??= h.c.onWebMessage({ v: 1, type: "loaded", fingerprint, ok: true, tiles: 2 });
+    return push(msg);
+  };
+
+  await h.c.onWebMessage({ v: 1, type: "needBytes", fingerprint });
+  await verdict;
+
+  expect(chunks(h)).toBeGreaterThan(0);
+  expect(chunks(h)).toBeLessThan(LONG.length);
+  expect((await h.store.current())?.sha256).toBe(fingerprint);
+  expect(h.busy).toEqual([true, false]);
+  expect(h.notified).toEqual([]);
 });
 
 it("sends a reloaded page its copy when it asks again", async () => {

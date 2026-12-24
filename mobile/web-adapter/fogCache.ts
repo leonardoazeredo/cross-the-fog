@@ -25,10 +25,11 @@ interface CachedReveal extends RevealStamp {
   cells: ArrayBuffer;
 }
 
-// The page asks the phone for the bytes only once the read of its cached copy has ended, so a store that never
-// answers would leave an import waiting for good. The same wait as TileStore's (app/src/tileStore.ts): well past what
-// a healthy read of a large copy needs, since giving up on a slow one costs sending it all over the bridge again.
-const GET_LIMIT_MS = 10_000;
+// The page sends `ready` only once the open has ended, and asks the phone for the bytes only once the read of its
+// cached copy has, so a store that never answers either would leave an import waiting for good. The same wait as
+// TileStore's (app/src/tileStore.ts): well past what a healthy read of a large copy needs, since giving up on a slow
+// one costs sending it all over the bridge again.
+const LIMIT_MS = 10_000;
 
 const DB_NAME = "crossfog";
 const STORE = "copies";
@@ -50,17 +51,27 @@ function openDb(idb: IDBFactory): Promise<IDBDatabase> {
         db.createObjectStore(REVEALS);
       }
     };
-    let blocked = false;
+    let gaveUp = false;
+    const timer = setTimeout(() => {
+      gaveUp = true;
+      console.warn("crossfog: fog cache not opened (timeout)");
+      reject(new Error("timeout"));
+    }, LIMIT_MS);
     req.onsuccess = () => {
-      // The holder closed after we gave up: nobody will use this connection, and it would block the next upgrade.
-      if (blocked) req.result.close();
+      clearTimeout(timer);
+      // It opened after we gave up: nobody will use this connection, and it would block the next upgrade.
+      if (gaveUp) req.result.close();
       else resolve(req.result);
     };
-    req.onerror = () => reject(req.error);
+    req.onerror = () => {
+      clearTimeout(timer);
+      reject(req.error);
+    };
     // Another connection to the old version stays open: the upgrade would wait for it, and `ready` with it,
     // so the page runs without the cache instead.
     req.onblocked = () => {
-      blocked = true;
+      clearTimeout(timer);
+      gaveUp = true;
       reject(new Error("blocked"));
     };
   });
@@ -169,7 +180,7 @@ export async function openFogCache(
           req.onerror = () => fail(req.error);
           tx.onabort = () => fail(tx.error);
         },
-        GET_LIMIT_MS,
+        LIMIT_MS,
       );
     },
 

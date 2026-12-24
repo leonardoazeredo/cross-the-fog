@@ -52,6 +52,11 @@ export function createController(deps: ControllerDeps): Controller {
 
   let activeFingerprint: string | null = null;
   let activeAbort: AbortController | null = null;
+  // The copy this page was served as the pending one. The saved copy can be the same file, so the fingerprint alone
+  // does not say which of the two a verdict is on.
+  let servedPending: string | null = null;
+  // The guard counted this page's start and none of the copy has been sent, so a copy that cannot be read is taken back.
+  let countedUnsent = false;
 
   let lastBackAt: number | null = null;
   // The restore stages and promotes the saved fog itself; an import or a clear meanwhile would overwrite it.
@@ -65,7 +70,9 @@ export function createController(deps: ControllerDeps): Controller {
     noticeQueue.push(text);
   }
 
+  // A page that died or is being reloaded cannot show them, so they wait for the next one's `ready`.
   function flushNotices(): void {
+    if (!pageReady) return;
     for (const text of noticeQueue.splice(0)) {
       deps.send({ v: 1, type: "notice", text });
     }
@@ -76,10 +83,32 @@ export function createController(deps: ControllerDeps): Controller {
     activeAbort?.abort();
     activeAbort = null;
     activeFingerprint = null;
+    countedUnsent = false;
+  }
+
+  // The guard is for a page that dies of its copy, which one that never got it cannot have done.
+  async function takeBackAttempt(fingerprint: string): Promise<void> {
+    if (!countedUnsent) return;
+    countedUnsent = false;
+    try {
+      await guard.notSent(fingerprint);
+    } catch (e) {
+      warnClass("controller", "could not take back a reload attempt", e);
+    }
+  }
+
+  // Not a reason to end an import: at worst the next starts count from an attempt too many.
+  async function clearAttempts(fingerprint: string): Promise<void> {
+    try {
+      await guard.onLoaded(fingerprint);
+    } catch (e) {
+      warnClass("controller", "could not clear the reload attempts", e);
+    }
   }
 
   async function doRemount(): Promise<void> {
     stopPageRequests();
+    servedPending = null;
     pageReady = false;
     deps.remount();
   }
@@ -127,6 +156,7 @@ export function createController(deps: ControllerDeps): Controller {
     const pending = await store.pending();
     if (pending) {
       activeFingerprint = pending.sha256;
+      servedPending = pending.sha256;
       deps.send({
         v: 1,
         type: "reload",
@@ -145,6 +175,7 @@ export function createController(deps: ControllerDeps): Controller {
           deps.send({ v: 1, type: "reloadSuspended", savedAt: current.savedAt });
         } else {
           activeFingerprint = current.sha256;
+          countedUnsent = true;
           deps.send({
             v: 1,
             type: "reload",
@@ -165,13 +196,14 @@ export function createController(deps: ControllerDeps): Controller {
 
   async function handleNeedBytes(fingerprint: string): Promise<void> {
     if (fingerprint !== activeFingerprint) return;
-    // One per page, made before the store is read: a remount at any point then stops every request of that page.
+    // One per page, made before the store is read: a remount, a dead page or a verdict on this copy then stops every
+    // request of that page at any point.
     activeAbort ??= new AbortController();
     const abort = activeAbort;
-    // After a reload the import is the new page's to end.
+    // Once stopped, the import is the new page's, the verdict's or `processGone`'s to end.
     const failed = async (what: string, e: unknown): Promise<void> => {
       if (abort.signal.aborted) warnClass("controller", what, e);
-      else await storeReadFailed(what, e);
+      else await Promise.all([storeReadFailed(what, e), takeBackAttempt(fingerprint)]);
     };
     let meta: CopyMeta | null;
     try {
@@ -187,13 +219,26 @@ export function createController(deps: ControllerDeps): Controller {
       await failed("could not read the saved fog for the page", e);
       return;
     }
-    if (!meta || abort.signal.aborted) return;
+    if (abort.signal.aborted) return;
+    if (!meta) {
+      console.warn("crossfog: controller the page asked for a copy the store no longer has");
+      // An import that waits on another copy is not over, and while a restore runs the pending copy is the restore's.
+      const waiting = fingerprint === servedPending && !restoring ? importFlow.waiting() : null;
+      await Promise.all([
+        waiting ? importFlow.copyGone(waiting) : null,
+        takeBackAttempt(fingerprint),
+      ]);
+      return;
+    }
     try {
       await streamCopy({
         fs,
         zipName: zipName(meta),
         fingerprint,
-        send: deps.send,
+        send: (msg) => {
+          countedUnsent = false;
+          deps.send(msg);
+        },
         chunkBytes: deps.chunkBytes,
         signal: abort.signal,
       });
@@ -210,15 +255,12 @@ export function createController(deps: ControllerDeps): Controller {
     // The page has its verdict, so a stream still sending to it has nothing left to fail. Before the store is read:
     // a throw from it meanwhile would end the import a second time.
     if (msg.fingerprint === activeFingerprint) stopPageRequests();
+    // Asked before the store is: the page can be reloaded and served the pending copy during the read.
+    const onPending = msg.fingerprint === servedPending;
     try {
       const pending = await store.pending();
-      if (!pending || pending.sha256 !== msg.fingerprint) {
-        if (pending === null) {
-          const current = await store.current();
-          if (current?.sha256 === msg.fingerprint) {
-            await guard.onLoaded();
-          }
-        }
+      if (!onPending || pending?.sha256 !== msg.fingerprint) {
+        await clearAttempts(msg.fingerprint);
         return;
       }
     } catch (e) {
@@ -228,7 +270,9 @@ export function createController(deps: ControllerDeps): Controller {
     // The restore stages its copy and promotes it itself, with no import running meanwhile; a verdict on that copy
     // (the page died and was served it) must not drop it from under the restore.
     if (restoring) return;
-    await importFlow.loaded(msg);
+    // The saved copy the page died on can be this same file, and it has loaded now. Beside the import's end, not
+    // before it: the import must not wait undecided for longer.
+    await Promise.all([importFlow.loaded(msg), msg.ok ? clearAttempts(msg.fingerprint) : null]);
   }
 
   const handlers = {
@@ -354,7 +398,9 @@ export function createController(deps: ControllerDeps): Controller {
       await started;
       // First: a stream failing while the import is being dropped would end it a second time.
       stopPageRequests();
-      await importFlow.processGone();
+      // Before the notice is queued: the dead page's `ready` may still be running, and would send it to nobody.
+      pageReady = false;
+      await importFlow.processGone(restoring);
       await doRemount();
     },
 

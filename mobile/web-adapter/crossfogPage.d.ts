@@ -59,8 +59,9 @@ export interface CrossfogPageApi {
     ): Int32Array;
   };
   /**
-   * The damaged tile files of the latest import, and what stopped it if something other than the files did ("" for
-   * nothing); a page that does not publish it counts as no damage and no failure.
+   * The damaged tile files of the latest import, and what stopped it ("" for nothing): lack of memory, or `unknown`
+   * for anything else, a refused .zip included (the loader hook has that one's reason from the unzip itself); a page that does
+   * not publish it counts as no damage and no failure.
    */
   lastImport?: { corrupt: number; failed: "" | "memory" | "unknown" };
 }
