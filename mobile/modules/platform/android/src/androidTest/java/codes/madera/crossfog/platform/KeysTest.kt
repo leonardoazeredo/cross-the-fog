@@ -378,6 +378,22 @@ class KeysTest {
   }
 
   @Test
+  fun aReplacementThatFailsBeforeItsMoveLeavesTheOldFile() {
+    keys().databaseKey()
+    val old = ByteArray(60)
+    keys().databaseKeyFile.writeBytes(old)
+    val inTheWay = temporaryFiles().first().apply { mkdirs() }
+    val fresh = ByteArray(32) { (it + 3).toByte() }
+    assertThrows(IOException::class.java) { keys().replaceLostDatabaseKey(fresh.copyOf()) }
+    assertArrayEquals(old, keys().databaseKeyFile.readBytes())
+    assertFalse(aliasPresent())
+    assertEquals(KeyState.LOST, keys().keyState())
+    inTheWay.delete()
+    keys().replaceLostDatabaseKey(fresh.copyOf())
+    assertArrayEquals(fresh, keys().databaseKey())
+  }
+
+  @Test
   fun aReplacementWhoseFolderCannotBeSyncedIsNotKept() {
     keys().databaseKey()
     keys().databaseKeyFile.writeBytes(ByteArray(60))

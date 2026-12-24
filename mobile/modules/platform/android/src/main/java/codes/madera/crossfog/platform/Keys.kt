@@ -120,23 +120,22 @@ class Keys(
   /**
    * Keeps `dek` as the database key in place of a key that is lost or unreadable. Refuses any other
    * state: replacing a key that still works would make the database it protects unreadable. The caller
-   * builds the new database with `dek` first, so a failed build never costs the old key. The old
-   * Keystore key and file go before `dek` is stored, so a failure in between leaves no usable key:
-   * the state reads as lost or fresh, never existing, and openHistory treats both as a lost key while
-   * the database file exists. When the Keystore cannot say which state it is, that failure goes out and nothing
-   * is dropped.
+   * builds the new database with `dek` first, so a failed build never costs the old key.
+   *
+   * Nothing is dropped first: the new Keystore key and the new file each take the place of the old one. So when no new
+   * Keystore key can be made, a key that only seemed lost (Android 10 and 11, see `keyPresence()`) can still be there.
+   * A failure after that leaves no usable key: the old file, which nothing opens any more, stays unless the new one had
+   * already replaced it. The state then reads as lost, unreadable or fresh, and openHistory treats each as a lost key
+   * while the database file exists. It reads as existing only when the new file is in place and neither half of the
+   * key could be dropped again.
+   *
+   * A Keystore that cannot say which state it is changes nothing: beside the key file the state reads as existing, so
+   * the call is refused, and with no file the Keystore's failure goes out.
    */
   fun replaceLostDatabaseKey(dek: ByteArray): Unit = synchronized(LOCK) {
     require(dek.size == DATABASE_KEY_BYTES) { "database key has the wrong length" }
     refuseUnless(keyState().replaceable) { "the database key is neither lost nor unreadable" }
-    val dropFailure = discardDatabaseKey()
-    try {
-      storeDatabaseKey(dek)
-    } catch (e: Exception) {
-      // The old entry's failure to go may be why the new one could not be stored.
-      if (dropFailure != null) e.addSuppressed(dropFailure)
-      throw e
-    }
+    storeDatabaseKey(dek)
   }
 
   /**
@@ -168,9 +167,8 @@ class Keys(
 
   private fun databaseExists() = DATABASE_FILES.any { File(sqliteDir, it).exists() }
 
-  // Returns the Keystore's failure instead of throwing: replaceLostDatabaseKey generates under the
-  // same alias next, which replaces a surviving entry, and resetKeys checks that nothing is left
-  // and attaches the failure to what it throws.
+  // Returns the Keystore's failure instead of throwing: resetKeys checks that nothing is left and attaches the
+  // failure to what it throws.
   private fun discardDatabaseKey(): Exception? {
     val failure = dropKek()
     databaseKeyFile.delete()

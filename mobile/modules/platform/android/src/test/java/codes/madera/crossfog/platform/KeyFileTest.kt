@@ -201,6 +201,33 @@ class KeyFileTest {
   }
 
   @Test
+  fun aReplacementWhoseWriteFailsLeavesTheOldFileAndCanBeTriedAgain() {
+    assumeFalse("root writes to any folder", System.getProperty("user.name") == "root")
+    for (step in beforeTheMove) {
+      val old = aLostKey()
+      step.breakIt()
+      assertThrows(step.name, IOException::class.java) { keys().replaceLostDatabaseKey(replacement.copyOf()) }
+      assertNull(step.name, entry)
+      assertArrayEquals(step.name, old, file.readBytes())
+      assertEquals(step.name, KeyState.LOST, keys().keyState())
+      step.repair()
+      keys().replaceLostDatabaseKey(replacement.copyOf())
+      assertKept(replacement)
+      dir.deleteRecursively()
+      entry = null
+    }
+  }
+
+  @Test
+  fun aReplacementWhoseKeystoreKeyStaysBesideTheOldFileIsNoKey() {
+    aLostKey()
+    dropFails = true
+    temporary.mkdirs()
+    assertThrows(IOException::class.java) { keys().replaceLostDatabaseKey(replacement.copyOf()) }
+    assertEquals(KeyState.UNREADABLE, keys().keyState())
+  }
+
+  @Test
   fun aReplacementWhoseFolderIsNotSyncedIsNoKey() {
     aLostKey()
     syncOf(dir).breakIt()
@@ -208,6 +235,16 @@ class KeyFileTest {
     assertNull(entry)
     assertFalse(file.exists())
     assertEquals(KeyState.FRESH, keys().keyState())
+  }
+
+  @Test
+  fun aKeyThatOnlySeemedLostIsStillThereWhenNoNewOneCouldBeMade() {
+    val key = keys().databaseKey()
+    keystoreAnswers = false
+    assertEquals(KeyState.LOST, keys().keyState())
+    assertThrows(KeyStoreException::class.java) { keys().replaceLostDatabaseKey(replacement.copyOf()) }
+    keystoreAnswers = true
+    assertKept(key)
   }
 
   @Test
