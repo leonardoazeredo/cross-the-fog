@@ -426,6 +426,22 @@ describe("the count of a page that died, when the same file is imported again", 
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("does not keep the import waiting while it is cleared", async () => {
+    const h = await diedOnA(1);
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    const gate = deferred<void>();
+    const read = h.fs.readText;
+    h.fs.readText = async (name) => {
+      if (name === "restoring.json") await gate.promise;
+      return read(name);
+    };
+    const verdict = h.c.onWebMessage(loadedA);
+    await vi.waitFor(() => expect(h.busy).toEqual([true, false]));
+    gate.resolve();
+    await verdict;
+  });
+
   it("stands when that import did not load", async () => {
     const h = await diedOnA(2);
     await h.c.onWebMessage(pickBackup);
