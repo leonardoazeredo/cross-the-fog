@@ -101,7 +101,7 @@ class TraceRecordingDraftStoreTest {
             File(draftDir, "current.gpx.tmp").writeText("legacy temp")
             File(draftDir, "current.json.tmp").writeText("json temp")
 
-            store.clear()
+            store.clear(reason = "test")
 
             assertFalse(File(draftDir, "current.json").exists())
             assertFalse(File(draftDir, "current.json.tmp").exists())
