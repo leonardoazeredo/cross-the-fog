@@ -122,7 +122,10 @@ class SessionDriver(
    */
   fun start() = sessionThread.start()
 
-  /** An item was queued. From any thread, also from inside a store or [LinkEvents]; returns at once. Does nothing once the session is over: the next one finds the item queued. */
+  /**
+   * An item was queued. From any thread, also from inside a store or [LinkEvents]; returns at once. Does nothing once the session is over: the next one finds the item queued.
+   * A store must not call it when a look at its queue found nothing: each wake is another look, so such a session would never be idle and never reach [LinkConfig.silenceTimeoutMs].
+   */
   fun wake() = lock.withLock {
     wakeAsked = true
     changed.signalAll()
@@ -176,7 +179,8 @@ class SessionDriver(
       Event.STREAM_ENDED -> session.onTransportClosed()
       Event.CLOSE -> session.close()
     }
-    // After every event, so that neither a steady stream of bytes nor of wakes can hold off a timeout.
+    // After every event, so that neither a steady stream of bytes nor of wakes can hold off a deadline of the session's own.
+    // The silence limit is not one of them: it is looked at only when no wake is waiting.
     val deadline = session.nextDeadline() ?: return
     if (clock.nowMillis() >= deadline) session.tick()
   }

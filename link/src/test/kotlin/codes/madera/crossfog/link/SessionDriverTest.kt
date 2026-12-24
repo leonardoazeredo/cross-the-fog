@@ -712,8 +712,12 @@ class SessionDriverTest {
   @Test
   fun anEndOfTheOutputCutShortByTheDriversOwnCloseIsNotNews() {
     val p = DriverPair(phoneConfig = PATIENT.copy(closeTimeoutMs = 200))
+    val atTheEndOfTheOutput = CountDownLatch(1)
     val closing = CountDownLatch(1)
+    // The limit for the end runs from here on, and a writer that still had something to send by then would rightly leave a line.
+    p.phone.onClosed = { atTheEndOfTheOutput.within("the end of the output") }
     p.phone.endOutput = {
+      atTheEndOfTheOutput.countDown()
       closing.within("the close of the streams")
       throw IOException("secret")
     }
