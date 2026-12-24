@@ -37,7 +37,13 @@ internal fun createWatchLink(
 ): WatchLink {
     val linkDir = context.getDir(WatchLinkNames.LINK_DIR, Context.MODE_PRIVATE)
     val ledger = ItemLedger(FileLedgerStore(linkDir, ::fsyncDirectory), ItemKind.ACTIVITY)
-    val outbox = WatchOutbox(context.getDir(WatchLinkNames.OUTBOX_DIR, Context.MODE_PRIVATE), ledger, ::fsyncDirectory)
+    val outbox =
+        WatchOutbox(
+            context.getDir(WatchLinkNames.OUTBOX_DIR, Context.MODE_PRIVATE),
+            ledger,
+            ::fsyncDirectory,
+            log = { line -> Log.w(TAG, line) },
+        )
     val routes =
         WatchRoutes(
             index = PrefsRouteIndex(context),

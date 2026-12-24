@@ -20,6 +20,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -52,6 +53,8 @@ class KeystoreIdentityTest {
     override fun clear() {
       pin = null
     }
+
+    override fun clearIfStale(keyIsGone: () -> Boolean) = keyIsGone().also { if (it) clear() }
   }
 
   private class Pipe : ByteStream {
@@ -114,6 +117,23 @@ class KeystoreIdentityTest {
     val id = KeystoreIdentity.loadOrCreate(phoneAlias)
     assertTrue(Spki.isP256(id.chain.first().publicKey))
     assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(id.chain.first().publicKey.encoded), id.spkiHash())
+  }
+
+  @Test
+  fun anIdentityExistsFromItsFirstLoadUntilItIsDeleted() {
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
+    KeystoreIdentity.loadOrCreate(phoneAlias)
+    assertTrue(KeystoreIdentity.exists(phoneAlias))
+    KeystoreIdentity.delete(phoneAlias)
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
+  }
+
+  @Test
+  fun aLoadMakesNoKeyAndGivesTheOneThatWasMade() {
+    assertThrows(IllegalStateException::class.java) { KeystoreIdentity.load(phoneAlias) }
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
+    val made = KeystoreIdentity.loadOrCreate(phoneAlias)
+    assertArrayEquals(made.spkiHash(), KeystoreIdentity.load(phoneAlias).spkiHash())
   }
 
   @Test

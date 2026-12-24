@@ -14,6 +14,9 @@ import codes.madera.crossfog.link.Refusal
  * order [WatchOutbox] offers them in, so nothing is done for one here. A route that fails to save is
  * the phone's to resend and is not this end's to set aside. A walk the phone refused for its content is
  * set aside at once, never deleted, so the ones behind it go in the same session.
+ *
+ * The ledger's decision and the set-aside are one hold of the outbox's monitor: `ItemLedger` is not
+ * thread-safe, and the outbox uses it under that monitor too.
  */
 internal class WatchLinkEvents(
     private val ledger: ItemLedger,
@@ -26,15 +29,15 @@ internal class WatchLinkEvents(
         itemId: String?,
     ) = Unit
 
-    override fun itemRefused(refusal: Refusal) {
-        for (action in ledger.onRefused(refusal.item)) {
-            if (action is LedgerAction.SetAside && action.item.kind == ItemKind.ACTIVITY) outbox.setAside(action.item.id)
-        }
-    }
+    override fun itemRefused(refusal: Refusal) = apply { ledger.onRefused(refusal.item) }
 
-    override fun closedWith(info: CloseInfo) {
-        for (action in ledger.onClosed(info)) {
-            if (action is LedgerAction.SetAside && action.item.kind == ItemKind.ACTIVITY) outbox.setAside(action.item.id)
+    override fun closedWith(info: CloseInfo) = apply { ledger.onClosed(info) }
+
+    private fun apply(decide: () -> List<LedgerAction>) {
+        synchronized(outbox) {
+            for (action in decide()) {
+                if (action is LedgerAction.SetAside && action.item.kind == ItemKind.ACTIVITY) outbox.setAside(action.item.id)
+            }
         }
     }
 }

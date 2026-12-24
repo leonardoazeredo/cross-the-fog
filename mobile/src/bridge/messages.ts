@@ -247,7 +247,7 @@ export const PAGE_MESSAGES = {
       type: z.literal("linkStatus"),
       paired: z.boolean(),
       reachable: z.boolean(),
-      // Queued routes the phone had to drop because they could never be opened; absent when none.
+      // Queued routes the phone dropped because it could not read them; absent when none.
       unsentRoutes: z.number().int().positive().optional(),
     }),
   ],

@@ -490,7 +490,7 @@
       const w = s.why || {};
       const pin = (i) => (suggest.mode === "loop" ? "The start" : i ? "B" : "A");
       const msg = s.reason === "streets-fetch" ? StreetMessages.describe(s.download, Date.now())
-        : s.reason === "no-street-data" ? "No streets were found around here."
+        : s.reason === "no-street-data" ? "No walkable streets were found around here."
         : s.reason === "off-network" ? `${pin(w.point)} is more than ${fmtDist(LocalRouter.SNAP_M / 1000)} from any walkable street. Move it closer to a street.`
         : s.reason === "one-way" ? "A and B are on the same street network, but one-way streets block every way between them."
         : s.reason === "no-path" ? `A and B sit on separate pieces of the street map${w.gap ? ` (about ${fmtDist(w.gap.m / 1000)} apart)` : ""}. Move a pin.`

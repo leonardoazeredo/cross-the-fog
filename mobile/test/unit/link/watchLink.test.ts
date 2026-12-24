@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PairError } from "../../../src/link/types";
 import { route } from "../history/fixtures";
 
 const native = {
   linkStatus: vi.fn(),
   pairWatch: vi.fn(),
+  cancelPairWatch: vi.fn(),
   unpairWatch: vi.fn(),
   pendingActivities: vi.fn(),
   unreadableActivities: vi.fn(),
@@ -15,7 +17,7 @@ const native = {
 };
 vi.mock("../../../src/platform/platformModule", () => native);
 
-const { createNativeWatchLink, routeName, PairError } = await import("../../../src/link/watchLink");
+const { createNativeWatchLink, routeName } = await import("../../../src/link/watchLink");
 
 const id = "0b6b7a6e-4a53-4d6e-9a53-1f3f1d3a0001";
 const routeId = "0b6b7a6e-4a53-4d6e-9a53-1f3f1d3a0002";
@@ -164,23 +166,26 @@ describe("native watch link", () => {
       expect(native.pairWatch).toHaveBeenCalledExactlyOnceWith(qr);
     });
 
-    it("rejects with `no transport` while no radio adapter exists", async () => {
-      native.pairWatch.mockRejectedValue(failure("ERR_NO_TRANSPORT"));
+    it.each([
+      ["ERR_NO_TRANSPORT", "no-transport", "no transport"],
+      ["ERR_INVALID_QR", "invalid-qr", "invalid pairing code"],
+      ["ERR_PAIR_BUSY", "busy", "a pairing is running"],
+      ["ERR_PAIR_UNREACHABLE", "unreachable", "the watch cannot be reached"],
+      ["ERR_PAIR_REFUSED", "refused", "the watch refused the code"],
+      ["ERR_PAIR_WRONG_WATCH", "wrong-watch", "not the watch of this code"],
+      ["ERR_PAIR_TIMEOUT", "timeout", "the watch did not answer in time"],
+      ["ERR_PAIR_CANCELLED", "cancelled", "the pairing was cancelled"],
+      ["ERR_PAIR_FAILED", "failed", "pairing failed"],
+      ["ERR_STAGING_KEY_UNUSABLE", "failed", "pairing failed"],
+      ["ERR_UNEXPECTED", "failed", "pairing failed"],
+    ])("gives %s its reason, %s", async (code, reason, message) => {
+      native.pairWatch.mockRejectedValue(failure(code));
       const e = await createNativeWatchLink()
         .pair(qr)
         .catch((x: unknown) => x);
       expect(e).toBeInstanceOf(PairError);
-      expect((e as InstanceType<typeof PairError>).reason).toBe("no-transport");
-      expect((e as Error).message).toBe("no transport");
-    });
-
-    it("rejects an unreadable code as such", async () => {
-      native.pairWatch.mockRejectedValue(failure("ERR_INVALID_QR"));
-      const e = await createNativeWatchLink()
-        .pair(qr)
-        .catch((x: unknown) => x);
-      expect((e as InstanceType<typeof PairError>).reason).toBe("invalid-qr");
-      expect((e as Error).message).toBe("invalid pairing code");
+      expect((e as PairError).reason).toBe(reason);
+      expect((e as Error).message).toBe(message);
     });
 
     it("words any other failure generically and never repeats the code or the native text", async () => {
@@ -189,9 +194,15 @@ describe("native watch link", () => {
         .pair(qr)
         .catch((x: unknown) => x)) as Error;
       expect(e).toBeInstanceOf(PairError);
-      expect((e as InstanceType<typeof PairError>).reason).toBe("failed");
+      expect((e as PairError).reason).toBe("failed");
       expect(e.message).toBe("pairing failed");
       expect(JSON.stringify([e.message, e.cause])).not.toContain("secret");
+    });
+
+    it("cancels through the native side", async () => {
+      native.cancelPairWatch.mockResolvedValue(undefined);
+      await createNativeWatchLink().cancelPair();
+      expect(native.cancelPairWatch).toHaveBeenCalledOnce();
     });
 
     it("unpairs through the native side", async () => {

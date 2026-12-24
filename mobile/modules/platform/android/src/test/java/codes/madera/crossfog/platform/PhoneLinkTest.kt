@@ -6,10 +6,14 @@ import codes.madera.crossfog.link.CloseReason
 import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemRef
 import java.io.File
+import java.security.KeyStoreException
 import javax.crypto.spec.SecretKeySpec
+import kotlin.concurrent.thread
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -22,14 +26,17 @@ class PhoneLinkTest {
   private val emitted = mutableListOf<Pair<String, Map<String, Any?>>>()
   private val stores = StagingStores()
 
-  private fun link() = PhoneLink(
+  private fun link(onEmit: () -> Unit = {}, identityPresent: () -> Boolean = { true }) = PhoneLink(
     staging = stores.forDir(File(tmp.root, "staging"), StoreKind.STAGING, { key }, {}),
     outbox = stores.forDir(File(tmp.root, "outbox"), StoreKind.OUTBOX, { key }, {}),
     linkDir = File(tmp.root, "link"),
     syncDir = {},
-    identityPresent = { true },
+    identity = noIdentity(identityPresent),
     log = {},
-  ) { name, payload -> emitted += name to payload }
+  ) { name, payload ->
+    emitted += name to payload
+    onEmit()
+  }
 
   private fun routeJson(gpx: String = "<gpx/>") =
     """{"routeId":"$a","name":"Route","createdAt":"2026-11-16T10:00:00Z","gpx":"$gpx"}""".toByteArray()
@@ -100,5 +107,84 @@ class PhoneLinkTest {
     val status = link().state.status()
     assertFalse(status.paired)
     assertFalse(status.reachable)
+  }
+
+  private val pin = ByteArray(32) { 1 }
+  private val notPaired = "linkStatus" to mapOf<String, Any?>("paired" to false, "reachable" to false)
+
+  /** A paired link whose status hears [first] when it asks for the key, and [second] when it asks again. */
+  private fun pairedLink(first: (PhoneLink) -> Boolean, second: (PhoneLink) -> Boolean): PhoneLink {
+    lateinit var l: PhoneLink
+    var asked = 0
+    l = link { if (asked++ == 0) first(l) else second(l) }
+    l.pins.put(pin)
+    return l
+  }
+
+  @Test
+  fun theSamePinStoredAgainAfterTheKeyReadAsGoneStays() {
+    val l = pairedLink(first = { it.pins.put(pin); false }, second = { true })
+    assertTrue(l.state.status().paired)
+    assertArrayEquals(pin, l.pins.get())
+    assertEquals(emptyList<Any>(), emitted)
+  }
+
+  @Test
+  fun aKeystoreThatFailsOnTheSecondQuestionKeepsThePinAndReadsAsNotPaired() {
+    val l = pairedLink(first = { false }, second = { throw KeyStoreException("busy") })
+    assertFalse(l.state.status().paired)
+    assertArrayEquals(pin, l.pins.get())
+    assertEquals(emptyList<Any>(), emitted)
+  }
+
+  @Test
+  fun aPinStoredWhileAStaleOneIsBeingClearedStays() {
+    val later = ByteArray(32) { 2 }
+    var pairing: Thread? = null
+    val l = pairedLink(
+      first = { false },
+      second = { link ->
+        // Limited, because the store lets the new pin in only once the old one is cleared.
+        pairing = thread { link.pins.put(later) }.apply { join(1000) }
+        false
+      },
+    )
+    assertFalse(l.state.status().paired)
+    pairing!!.join()
+    assertArrayEquals(later, l.pins.get())
+  }
+
+  @Test
+  fun aPinRemovedWhileTheStatusAsksForTheKeyReadsAsNotPairedAndIsNotAnnounced() {
+    val l = pairedLink(first = { it.pins.clear(); false }, second = { true })
+    assertFalse(l.state.status().paired)
+    assertEquals(emptyList<Any>(), emitted)
+  }
+
+  @Test
+  fun aStalePinIsAnnouncedOutsideThePinStoresMonitor() {
+    lateinit var l: PhoneLink
+    val held = mutableListOf<Boolean>()
+    l = link(onEmit = { held += Thread.holdsLock(l.pins) }) { false }
+    l.pins.put(pin)
+    l.state.status()
+    assertEquals(listOf(notPaired), emitted)
+    assertEquals(listOf(false), held)
+  }
+
+  @Test
+  fun aStalePinThatCannotBeClearedStaysAndReadsAsNotPaired() {
+    assumeFalse("root writes to any folder", System.getProperty("user.name") == "root")
+    val l = link { false }
+    l.pins.put(pin)
+    val linkDir = File(tmp.root, "link")
+    check(linkDir.setWritable(false))
+    try {
+      assertFalse(l.state.status().paired)
+      assertArrayEquals(pin, l.pins.get())
+      assertEquals(emptyList<Any>(), emitted)
+    } finally {
+      linkDir.setWritable(true)
+    }
   }
 }

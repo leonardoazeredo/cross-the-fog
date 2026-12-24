@@ -444,4 +444,68 @@ class PairingTest {
       assertEquals("digit $i", PairRejection.WRONG_CODE, offer.attempt(flipped, w, p))
     }
   }
+
+  /**
+   * A pairing whose connection is lost while the watch, the TLS server, is not secured yet. [cut] arms
+   * the rig's filters; the same offer, QR, clock and pin stores must then pair.
+   */
+  private fun cutInsideTheHandshake(phoneReason: CloseReason, cut: (Rig) -> Unit) {
+    val clock = FakeClock()
+    val config = LinkConfig()
+    val offer = PairingOffer(clock, config)
+    val qr = offer.payload(TestKeys.watch.spkiHash(), "tcp:192.168.1.5:4242")
+    val watchPins = MemoryPins()
+    val phonePins = MemoryPins()
+
+    fun attempt(filters: (Rig) -> Unit): Pair<InfoEvents, InfoEvents> {
+      val watchOut = QueueStream()
+      val phoneOut = QueueStream()
+      val watchEvents = InfoEvents()
+      val phoneEvents = InfoEvents()
+      val watch = Sessions.pairingWatch(watchOut, TestKeys.watch, offer, watchPins, clock, config, watchEvents)
+      val phone = Sessions.pairingPhone(phoneOut, TestKeys.phone, qr, phonePins, clock, config, phoneEvents)
+      val rig = Rig(BuiltSide(watch, watchOut), BuiltSide(phone, phoneOut))
+      filters(rig)
+      rig.run()
+      return watchEvents to phoneEvents
+    }
+
+    val (watch, phone) = attempt(cut)
+    assertEquals(listOf(CloseReason.TLS_FAILED), watch.infos.map { it.reason })
+    assertEquals(listOf(phoneReason), phone.infos.map { it.reason })
+    assertEquals(0, watch.ready)
+    assertEquals(0, watchPins.puts)
+    assertEquals(0, phonePins.puts)
+    assertTrue(offer.isOpen)
+
+    val (watchAgain, phoneAgain) = attempt {}
+    assertEquals(listOf(CloseReason.PAIRING_COMPLETE), watchAgain.infos.map { it.reason })
+    assertEquals(listOf(CloseReason.PAIRING_COMPLETE), phoneAgain.infos.map { it.reason })
+    assertArrayEquals(TestKeys.phone.spkiHash(), watchPins.get())
+    assertArrayEquals(TestKeys.watch.spkiHash(), phonePins.get())
+  }
+
+  @Test
+  fun aCutBeforeThePhoneHearsTheWatchStoresNothingAndTheSameQrStillPairs() =
+    cutInsideTheHandshake(CloseReason.TLS_FAILED) { rig ->
+      rig.toClient = {
+        rig.cut()
+        it
+      }
+    }
+
+  @Test
+  fun aCutOnThePhonesLastHandshakeFlightStoresNothingAndTheSameQrStillPairs() =
+    // The phone, the TLS client, has finished its own half by then, and no alert says that the watch refused it.
+    cutInsideTheHandshake(CloseReason.TLS_TRUNCATED) { rig ->
+      var watchSpoke = false
+      rig.toClient = {
+        watchSpoke = true
+        it
+      }
+      rig.toServer = {
+        if (watchSpoke) rig.cut()
+        it
+      }
+    }
 }

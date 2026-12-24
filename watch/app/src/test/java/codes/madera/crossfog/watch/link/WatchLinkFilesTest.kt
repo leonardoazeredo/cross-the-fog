@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -93,5 +94,36 @@ class WatchLinkFilesTest {
         assertEquals("crossfog.link.watch.v1", WatchLinkNames.IDENTITY_ALIAS)
         assertEquals("link_routes", WatchLinkNames.ROUTES_PREFS)
         assertEquals("route-", WatchLinkNames.ROUTE_FILE_PREFIX)
+    }
+
+    /** Runs [block] while nothing in [folder] can be looked up. */
+    private fun whileNotSearchable(
+        folder: File,
+        block: () -> Unit,
+    ) {
+        assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+        check(folder.setExecutable(false))
+        try {
+            block()
+        } finally {
+            folder.setExecutable(true)
+        }
+    }
+
+    @Test
+    fun clearingAPinThatCannotBeLookedUpThrows() {
+        val store = FilePinStore(dir, {})
+        store.put(pin)
+        whileNotSearchable(dir) { assertThrows(IOException::class.java) { store.clear() } }
+        assertArrayEquals(pin, store.get())
+    }
+
+    @Test
+    fun clearingAPinWhoseFolderCannotBeLookedUpThrows() {
+        val parent = File(tmp.root, "parent")
+        val store = FilePinStore(File(parent, "link"), {})
+        store.put(pin)
+        whileNotSearchable(parent) { assertThrows(IOException::class.java) { store.clear() } }
+        assertArrayEquals(pin, store.get())
     }
 }

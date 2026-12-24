@@ -63,13 +63,14 @@ internal class RecordingOutboxHook(
 /**
  * The watch's half of the link that does not need a radio: the walks waiting for the phone, the routes
  * it may send, the ledger, and the pairing state. Nothing here can pair or reach a phone; [status]
- * says so by reading what is stored.
+ * says so by reading what is stored. Sessions and pairing must use this [pins]: [status] clears a pin whose
+ * key is gone under its monitor, which another instance would not share.
  */
 internal class WatchLink(
     val outbox: WatchOutbox,
     ledger: ItemLedger,
     val routes: WatchRoutes,
-    private val pins: PinStore,
+    val pins: PinStore,
     private val identityPresent: () -> Boolean,
 ) {
     val events = WatchLinkEvents(ledger, outbox)
@@ -84,31 +85,17 @@ internal class WatchLink(
             0
         }
 
-    private fun paired(): Boolean {
-        if (readPin() == null) return false
-        // Not knowing is not unpairing: the pin stays and the next read asks again.
-        val present =
-            try {
-                identityPresent()
-            } catch (e: Exception) {
-                return false
+    private fun paired(): Boolean =
+        try {
+            when {
+                pins.get() == null -> false
+                identityPresent() -> true
+                // Asked again there, because a pairing may have made its key and stored its pin since the first answer.
+                pins.clearIfStale { !identityPresent() } -> false
+                else -> pins.get() != null
             }
-        if (!present) clearPin()
-        return present
-    }
-
-    private fun readPin(): ByteArray? =
-        try {
-            pins.get()
         } catch (e: Exception) {
-            null
+            // Not knowing is not unpairing, and a clear that failed may have left the pin: the next read asks again.
+            false
         }
-
-    private fun clearPin() {
-        try {
-            pins.clear()
-        } catch (e: Exception) {
-            // The next read asks again.
-        }
-    }
 }

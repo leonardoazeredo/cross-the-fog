@@ -8,6 +8,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -26,7 +27,9 @@ class WatchOutboxTest {
     private fun outbox(
         syncDir: (File) -> Unit = {},
         ledger: ItemLedger = ledger(),
-    ) = WatchOutbox(dir, ledger, syncDir)
+        deleteFile: (File) -> Boolean = File::delete,
+        log: (String) -> Unit = {},
+    ) = WatchOutbox(dir, ledger, syncDir, deleteFile, log)
 
     private fun gpx(n: Int = 1) = "<gpx>walk $n</gpx>".toByteArray()
 
@@ -85,6 +88,106 @@ class WatchOutboxTest {
         box.delete(ID_A)
         assertNull(box.next())
         assertEquals(0, box.queuedCount())
+    }
+
+    @Test
+    fun aConfirmedWalkWhoseFileStaysIsNotOfferedOrCountedAndItsDeleteIsTriedAgain() {
+        var fails = true
+        val box = outbox(deleteFile = { !fails && it.delete() })
+        box.add(gpx(), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        assertNull(box.next())
+        assertEquals(0, box.queuedCount())
+        assertTrue(box.holds(ID_A))
+        fails = false
+        assertNull(box.next())
+        assertEquals(false, box.holds(ID_A))
+    }
+
+    @Test
+    fun aFailedDeleteIsLoggedOnceHoweverOftenItIsTriedAgain() {
+        val lines = mutableListOf<String>()
+        val box = outbox(deleteFile = { false }, log = { lines += it })
+        box.add(gpx(), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        repeat(3) { box.next() }
+        box.delete(ID_A)
+        assertEquals(listOf("a confirmed walk could not be deleted"), lines)
+    }
+
+    @Test
+    fun aDeleteThatThrowsIsAFailedDeleteAndTheLedgerStillHearsTheConfirmation() {
+        val l = ledger()
+        val box = outbox(ledger = l, deleteFile = { throw SecurityException() })
+        box.add(gpx(), "v", newId = ids(ID_A))
+        repeat(2) { l.onClosed(storeFailed(ID_A)) }
+        box.delete(ID_A)
+        assertNull(box.next())
+        assertEquals(null, ledgerStore.text?.lines()?.firstOrNull { it.startsWith(ID_A) })
+    }
+
+    @Test
+    fun aListingThatFailsForgetsNoConfirmedWalk() {
+        val box = outbox(deleteFile = { false })
+        box.add(gpx(), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        try {
+            dir.setReadable(false)
+            // Root lists it all the same.
+            assumeTrue(dir.listFiles() == null)
+            assertNull(box.next())
+        } finally {
+            dir.setReadable(true)
+        }
+        assertNull(box.next())
+    }
+
+    @Test
+    fun aConfirmedWalkWhoseFileIsCertainlyGoneIsForgotten() {
+        val box = outbox(deleteFile = { false })
+        box.add(gpx(1), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        File(dir, "$ID_A.json").delete()
+        assertNull(box.next())
+        // Another instance writes the file, so only the check in next() can have forgotten the id.
+        outbox().add(gpx(2), "v", newId = ids(ID_A))
+        assertEquals(ID_A, box.next()!!.activityId)
+    }
+
+    @Test
+    fun aNewCopyUnderTheIdOfAConfirmedWalkIsOfferedAndKept() {
+        var fails = true
+        val box = outbox(deleteFile = { !fails && it.delete() })
+        box.add(gpx(1), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        fails = false
+        box.add(gpx(2), "v", newId = ids(ID_A))
+        assertEquals("<gpx>walk 2</gpx>", box.next()?.gpx)
+        assertTrue(box.holds(ID_A))
+    }
+
+    @Test
+    fun aNewCopyIsKeptAlsoWhenTheFolderSyncAfterItsRenameFails() {
+        var fails = true
+        var syncFails = false
+        val box = outbox(syncDir = { if (syncFails) throw IOException() }, deleteFile = { !fails && it.delete() })
+        box.add(gpx(1), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        fails = false
+        syncFails = true
+        assertThrows(IOException::class.java) { box.add(gpx(2), "v", newId = ids(ID_A)) }
+        assertEquals("<gpx>walk 2</gpx>", box.next()?.gpx)
+        assertTrue(box.holds(ID_A))
+    }
+
+    @Test
+    fun anAddThatFailsLeavesTheConfirmedCopyUnoffered() {
+        val box = outbox(deleteFile = { false })
+        box.add(gpx(1), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        File(dir, "$ID_A.json.tmp").mkdir()
+        assertThrows(IOException::class.java) { box.add(gpx(2), "v", newId = ids(ID_A)) }
+        assertNull(box.next())
     }
 
     @Test

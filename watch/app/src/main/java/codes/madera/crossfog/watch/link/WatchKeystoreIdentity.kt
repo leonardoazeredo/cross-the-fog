@@ -24,12 +24,27 @@ internal class WatchKeystoreIdentity private constructor(
     companion object {
         private const val PROVIDER = "AndroidKeyStore"
 
-        fun exists(alias: String = WatchLinkNames.IDENTITY_ALIAS): Boolean = keyStore().containsAlias(alias)
+        /**
+         * Whether the key under [alias] is there; throws when the Keystore fails. Not `containsAlias`: that answers
+         * false for a Keystore that fails too, and a false here clears a good pin. On Android 10 and 11 `getKey`
+         * also answers null for a Keystore that cannot be reached; from 12 on it throws.
+         */
+        fun exists(alias: String = WatchLinkNames.IDENTITY_ALIAS): Boolean = keyStore().getKey(alias, null) != null
 
-        /** The identity under [alias], made on first use; a second call returns the same key. */
+        /**
+         * The identity under [alias], made on first use; a second call returns the same key. Throws, and makes nothing,
+         * when the Keystore fails. Like [exists] it asks for the key itself, and on Android 10 and 11 it has the same
+         * limit: a Keystore that cannot be reached there reads as one without the key.
+         */
         fun loadOrCreate(alias: String = WatchLinkNames.IDENTITY_ALIAS): Identity {
             val store = keyStore()
-            if (!store.containsAlias(alias)) generate(alias)
+            if (store.getKey(alias, null) == null) generate(alias)
+            return load(alias)
+        }
+
+        /** The identity under [alias]; throws, and makes nothing, when it is not there or the Keystore fails. */
+        fun load(alias: String = WatchLinkNames.IDENTITY_ALIAS): Identity {
+            val store = keyStore()
             val chain =
                 store.getCertificateChain(alias)?.map { it as X509Certificate }
                     ?: throw IllegalStateException("the link identity has no certificate")

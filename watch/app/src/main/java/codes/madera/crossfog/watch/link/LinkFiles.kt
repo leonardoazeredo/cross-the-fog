@@ -8,17 +8,20 @@ import codes.madera.crossfog.link.Spki
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
 
 /**
  * Replaces `dir/name` with [bytes] in one step: the new content is written and synced under a
  * temporary name, renamed over the old file, and the directory entry is synced, so a crash leaves the
- * old content or the new, never part of either.
+ * old content or the new, never part of either. [onRenamed] runs once `name` is the new content,
+ * also when the directory sync after it then throws.
  */
 internal fun writeFileAtomically(
     dir: File,
     name: String,
     bytes: ByteArray,
     syncDir: (File) -> Unit,
+    onRenamed: () -> Unit = {},
 ) {
     if (!dir.isDirectory) {
         if (!dir.mkdirs()) throw IOException("cannot create the link directory")
@@ -30,6 +33,7 @@ internal fun writeFileAtomically(
         out.fd.sync()
     }
     if (!tmp.renameTo(File(dir, name))) throw IOException("cannot rename the link file")
+    onRenamed()
     syncDir(dir)
 }
 
@@ -69,10 +73,18 @@ internal class FilePinStore(
 
     @Synchronized
     override fun clear() {
-        // No directory means no pin was ever written, and there is nothing to sync.
-        if (!dir.isDirectory) return
-        if (!file.delete() && file.exists()) throw IOException("cannot delete the pin")
+        // No directory means no pin was ever written, and there is nothing to sync. Not isDirectory or exists():
+        // both are also false when the question itself fails, and an unpair must not end well with the pin still there.
+        if (Files.notExists(dir.toPath())) return
+        if (!file.delete() && !Files.notExists(file.toPath())) throw IOException("cannot delete the pin")
         syncDir(dir)
+    }
+
+    @Synchronized
+    override fun clearIfStale(keyIsGone: () -> Boolean): Boolean {
+        if (!keyIsGone()) return false
+        clear()
+        return true
     }
 }
 
