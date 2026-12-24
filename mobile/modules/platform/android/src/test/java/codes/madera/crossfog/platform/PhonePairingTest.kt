@@ -67,7 +67,7 @@ class PhonePairingTest {
     assertNull(phone.outcomeOf(watch.qr))
     assertArrayEquals(watchHash, phone.pins.get())
     assertArrayEquals(PairingKeys.phone.spkiHash(), watch.pin)
-    assertEquals("the page hears the status before the call returns", listOf("key", "connect", "emit true", "report"), phone.steps.toList())
+    assertEquals("the page hears the status before the call returns", listOf("load", "connect", "emit true", "report"), phone.steps.toList())
   }
 
   @Test
@@ -179,12 +179,12 @@ class PhonePairingTest {
   fun aPairingThatCannotStartClosesItsSocketAndFails() {
     withOldPin()
     val watch = watch()
-    phone.onMakeKey = { throw KeyStoreException("busy") }
+    phone.onKey = { throw KeyStoreException("busy") }
     assertEquals("no key", PairFailureKind.FAILED, phone.outcomeOf(watch.qr))
     assertEquals(0, phone.sockets.size)
-    phone.onMakeKey = { throw OutOfMemoryError() }
+    phone.onKey = { throw OutOfMemoryError() }
     assertEquals("an Error", PairFailureKind.FAILED, phone.outcomeOf(watch.qr))
-    phone.onMakeKey = {}
+    phone.onKey = {}
     phone.onStreams = { throw IOException("no stream") }
     assertEquals("no streams", PairFailureKind.FAILED, phone.outcomeOf(watch.qr))
     phone.onStreams = {}
@@ -253,7 +253,7 @@ class PhonePairingTest {
   @Test
   fun aCancelBeforeTheConnectConnectsNothing() {
     withOldPin()
-    phone.onMakeKey = { phone.pairing.cancel() }
+    phone.onKey = { phone.pairing.cancel() }
     assertEquals(PairFailureKind.CANCELLED, phone.outcomeOf(watch().qr))
     assertFalse("connect" in phone.steps)
     assertOldPinStays()
@@ -559,7 +559,7 @@ class PhonePairingTest {
     val port = Listener {}.use { it.port }
     assertEquals(PairFailureKind.UNREACHABLE, phone.outcomeOf(Listener.qr(watchHash, ByteArray(16), port)))
     assertNull(phone.pins.get())
-    assertEquals(listOf("emit false", "key", "connect", "report"), phone.steps.toList())
+    assertEquals(listOf("emit false", "make", "connect", "report"), phone.steps.toList())
     assertFalse(phone.state.status().paired)
   }
 
@@ -580,12 +580,46 @@ class PhonePairingTest {
   }
 
   @Test
+  fun aFirstPairingMakesItsKeyOnlyAfterItWasSaidToBeAbsent() {
+    phone.hasKey = false
+    assertNull(phone.outcomeOf(watch().qr))
+    assertEquals(listOf("make", "connect", "emit true", "report"), phone.steps.toList())
+  }
+
+  @Test
+  fun aFirstPairingWhoseKeystoreCannotAnswerMakesNoKey() {
+    phone.onAskKey = { throw KeyStoreException("busy") }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertEquals(listOf("report"), phone.steps.toList())
+  }
+
+  @Test
+  fun aKeyThatIsThereButDoesNotLoadIsNotReplaced() {
+    withOldPin()
+    aKeyThatDoesNotLoadFails()
+    assertOldPinStays()
+  }
+
+  @Test
+  fun aKeyThatDoesNotLoadIsNotReplacedInAFirstPairingEither() {
+    aKeyThatDoesNotLoadFails()
+    assertNull(phone.pins.get())
+    assertEquals(emptyList<Boolean>(), phone.events.toList())
+  }
+
+  private fun aKeyThatDoesNotLoadFails() {
+    phone.onKey = { throw IllegalStateException("the link identity has no key") }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertEquals("neither made nor connected", listOf("load", "report"), phone.steps.toList())
+  }
+
+  @Test
   fun aStalePinThatCannotBeClearedEndsThePairingBeforeAKeyIsMade() {
     withOldPin()
     phone.hasKey = false
     phone.onClear = { throw IOException("cannot delete the pin") }
     assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
-    assertFalse("key" in phone.steps)
+    assertFalse("make" in phone.steps || "load" in phone.steps)
     assertArrayEquals(oldPin, phone.pins.get())
     assertEquals(listOf(false), phone.events.toList())
     phone.onClear = { it() }
@@ -630,9 +664,9 @@ class PhonePairingTest {
     phone.onConnect = { throw IOException("failed to connect to /127.0.0.1:${watch.port} with ${watch.qr}") }
     phone.outcomeOf(watch.qr)?.let { told += it.text }
     phone.onConnect = { it() }
-    phone.onMakeKey = { throw IllegalStateException(watch.qr) }
+    phone.onKey = { throw IllegalStateException(watch.qr) }
     phone.outcomeOf(watch.qr)?.let { told += it.text }
-    phone.onMakeKey = {}
+    phone.onKey = {}
     phone.newSession = { _, _, _, _, _, _, _ -> throw IllegalStateException(watch.qr) }
     phone.outcomeOf(watch.qr)?.let { told += it.text }
     assertEquals(listOf(PairFailureKind.UNREACHABLE.text, PairFailureKind.FAILED.text, PairFailureKind.FAILED.text), told.toList())
@@ -662,7 +696,7 @@ class PhonePairingTest {
       val together = CyclicBarrier(2)
       val meet = { together.await(WAIT_S, TimeUnit.SECONDS).let { } }
       fun at(n: Int) = { if (n == step) meet() }
-      phone.onMakeKey = at(0)
+      phone.onKey = at(0)
       phone.onConnect = {
         at(1)()
         it()

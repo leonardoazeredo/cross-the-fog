@@ -78,6 +78,9 @@ internal object PairingKeys {
   }
 }
 
+/** For a link that never pairs. */
+internal fun noIdentity(isPresent: () -> Boolean = { true }) = LinkIdentity(isPresent, load = { error("not here") }, make = { error("not here") })
+
 internal class WatchClock : Clock {
   @Volatile var ahead = 0L
 
@@ -174,7 +177,9 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
 
   @Volatile var hasKey = true
   @Volatile var onAskKey: () -> Unit = {}
-  @Volatile var onMakeKey: () -> Unit = {}
+
+  /** As the key is loaded or made. */
+  @Volatile var onKey: () -> Unit = {}
   @Volatile var onEmit: (Boolean) -> Unit = {}
   @Volatile var onConnect: (connect: () -> Unit) -> Unit = { it() }
   @Volatile var onCloseSocket: () -> Unit = {}
@@ -213,22 +218,26 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
     }
   }
 
-  private val identityPresent = {
-    notUnderLock("identityPresent")
-    onAskKey()
-    hasKey
+  private val identity = LinkIdentity(
+    isPresent = {
+      notUnderLock("isPresent")
+      onAskKey()
+      hasKey
+    },
+    load = { key("load") },
+    make = { key("make").also { hasKey = true } },
+  )
+
+  private fun key(how: String): Identity {
+    notUnderLock(how)
+    steps += how
+    onKey()
+    return PairingKeys.phone
   }
 
   val pairing: PhonePairing = PhonePairing(
     pins,
-    identityPresent,
-    identity = {
-      notUnderLock("identity")
-      steps += "key"
-      onMakeKey()
-      hasKey = true
-      PairingKeys.phone
-    },
+    identity,
     announce = { state.announce() },
     log = { logged += it },
     limits = limits,
@@ -246,7 +255,7 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
 
   val state: LinkState = LinkState(
     pins,
-    identityPresent,
+    identity.isPresent,
     onChange = {
       notUnderLock("emit")
       assertFalse("reachable", it.reachable)
@@ -304,7 +313,7 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
 
   /** What every way out must leave: another call pairs. */
   fun pairsAgain() {
-    onMakeKey = {}
+    onKey = {}
     onAskKey = {}
     onEmit = {}
     onConnect = { it() }

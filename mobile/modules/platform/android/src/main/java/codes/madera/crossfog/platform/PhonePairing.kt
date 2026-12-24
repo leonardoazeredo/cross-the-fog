@@ -34,6 +34,36 @@ internal class PairingLimits(
   ),
 )
 
+/** How a pairing can fail: the code JS gets and a fixed text, which says nothing of what was scanned or thrown. */
+internal enum class PairFailureKind(val code: String, val text: String) {
+  /** The text is not a pairing code this version reads. */
+  INVALID_QR("ERR_INVALID_QR", "invalid pairing code"),
+
+  /** The code asks for Bluetooth, which the phone does not speak yet. */
+  NO_TRANSPORT("ERR_NO_TRANSPORT", "no transport"),
+
+  /** Another pairing is running. */
+  BUSY("ERR_PAIR_BUSY", "a pairing is running"),
+
+  /** No connection to the watch: refused, or none in time. */
+  UNREACHABLE("ERR_PAIR_UNREACHABLE", "the watch cannot be reached"),
+
+  /** The watch did not take the code: wrong, used or expired. */
+  REFUSED("ERR_PAIR_REFUSED", "the watch refused the code"),
+
+  /** What answered does not hold the key the code names. */
+  WRONG_WATCH("ERR_PAIR_WRONG_WATCH", "not the watch of this code"),
+
+  /** The watch was connected and did not answer in time. */
+  TIMEOUT("ERR_PAIR_TIMEOUT", "the watch did not answer in time"),
+
+  /** By the user or by an unpair. The watch may have stored this phone's key all the same. */
+  CANCELLED("ERR_PAIR_CANCELLED", "the pairing was cancelled"),
+
+  /** Anything else. The watch may have stored this phone's key all the same. */
+  FAILED("ERR_PAIR_FAILED", "the pairing failed"),
+}
+
 internal typealias NewPairingSession = (ByteStream, Identity, QrPayload, PinStore, Clock, LinkConfig, LinkEvents) -> SecureSession
 
 /**
@@ -49,19 +79,17 @@ internal typealias NewPairingSession = (ByteStream, Identity, QrPayload, PinStor
  * failure it may trust this phone although this phone does not trust it (`link/README.md`, "Pairing").
  *
  * Lock order: [lock] first, the [pins]' monitor second. The pin store asks the Keystore while it holds its monitor
- * ([PinStore.clearIfStale]), so [identityPresent] must not come back here. Nothing is emitted, connected or waited
+ * ([PinStore.clearIfStale]), so [LinkIdentity.isPresent] must not come back here. Nothing is emitted, connected or waited
  * for under [lock], but a store that waits for its monitor makes a [cancel] wait too.
  *
  * @param pins the process's one pin store.
- * @param identityPresent whether this phone's key is there; throws when the Keystore cannot say.
- * @param identity this phone's key, made if there is none; throws when the Keystore cannot say.
+ * @param identity this phone's key. One is made only after it was said to be absent.
  * @param announce tells the page the link status as it is stored now.
  * @param log gets a role and the class of what was thrown, nothing else: a connect error's text holds the watch's address.
  */
 internal class PhonePairing(
   private val pins: PinStore,
-  private val identityPresent: () -> Boolean,
-  private val identity: () -> Identity,
+  private val identity: LinkIdentity,
   private val announce: () -> Unit,
   private val log: (String) -> Unit,
   private val limits: PairingLimits = PairingLimits(),
@@ -97,7 +125,11 @@ internal class PhonePairing(
     }
   }
 
-  /** Ends the running attempt, if any, without waiting for its end. One that has stored its pin still reports paired. */
+  /**
+   * Ends the running attempt, if any, without waiting for its end. One that has stored its pin still reports paired.
+   * A call of [pair] that has not begun is not ended.
+   * It may wait for a write of the pin that is under way, and that write for a status that asks the Keystore.
+   */
   fun cancel() {
     val attempt = lock.withLock {
       current?.also { if (!it.stored) it.decide(PairFailureKind.CANCELLED) }
@@ -141,8 +173,9 @@ internal class PhonePairing(
     private var session: SecureSession? = null
 
     fun start(qr: QrPayload, address: InetSocketAddress) {
-      clearStalePin()
-      val key = identity()
+      // Only an "absent" may lead to a new key. A load that finds none after a "present" is a Keystore that failed,
+      // and a new key would replace a good one and leave the old pin reading as paired.
+      val key = if (keyIsAbsent()) identity.make() else identity.load()
       val socket = newSocket()
       goOn { this.socket = socket }
       try {
@@ -161,19 +194,20 @@ internal class PhonePairing(
     }
 
     /**
-     * With this phone's key gone the old pin is a pairing in name only, and the key made next would make it read as a
-     * working one. Not under the lock, as it waits for the Keystore. Throws, and so ends the attempt before a key is
-     * made, when the Keystore cannot say or the clear fails.
+     * Whether this phone has no key. An old pin is cleared then: without the key it is a pairing in name only, and the
+     * key made next would make it read as a working one. Not under the lock, as it waits for the Keystore. Throws, and
+     * so ends the attempt before a key is made, when the Keystore cannot say or the clear fails.
      */
-    private fun clearStalePin() {
-      if (pins.get() == null) return
-      var keyIsGone = false
+    private fun keyIsAbsent(): Boolean {
+      if (pins.get() == null) return !identity.isPresent()
+      var absent = false
       try {
-        pins.clearIfStale { (!identityPresent()).also { keyIsGone = it } }
+        pins.clearIfStale { (!identity.isPresent()).also { absent = it } }
       } finally {
         // Also after a clear that threw: it may have removed the pin before that.
-        if (keyIsGone) announce()
+        if (absent) announce()
       }
+      return absent
     }
 
     /** Notes what [step] has made, so that a cancel or the cleanup finds it, and stops here if the attempt is decided. */

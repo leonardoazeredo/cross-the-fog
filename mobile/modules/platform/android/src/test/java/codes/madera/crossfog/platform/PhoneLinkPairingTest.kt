@@ -1,5 +1,6 @@
 package codes.madera.crossfog.platform
 
+import codes.madera.crossfog.link.Identity
 import codes.madera.crossfog.link.spkiHash
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -23,7 +24,7 @@ class PhoneLinkPairingTest {
   private val pin = ByteArray(32) { 1 }
   @Volatile private var hasKey = true
   @Volatile private var onEmit: () -> Unit = {}
-  @Volatile private var onMakeKey: () -> Unit = {}
+  @Volatile private var onKey: () -> Unit = {}
 
   private val link by lazy {
     PhoneLink(
@@ -31,11 +32,7 @@ class PhoneLinkPairingTest {
       outbox = StagingStore(File(tmp.root, "outbox"), key, StoreKind.OUTBOX, {}),
       linkDir = File(tmp.root, "link"),
       syncDir = {},
-      identityPresent = { hasKey },
-      identity = {
-        onMakeKey()
-        PairingKeys.phone
-      },
+      identity = LinkIdentity({ hasKey }, load = ::key, make = ::key),
       log = {},
       emit = { name, payload ->
         assertEquals("linkStatus", name)
@@ -43,6 +40,11 @@ class PhoneLinkPairingTest {
         onEmit()
       },
     )
+  }
+
+  private fun key(): Identity {
+    onKey()
+    return PairingKeys.phone
   }
 
   private fun pair(qr: String): PairFailureKind? {
@@ -66,7 +68,7 @@ class PhoneLinkPairingTest {
 
   @Test
   fun theStatesUnpairEndsAPairingThatRuns() {
-    onMakeKey = { link.state.unpair() }
+    onKey = { link.state.unpair() }
     PairingWatch().use { assertEquals(PairFailureKind.CANCELLED, pair(it.qr)) }
     assertNull(link.pins.get())
     assertEquals(listOf(false), said.toList())

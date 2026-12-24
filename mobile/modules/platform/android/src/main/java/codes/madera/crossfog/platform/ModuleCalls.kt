@@ -2,6 +2,9 @@ package codes.madera.crossfog.platform
 
 import expo.modules.kotlin.exception.CodedException
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // The module's link status, pairing and listing calls, and the wrappers that give a failure its code. They are outside
 // PlatformModule, and take the log as an argument, so that a JVM test sees which code a failure gets.
@@ -11,11 +14,38 @@ internal fun statusCall(log: (String) -> Unit, state: () -> LinkState): Map<Stri
   mapOf("paired" to status.paired, "reachable" to status.reachable)
 }
 
-// Only the making of the link is a staging call: an IOException of the pairing itself is the transport's, and in
-// `coded` it would read as a storage failure.
-internal fun pairWatchCall(log: (String) -> Unit, state: () -> LinkState, qr: String) {
-  val made = coded(log) { state() }
-  pairCall { made.pair(qr) }
+/** [PhonePairing.pair]. */
+internal typealias StartPairing = (qr: String, onOutcome: (PairFailureKind?) -> Unit) -> Unit
+
+/**
+ * Pairs with the watch whose code is [qr]; returns when paired, else throws the failure's code with its fixed text and no
+ * cause, since a connect error's text holds the watch's address. Off the caller's thread, because every other call of the
+ * module waits for that one.
+ *
+ * A page reload cancels the caller. All that the pairing needs of it is in the one block, which has no suspension point:
+ * the pairing then runs on by itself and tells the page that is there.
+ *
+ * @param pair makes the link.
+ */
+internal suspend fun pairWatchCall(log: (String) -> Unit, pair: () -> StartPairing, qr: String) {
+  // Takes the outcome also before anyone waits for it, and after nobody does any more.
+  val outcome = CompletableDeferred<PairFailureKind?>()
+  val notMade = withContext(Dispatchers.IO) {
+    try {
+      // Only the making of the link is a staging call: in `coded` a connect error would read as a storage failure.
+      coded(log, pair)(qr) { outcome.complete(it) }
+      null
+    } catch (e: CodedException) {
+      // Returned, as a coroutine may throw a copy of an exception, and a copy of this one can have another code.
+      e
+    } catch (t: Throwable) {
+      log("pairing: ${t.javaClass.simpleName}")
+      outcome.complete(PairFailureKind.FAILED)
+      null
+    }
+  }
+  notMade?.let { throw it }
+  outcome.await()?.let { throw CodedException(it.code, it.text, null) }
 }
 
 internal fun pendingActivitiesCall(log: (String) -> Unit, dir: File, store: () -> StagingStore): List<Map<String, Any?>> =
@@ -34,14 +64,6 @@ internal fun discardUnreadableRoutesCall(log: (String) -> Unit, store: () -> Sta
   if (removed > 0) log("outbox routes that could not be read were removed: $removed")
   return removed
 }
-
-private inline fun <T> pairCall(block: () -> T): T =
-  try {
-    block()
-  } catch (e: Exception) {
-    val failure = pairCallFailure(e) ?: throw e
-    throw CodedException(failure.code, failure.message, null)
-  }
 
 internal inline fun <T> coded(log: (String) -> Unit, block: () -> T): T =
   try {

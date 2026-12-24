@@ -31,7 +31,7 @@ class PhoneLinkTest {
     outbox = stores.forDir(File(tmp.root, "outbox"), StoreKind.OUTBOX, { key }, {}),
     linkDir = File(tmp.root, "link"),
     syncDir = {},
-    identityPresent = identityPresent,
+    identity = noIdentity(identityPresent),
     log = {},
   ) { name, payload ->
     emitted += name to payload

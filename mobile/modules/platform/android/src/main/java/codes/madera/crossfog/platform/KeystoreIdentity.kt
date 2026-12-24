@@ -12,6 +12,12 @@ import java.security.spec.ECGenParameterSpec
 import javax.security.auth.x500.X500Principal
 
 /**
+ * This phone's key, asked for in three ways because the caller decides whether a new one may be made. Each throws when
+ * the Keystore fails. [load] throws when no key is there; [make] keeps one that is.
+ */
+internal class LinkIdentity(val isPresent: () -> Boolean, val load: () -> Identity, val make: () -> Identity)
+
+/**
  * This phone's TLS identity: an EC P-256 key generated inside the Android Keystore, with the self-signed
  * certificate the Keystore makes for it. The private key never leaves the Keystore (it signs there), so
  * nothing here can read, copy or log it. TLS 1.3 signs with SHA-256 over the handshake, and the
@@ -39,6 +45,12 @@ internal class KeystoreIdentity private constructor(
     fun loadOrCreate(alias: String = Keys.LINK_IDENTITY_ALIAS): Identity {
       val store = keyStore()
       if (store.getKey(alias, null) == null) generate(alias)
+      return load(alias)
+    }
+
+    /** The identity under [alias]; throws when it is not there. */
+    fun load(alias: String = Keys.LINK_IDENTITY_ALIAS): Identity {
+      val store = keyStore()
       val chain = store.getCertificateChain(alias)?.map { it as X509Certificate }
         ?: throw IllegalStateException("the link identity has no certificate")
       val key = store.getKey(alias, null) as? PrivateKey ?: throw IllegalStateException("the link identity has no key")
