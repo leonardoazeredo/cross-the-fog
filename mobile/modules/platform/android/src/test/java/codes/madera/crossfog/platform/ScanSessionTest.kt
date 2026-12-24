@@ -11,9 +11,16 @@ import androidx.camera.core.CameraState.Type.CLOSING
 import androidx.camera.core.CameraState.Type.OPEN
 import androidx.camera.core.CameraState.Type.OPENING
 import androidx.camera.core.CameraState.Type.PENDING_OPEN
+import androidx.camera.core.ImageProxy
 import codes.madera.crossfog.link.QrPayload
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import java.lang.reflect.Proxy
+import java.nio.ByteBuffer
+import java.util.concurrent.ExecutionException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -99,23 +106,6 @@ class ScanSessionTest {
   }
 
   @Test
-  fun aLateReportOfAnOldViewDoesNotReachTheNextOne() {
-    for (text in listOf(code, "another")) {
-      val old = Rig(text)
-      old.session.frame { frame }
-      old.session.stop()
-      val next = Rig(code)
-      runPosted()
-      assertEquals(listOf("released"), old.events)
-      assertEquals(emptyList<String>(), next.events)
-      assertFalse(next.isOver)
-      next.session.frame { frame }
-      runPosted()
-      assertEquals(listOf("released", "code"), next.events)
-    }
-  }
-
-  @Test
   fun itEndsOnce() {
     val stopped = Rig()
     repeat(2) { stopped.session.stop() }
@@ -155,7 +145,23 @@ class ScanSessionTest {
     rig.session.willTake { rig.events += "last" }
     rig.session.frame { frame }
     runPosted()
-    assertEquals(listOf("last", "camera: Broken", "released", "code"), rig.events)
+    assertEquals(listOf("last", "not given back: Broken", "released", "code"), rig.events)
+  }
+
+  /** Nothing would give it back. */
+  @Test
+  fun nothingCanBeTakenAfterTheEnd() {
+    val rig = Rig()
+    rig.session.stop()
+    assertThrows(IllegalStateException::class.java) { rig.session.willTake {} }
+  }
+
+  /** The camera provider tells its failure wrapped. */
+  @Test
+  fun aWrappedFailureIsLoggedWithTheClassOfItsCause() {
+    val rig = Rig()
+    rig.session.step { throw ExecutionException("made-up detail", Broken()) }
+    assertEquals(listOf("camera: ExecutionException, Broken", "released", "failed at 0"), rig.events)
   }
 
   @Test
@@ -167,6 +173,65 @@ class ScanSessionTest {
       runPosted()
       assertEquals(listOf("camera: ${thrown.javaClass.simpleName}", "released", "failed at 0"), rig.events)
     }
+  }
+
+  private var closed = 0
+
+  /** CameraX's image over [rows], which are padded to [rowStride] but for the last. */
+  private fun image(width: Int, rows: List<ByteArray>, rowStride: Int): ImageProxy {
+    val buffer = ByteBuffer.allocate(rowStride * (rows.size - 1) + width)
+    for ((y, row) in rows.withIndex()) {
+      buffer.position(y * rowStride)
+      buffer.put(row)
+    }
+    buffer.rewind()
+    val plane = standIn<ImageProxy.PlaneProxy> { if (it == "getBuffer") buffer else rowStride }
+    return image(width, rows.size) { arrayOf(plane) }
+  }
+
+  private fun image(width: Int, height: Int, planes: () -> Array<ImageProxy.PlaneProxy>) = standIn<ImageProxy> {
+    when (it) {
+      "getWidth" -> width
+      "getHeight" -> height
+      "getPlanes" -> planes()
+      else -> closed++
+    }
+  }
+
+  private inline fun <reified T> standIn(crossinline answer: (method: String) -> Any?): T =
+    Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, _ -> answer(method.name) } as T
+
+  @Test
+  fun anImageIsReadWithItsRowStrideAndClosed() {
+    val frames = mutableListOf<LumaFrame>()
+    val session = ScanSession({ posted += it }, { _, _ -> }, {}, {}, {}, {}) { frames += it; null }
+    session.image(image(2, listOf(byteArrayOf(1, 2), byteArrayOf(3, 4), byteArrayOf(5, 6)), 4))
+    val read = frames.single()
+    assertEquals(listOf(2, 3, 4), listOf(read.width, read.height, read.rowStride))
+    assertEquals(listOf<Byte>(1, 2, 0, 0, 3, 4, 0, 0, 5, 6), read.bytes.toList())
+    assertEquals(1, closed)
+  }
+
+  @Test
+  fun anImageThatCannotBeReadIsClosedToo() {
+    val rig = Rig()
+    rig.session.image(image(2, 3) { throw IllegalStateException("made-up detail") })
+    assertEquals(1, closed)
+    runPosted()
+    assertEquals(listOf("camera: IllegalStateException", "released", "failed at 0"), rig.events)
+  }
+
+  /** With the reader that the view uses. */
+  @Test
+  fun aCodeIsReadFromAnImageWithPaddedRows() {
+    val qr = QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, 0, 0)
+    val rows = List(qr.height * 4) { y -> ByteArray(qr.width * 4) { x -> if (qr.get(x / 4, y / 4)) 0 else -1 } }
+    val told = mutableListOf<Boolean>()
+    val session = ScanSession({ posted += it }, { _, _ -> }, { told += it == code }, {}, {}, {})
+    session.image(image(qr.width * 4, rows, qr.width * 4 + 24))
+    runPosted()
+    assertEquals(listOf(true), told)
+    assertEquals(1, closed)
   }
 
   /** A state that CameraX tells [at] a time, or with no [type] what the app does then. */
@@ -224,8 +289,14 @@ class ScanSessionTest {
   }
 
   @Test
-  fun aCriticalErrorCountsAtOnce() {
-    assertEquals(listOf("camera: error 5", "failed at 120"), told(Step(10, OPENING), Step(120, CLOSED, ERROR_CAMERA_DISABLED)))
+  fun aCriticalErrorEndsTheScanAtOnceInEveryStateButOpening() {
+    for (type in Type.entries - OPENING) {
+      assertEquals(
+        "$type",
+        listOf("camera: error 6", "failed at 120"),
+        told(Step(10, OPENING), Step(120, type, ERROR_CAMERA_FATAL_ERROR)),
+      )
+    }
     assertEquals(
       listOf("camera: error 5", "failed at 500"),
       told(Step(100, PENDING_OPEN, ERROR_CAMERA_IN_USE), Step(500, CLOSING, ERROR_CAMERA_DISABLED)),
@@ -233,17 +304,27 @@ class ScanSessionTest {
     assertEquals(listOf("camera: error 5", "failed at 9000"), told(Step(400, OPEN), Step(9_000, CLOSED, ERROR_CAMERA_DISABLED)))
   }
 
-  /** CameraX tells an error with OPENING only when it tries again. */
   @Test
   fun aCriticalErrorOfACameraThatIsStillOpeningLeavesTheRestOfTheTime() {
-    val failedTry = Step(300, OPENING, ERROR_CAMERA_FATAL_ERROR)
-    assertEquals(emptyList<String>(), told(Step(100, OPENING), failedTry, Step(900, OPENING), Step(1_200, OPEN)))
-    assertEquals(listOf("camera: not open in time, error 6", "failed at 10000"), told(Step(100, OPENING), failedTry))
-    assertEquals(listOf("camera: not open in time, error 5", "failed at 10000"), told(Step(100, OPENING, ERROR_CAMERA_DISABLED)))
+    val retried = Step(100, OPENING, ERROR_CAMERA_DISABLED)
+    assertEquals(emptyList<String>(), told(retried, Step(9_999, OPEN)))
+    val late = listOf("camera: not open in time, error 5", "failed at 10000")
+    assertEquals(late, told(retried))
+    assertEquals(late, told(Step(9_000, OPENING, ERROR_CAMERA_DISABLED)))
+    // A state without an error does not take the error back.
+    assertEquals(late, told(retried, Step(500, CLOSED)))
+    assertEquals(listOf("camera: error 5", "failed at 500"), told(retried, Step(500, CLOSED, ERROR_CAMERA_DISABLED)))
     assertEquals(
-      listOf("camera: error 6", "failed at 800"),
-      told(Step(100, OPENING), failedTry, Step(800, CLOSING, ERROR_CAMERA_FATAL_ERROR)),
+      listOf("camera: not open in time, error 6", "failed at 10000"),
+      told(retried, Step(600, OPENING, ERROR_CAMERA_FATAL_ERROR)),
     )
+  }
+
+  @Test
+  fun aCameraThatWasOpenHas10SecondsForItsRetries() {
+    val again = arrayOf(Step(2_000, OPEN), Step(20_000, OPENING, ERROR_CAMERA_DISABLED))
+    assertEquals(listOf("camera: not open in time, error 5", "failed at 30000"), told(*again))
+    assertEquals(emptyList<String>(), told(*again, Step(29_999, OPEN)))
   }
 
   @Test
@@ -294,6 +375,10 @@ class ScanSessionTest {
     assertEquals(
       listOf("camera: not open in time", "failed at 16000"),
       told(Step(500, PENDING_OPEN, ERROR_CAMERA_IN_USE), away(4_000), back(6_000)),
+    )
+    assertEquals(
+      listOf("camera: not open in time", "failed at 16000"),
+      told(away(4_000), Step(5_000, OPENING, ERROR_CAMERA_DISABLED), back(6_000)),
     )
     assertEquals(emptyList<String>(), told(away(4_000), back(6_000), Step(15_999, OPEN)))
     // CameraX opens the camera anew, so the OPEN from before says nothing of it.

@@ -9,7 +9,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -55,9 +54,6 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
     log = PlatformModule.log,
   )
 
-  /** The brightness of the frame that is read. Only the analysis thread uses it. */
-  private var bytes = ByteArray(0)
-
   init {
     addView(picture, LayoutParams(MATCH_PARENT, MATCH_PARENT))
   }
@@ -99,7 +95,7 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
     val analysisThread = Executors.newSingleThreadExecutor()
     session.willTake(analysisThread::shutdown)
     preview.surfaceProvider = picture.surfaceProvider
-    analysis.setAnalyzer(analysisThread, ::read)
+    analysis.setAnalyzer(analysisThread, session::image)
 
     session.willTake {
       analysis.clearAnalyzer()
@@ -111,16 +107,6 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
       session.willTake { states.removeObserver(observer) }
       // Not with the activity, which would hear the last state again on its return, as a new one.
       states.observeForever(observer)
-    }
-  }
-
-  private fun read(image: ImageProxy) = image.use {
-    session.frame {
-      val plane = it.planes[0]
-      val buffer = plane.buffer
-      if (bytes.size != buffer.remaining()) bytes = ByteArray(buffer.remaining())
-      buffer.get(bytes)
-      LumaFrame(bytes, it.width, it.height, plane.rowStride)
     }
   }
 }
