@@ -33,14 +33,15 @@ internal typealias NewPhoneSession = (ByteStream, Identity, PinStore, PhoneRoute
  * One daemon thread accepts. Everything about one connection, the load of the key too, happens on that connection's own
  * threads, so a slow Keystore or a slow host holds up the accepting only while every stranger's place is taken.
  *
- * [start] is called once. [wake] and [stop] may be called from any thread but, for [stop], the main one, also from
- * inside a store or an event. [events], [routes], [sink] and [loadIdentity] are called on the connections' session
- * threads, at times on two at once.
+ * [wake] and [stop] may be called from any thread, also from inside a store or an event. The one exception is that [stop]
+ * must not be called on the main thread, as it can block. [events], [routes], [sink] and [loadIdentity] are called on the
+ * connections' session threads, at times on two at once.
  *
  * Lock order: [lock] comes last. It is held to look at the connections and to decide, never across a call into a socket,
  * a driver, a store, an event, [log] or [onEnd], since each of them can block or come back here.
  *
- * @param server closed by [stop]. If something else closes it, no connection is taken any more and those there run on.
+ * @param server closed by [stop]. If something else closes it, that is logged, no connection is
+ *   taken any more and those there run on.
  * @param loadIdentity this phone's key, asked for again for each connection. It must never make one: the watch trusts the
  *   one it was paired with.
  * @param pins with [routes], [sink] and [events], those of the process's one [PhoneLink]. Whether the phone is paired is
@@ -72,8 +73,14 @@ internal class PhoneListener(
   private var stopped = false
   private var accepting = true
 
-  /** Starts to accept. If it throws, nothing runs and the server socket is still the caller's to close. */
-  fun start() = Thread(::run, "link-listener").apply { isDaemon = true }.start()
+  // One thread, so that a second start throws: it would be a second loop with an end signal of its own.
+  private val acceptor = Thread(::run, "link-listener").apply { isDaemon = true }
+
+  /**
+   * Starts to accept; once only. If the first call throws, nothing runs and the server socket is still the caller's to
+   * close; a second one throws while the listener runs on.
+   */
+  fun start() = acceptor.start()
 
   /** A route was queued. Without a ready session it does nothing: the next one finds the route. */
   fun wake() {
@@ -102,8 +109,9 @@ internal class PhoneListener(
       val socket = try {
         server.accept()
       } catch (t: Throwable) {
-        if (server.isClosed || lock.withLock { stopped }) break
+        if (lock.withLock { stopped }) break
         note(t)
+        if (server.isClosed) break
         pause()
         continue
       }
