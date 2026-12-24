@@ -27,12 +27,16 @@ class PlatformModule : Module() {
   private val staging by lazy { processStagingStores.forDir(stagingDir, StoreKind.STAGING, { stagingKey }, ::fsyncDirectory) }
   private val outbox by lazy { processStagingStores.forDir(outboxDir, StoreKind.OUTBOX, { stagingKey }, ::fsyncDirectory) }
 
-  private val link by lazy {
-    // sendEvent is a no-op while no JS runtime is attached; JS then finds the item through the stores on start.
-    PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, KeystoreIdentity::exists, { Log.w(TAG, it) }) { name, payload ->
-      sendEvent(name, payload)
+  // What this module hears of the process's one PhoneLink, while it is the newest. An event sent with no
+  // page is lost. The stores make good activityStaged and linkStatus when the page starts, but nothing
+  // repeats routeSaved or routeSetAside.
+  private val receiver: LinkEmit = { name, payload -> sendEvent(name, payload) }
+
+  // A getter, so it is made inside the block of the call that uses it and a failure keeps that call's code.
+  private val link: PhoneLink
+    get() = processPhoneLink.link { emit ->
+      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, KeystoreIdentity::exists, { Log.w(TAG, it) }, emit)
     }
-  }
 
   private val saveAs by lazy { SaveAs(context.contentResolver, context.cacheDir) }
   private lateinit var createLauncher: AppContextActivityResultLauncher<CreateInput, Uri?>
@@ -41,6 +45,11 @@ class PlatformModule : Module() {
     Name("Platform")
 
     Events("activityStaged", "linkStatus", "routeSaved", "routeSetAside")
+
+    // Nothing is made here: a throw would stop the modules after this one from being created.
+    OnCreate { processPhoneLink.register(receiver) }
+
+    OnDestroy { processPhoneLink.unregister(receiver) }
 
     AsyncFunction("getDatabaseKeyHex") { keyCall { keys.databaseKey().toHex() } }
 
