@@ -28,7 +28,10 @@ internal suspend fun writeRecordingThenFollow(
     return queued
 }
 
-/** A sync request that fails must not leave the draft: it would come back as a running recording. */
+/**
+ * A sync request that fails must not leave the draft: it would come back as a running recording.
+ * [clearDraft] logs its own failure.
+ */
 internal suspend fun finishRecordingSave(
     requestSync: () -> Unit,
     showSaved: () -> Unit,
@@ -37,7 +40,7 @@ internal suspend fun finishRecordingSave(
 ) {
     saveStep("event=save_sync_failure", log) { requestSync() }
     showSaved()
-    saveStep("event=draft_clear_failure reason=user_save", log) { clearDraft() }
+    clearDraft()
 }
 
 // The class only: a message can hold the file name, and with it the user's title.

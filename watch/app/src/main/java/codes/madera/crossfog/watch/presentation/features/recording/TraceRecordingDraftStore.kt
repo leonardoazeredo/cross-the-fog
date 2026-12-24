@@ -1,6 +1,7 @@
 package codes.madera.crossfog.watch.presentation.features.recording
 
 import android.content.Context
+import android.util.Log
 import codes.madera.crossfog.watch.data.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,8 +19,12 @@ data class TraceRecordingDraftPersistStats(
 
 class TraceRecordingDraftStore internal constructor(
     private val draftDir: File,
+    private val log: (String) -> Unit,
 ) {
-    constructor(context: Context) : this(context.getDir("recording_drafts", Context.MODE_PRIVATE))
+    constructor(context: Context) : this(
+        draftDir = context.getDir("recording_drafts", Context.MODE_PRIVATE),
+        log = { Log.w("TraceRecording", it) },
+    )
 
     private val metadataFile = File(draftDir, "current.json")
     private val metadataTempFile = File(draftDir, "current.json.tmp")
@@ -95,15 +100,16 @@ class TraceRecordingDraftStore internal constructor(
         )
     }
 
-    /** Throws when the draft is still there afterwards: it would come back as a running recording. */
-    suspend fun clear() {
+    /**
+     * A draft that stays is logged and not thrown: it comes back as a running recording at the next start, but
+     * no caller can do more about it. By class only, since the message holds the path.
+     */
+    suspend fun clear(reason: String) {
         withContext(Dispatchers.IO) {
-            try {
-                Files.deleteIfExists(metadataFile.toPath())
-            } finally {
-                metadataTempFile.delete()
-                deleteLegacyGpxArtifacts()
-            }
+            runCatching { Files.deleteIfExists(metadataFile.toPath()) }
+                .onFailure { log("event=draft_clear_failure reason=$reason error=${it.javaClass.simpleName}") }
+            metadataTempFile.delete()
+            deleteLegacyGpxArtifacts()
         }
     }
 

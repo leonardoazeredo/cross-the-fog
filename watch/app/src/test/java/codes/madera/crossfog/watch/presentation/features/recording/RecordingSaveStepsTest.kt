@@ -65,21 +65,16 @@ class RecordingSaveStepsTest {
             log = { logs += it },
         )
 
-    private suspend fun finish(
-        requestSync: () -> Unit = {},
-        clearDraft: suspend () -> Unit = {},
-    ) = finishRecordingSave(
-        requestSync = {
-            done += "sync"
-            requestSync()
-        },
-        showSaved = { done += "shown" },
-        clearDraft = {
-            clearDraft()
-            done += "cleared"
-        },
-        log = { logs += it },
-    )
+    private suspend fun finish(requestSync: () -> Unit = {}) =
+        finishRecordingSave(
+            requestSync = {
+                done += "sync"
+                requestSync()
+            },
+            showSaved = { done += "shown" },
+            clearDraft = { done += "cleared" },
+            log = { logs += it },
+        )
 
     @Test
     fun theStepsRunInOrder() =
@@ -147,7 +142,7 @@ class RecordingSaveStepsTest {
         runTest {
             save(queue = { throw Boom() }, readBack = { throw Boom() }, showOnMap = { throw Boom() })
             save(findPath = { throw Boom() })
-            finish(requestSync = { throw Boom() }, clearDraft = { throw Boom() })
+            finish(requestSync = { throw Boom() })
             assertEquals(
                 listOf(
                     "event=save_queue_failure error=Boom",
@@ -155,7 +150,6 @@ class RecordingSaveStepsTest {
                     "event=save_map_failure error=Boom",
                     "event=save_path_failure error=Boom",
                     "event=save_sync_failure error=Boom",
-                    "event=draft_clear_failure reason=user_save error=Boom",
                 ),
                 logs,
             )

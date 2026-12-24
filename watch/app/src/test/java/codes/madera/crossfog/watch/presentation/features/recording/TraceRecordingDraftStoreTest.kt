@@ -1,5 +1,8 @@
 package codes.madera.crossfog.watch.presentation.features.recording
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -8,25 +11,28 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
-private const val VIEW_MODEL =
-    "src/main/java/codes/madera/crossfog/watch/presentation/features/recording/TraceRecordingViewModel.kt"
-
 class TraceRecordingDraftStoreTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    private val logs = mutableListOf<String>()
+
+    private fun store() = TraceRecordingDraftStore(tmp.root) { logs += it }
+
     @Test
-    fun aDraftThatIsNotThereIsClearedWithoutAFailure() =
+    fun aDraftThatIsNotThereIsClearedWithoutALine() =
         runTest {
-            TraceRecordingDraftStore(tmp.root).clear()
+            store().clear("user_discard")
+            assertEquals(emptyList<String>(), logs)
         }
 
     @Test
     fun aClearedDraftIsGone() =
         runTest {
             tmp.newFile("current.json")
-            TraceRecordingDraftStore(tmp.root).clear()
+            store().clear("user_discard")
             assertEquals(emptyList<String>(), tmp.root.list()!!.toList())
+            assertEquals(emptyList<String>(), logs)
         }
 
     @Test
@@ -37,25 +43,24 @@ class TraceRecordingDraftStoreTest {
             tmp.newFile("current.json.tmp")
             tmp.newFile("current.gpx")
             var shown = false
-            val logs = mutableListOf<String>()
             finishRecordingSave(
                 requestSync = {},
                 showSaved = { shown = true },
-                clearDraft = { TraceRecordingDraftStore(tmp.root).clear() },
-                log = { logs += it },
+                clearDraft = { store().clear("user_save") },
+                log = { error("the store logs it") },
             )
             assertTrue(shown)
             assertEquals(listOf("event=draft_clear_failure reason=user_save error=DirectoryNotEmptyException"), logs)
             assertEquals(listOf("current.json"), tmp.root.list()!!.toList())
         }
 
-    /** No test can build the view model, so its source is read: an unguarded throw would end the app at each start. */
     @Test
-    fun everyClearInTheViewModelIsGuarded() {
-        val clears = File(VIEW_MODEL).readLines().filter { "draftStore.clear()" in it }
-        assertTrue("no clear was found", clears.isNotEmpty())
-        assertEquals(emptyList<String>(), clears.filterNot { "runCatching {" in it || "clearDraft = {" in it })
-    }
+    fun aCancelledClearIsNotAFailure() =
+        runTest {
+            val clearing = launch(start = CoroutineStart.UNDISPATCHED) { store().clear("user_discard") }
+            clearing.cancelAndJoin()
+            assertEquals(emptyList<String>(), logs)
+        }
 
     @Test
     fun draftAccuracyMappingRoundTripPreservesAllFields() {

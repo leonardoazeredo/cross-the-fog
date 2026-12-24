@@ -2192,7 +2192,7 @@ class TraceRecordingViewModel(
                         _uiState.value = TraceRecordingUiState(message = resources.getString(savedMessage))
                         syncRecordingProgressVibrationTimer()
                     },
-                    clearDraft = { draftPersistMutex.withLock { draftStore.clear() } },
+                    clearDraft = { clearDraft(reason = "user_save") },
                     log = { DebugTelemetry.log("TraceRecording", it) },
                 )
                 DebugTelemetry.log(
@@ -2403,19 +2403,7 @@ class TraceRecordingViewModel(
         viewModelScope.launch { clearDraft(reason) }
     }
 
-    private suspend fun clearDraft(reason: String) {
-        draftPersistMutex.withLock {
-            runCatching { draftStore.clear() }
-                .onFailure { error ->
-                    DebugTelemetry.log(
-                        "TraceRecording",
-                        "event=draft_clear_failure reason=$reason error=${sanitizeTelemetryValue(
-                            error.javaClass.simpleName,
-                        )}",
-                    )
-                }
-        }
-    }
+    private suspend fun clearDraft(reason: String) = draftPersistMutex.withLock { draftStore.clear(reason) }
 
     private suspend fun uniqueRecordingFileName(
         startedAtMillis: Long,
