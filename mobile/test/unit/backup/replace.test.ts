@@ -721,6 +721,24 @@ describe("database replacer", () => {
       },
     );
 
+    it("puts back the old file it set aside although no look ever finds it there", async () => {
+      const deps = target.replacerDeps();
+      const files = seenThrough(
+        target.files,
+        (name) => name !== REPLACED_DB && target.files.exists(name),
+      );
+      let opens = 0;
+      const reopen = async () => {
+        recoverInterruptedReplace(files);
+        if (++opens === 1) throw new Error("does not open");
+        await deps.reopen();
+      };
+      await expect(
+        createDatabaseReplacer({ ...deps, files, reopen })(await openedBackup()),
+      ).rejects.toThrow("does not open");
+      expect(await ids(target)).toEqual([OLD]);
+    });
+
     it("keeps the live file when an older replaced copy cannot be deleted", async () => {
       writeFileSync(target.files.pathOf(REPLACED_DB), "older");
       let refused = false;
