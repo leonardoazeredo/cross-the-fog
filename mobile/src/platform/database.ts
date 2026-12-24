@@ -8,7 +8,7 @@ import {
   REPLACED_DB,
   recoverInterruptedReplace,
 } from "../backup/replace.js";
-import { clearRestoredMark, hasRestoredMark } from "../backup/restoredMark.js";
+import { type Mark, markOf, setMark } from "../backup/restoredMark.js";
 import { NotADatabaseError, type SqlDriver } from "../db/driver.js";
 import { createGate } from "../db/gate.js";
 import { type HistoryDatabase, openHistory, wrongKeyAsKeyLost } from "../db/openHistory.js";
@@ -81,13 +81,27 @@ async function checkReplacedCopy(): Promise<Verdict | "cannotOpen"> {
   }
 }
 
-/** Whether an intact copy holds a history at all: a restore on a new phone sets an empty one aside. */
-async function copyIsEmpty(): Promise<boolean | "unknown"> {
+/**
+ * Whether there is a history to go back to in the copy: "history" is one that is intact and holds something, since a
+ * restore on a new phone sets an empty file aside. With `afterDamage` the copy is told to say that it is back, before it
+ * is: a process that is killed on the way must not leave the owner without a word.
+ */
+async function judgeCopy(
+  afterDamage: boolean,
+): Promise<"history" | "empty" | Exclude<Awaited<ReturnType<typeof checkReplacedCopy>>, "intact">> {
+  const verdict = await checkReplacedCopy();
+  if (verdict !== "intact") return verdict;
   try {
     const keyHex = await getDatabaseKeyHex();
     const copy = await createExpoSqliteDriver({ name: REPLACED_DB, keyHex });
     try {
-      return await isEmpty(copy);
+      if (await isEmpty(copy)) return "empty";
+      if (afterDamage) {
+        await setMark(copy, "olderHistoryIsBack").catch((e: unknown) =>
+          warnClass("restore", "notice", e),
+        );
+      }
+      return "history";
     } finally {
       await copy.close();
     }
@@ -180,34 +194,39 @@ async function openAndSettle(): Promise<Outcome> {
 
 /**
  * The live file did not open. A replaced copy beside it is put back only over a live file that `restoredFileUnusable`
- * condemns (a typed outcome or an integrity check that answers "damaged"), and only when the key opens the copy. Any
- * other failure leaves both files in place and the next open decides again; a key that opens neither file reads as
- * key-lost. With no copy, a key that is wrong reads as key-lost at once.
+ * condemns (a typed outcome or an integrity check that answers "damaged"), and only when the key opens the copy and it
+ * is not empty. Any other failure leaves both files in place and the next open decides again; a key that opens neither
+ * file reads as key-lost. With no copy, a key that is wrong reads as key-lost at once.
  */
 async function openInstead(files: DatabaseFiles, e: unknown): Promise<Outcome> {
   const failed = (copyStays: boolean): Outcome => ({ history: wrongKeyOrFailed(e), copyStays });
   if (!files.exists(REPLACED_DB)) return failed(false);
   if (!(await restoredFileUnusable(e))) return failed(true);
-  const copy = await checkReplacedCopy();
-  // A key that opens neither is key-lost, and what could not be checked is decided again next open.
-  if (copy === "unknown" || (copy === "cannotOpen" && e instanceof NotADatabaseError)) {
-    return failed(true);
+  // A file from a newer app is not damaged, so the owner is not told that it is.
+  const afterDamage = !(e instanceof NewerSchemaError);
+  const copy = await judgeCopy(afterDamage);
+  if (copy === "history" || copy === "damaged") {
+    warnClass("restore", "put-back", e);
+    return openPutBack(files, afterDamage);
   }
-  if (copy === "cannotOpen") {
+  if (copy === "cannotOpen" && !(e instanceof NotADatabaseError)) {
     // The live file failed for a reason other than the key, and the copy needs another key:
     // no open can read the copy, so only the live file is worth keeping.
     warnClass("restore", "drop-unreadable-copy", e);
     discardReplacedCopy(files);
     return failed(false);
   }
-  // The restore is undone here with no word to the owner, so the log is the only trace of why.
-  warnClass("restore", "put-back", e);
-  return openPutBack(files);
+  // A key that opens neither is key-lost, what could not be checked is decided again next open, and an empty copy in
+  // the place of a history that does not open would hide that from the owner.
+  return failed(true);
 }
 
-async function openPutBack(files: DatabaseFiles): Promise<Outcome> {
+/** Only a copy that opens is said to be back; for one that does not, its mark has a later start say it. */
+async function openPutBack(files: DatabaseFiles, afterDamage: boolean): Promise<Outcome> {
   putBackReplacedCopy(files);
-  return { history: await openLive().catch(wrongKeyOrFailed), copyStays: false };
+  const history = await openLive().catch(wrongKeyOrFailed);
+  if (afterDamage && history.kind === "ready") history.restoreNotice = "olderHistoryIsBack";
+  return { history, copyStays: false };
 }
 
 /** A key that is wrong reads as key-lost; any other failure stays one. */
@@ -226,7 +245,9 @@ const wrongKeyOrFailed = (e: unknown): Outcome["history"] =>
  */
 async function settle(files: DatabaseFiles, history: ReadyHistory): Promise<Outcome> {
   const { db } = history;
-  const restored = await hasRestoredMark(db);
+  const mark = await markOf(db);
+  const restored = mark === "restored";
+  if (mark !== null && !restored) history.restoreNotice = mark;
   // Missed here, a copy beside an empty file would be left for good with the first walk that is stored in that.
   let copyStays = isThere(files, REPLACED_DB);
   if (!restored && !copyStays) return { history, copyStays };
@@ -236,47 +257,41 @@ async function settle(files: DatabaseFiles, history: ReadyHistory): Promise<Outc
     // A restore that was killed, had no verdict, or was reported as failed: the log is the only trace of it.
     warnClass("restore", "kept-after-check", null);
     // Not asked whether there is a copy: the look that found none may be the wrong one.
-    return (await finish(true)) ? { history, copyStays: false } : left();
+    return (await finish(true, null)) ? { history, copyStays: false } : left();
   }
-  if (live === "damaged" || (live === "intact" && (await isEmpty(db)))) {
-    let copy: Awaited<ReturnType<typeof checkReplacedCopy>> | "none" | "empty" = "none";
-    if (copyStays) copy = await checkReplacedCopy();
-    if (copy === "intact") {
-      const empty = await copyIsEmpty();
-      if (empty) copy = empty === "unknown" ? "unknown" : "empty";
-    }
-    if (copy === "intact") {
-      warnClass(
-        "restore",
-        live === "damaged" ? "put-back-after-integrity-check" : "put-back",
-        null,
-      );
+  const damaged = live === "damaged";
+  if (damaged || (live === "intact" && (await isEmpty(db)))) {
+    const copy = copyStays ? await judgeCopy(damaged) : "none";
+    if (copy === "history") {
+      warnClass("restore", damaged ? "put-back-after-integrity-check" : "put-back", null);
       // The open connection is cached by createDatabase, so the put-back needs it closed to be reopened.
       await db.close();
-      return openPutBack(files);
+      return openPutBack(files, damaged);
     }
     if (restored && copy !== "unknown") {
       warnClass("restore", "kept-although-damaged", null);
       if (copy === "cannotOpen") warnClass("restore", "drop-unreadable-copy", null);
-      await finish(copy === "cannotOpen" || copy === "empty");
+      history.restoreNotice = "damagedFileKept";
+      await finish(copy === "cannotOpen" || copy === "empty", "damagedFileKept");
     } else if (copy === "empty") {
-      await finish(true);
+      await finish(true, mark);
     }
   }
   return left();
 
   function left(): Outcome {
-    return { history: { ...history, provisional: true }, copyStays };
+    history.provisional = true;
+    return { history, copyStays };
   }
 
   /** False when it did not get to the end: the next open finds what is left and does it again. */
-  async function finish(dropCopy: boolean): Promise<boolean> {
+  async function finish(dropCopy: boolean, next: Mark | null): Promise<boolean> {
     try {
       if (dropCopy) {
         discardReplacedCopy(files);
         copyStays = false;
       }
-      if (restored) await clearRestoredMark(db);
+      if (next !== mark) await setMark(db, next);
       return true;
     } catch (e) {
       warnClass("restore", "clean-up", e);
@@ -314,6 +329,21 @@ export async function closeDatabase(): Promise<void> {
 export async function settleRestored(): Promise<void> {
   const history = await opened;
   if (history?.kind !== "ready") return;
-  await clearRestoredMark(history.db);
+  await setMark(history.db, null);
   history.provisional = false;
+}
+
+/** The owner has read what `restoreNotice` says. Until then every start says it, so it is said twice rather than never. */
+export async function restoreNoticeRead(): Promise<void> {
+  await historyGate.shared(async () => {
+    const history = await opened;
+    // A restore since then has put another file here.
+    if (history?.kind !== "ready" || history.restoreNotice === undefined) return;
+    delete history.restoreNotice;
+    try {
+      await setMark(history.db, null);
+    } catch (e) {
+      warnClass("restore", "notice", e);
+    }
+  });
 }

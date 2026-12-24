@@ -120,8 +120,13 @@ interface Run {
   end: string;
   /** The history opened, in a start. */
   opens: boolean;
+  /** What that start has to tell the owner. */
+  notice?: string | undefined;
   touchedWhileOpen: string[];
 }
+
+/** What is kept of a run in which nothing failed. */
+type Healthy = Pick<Run, "end" | "opens" | "notice">;
 
 const PARSED: ParsedGpx = {
   points: [],
@@ -172,8 +177,9 @@ function phoneWith(state: PhoneState, restored: Behaviour, oldFailsToOpen = fals
   return phone;
 }
 
-const ended = (phone: MemoryPhone, plan: Plan, opens: boolean): Run => ({
+const ended = (phone: MemoryPhone, plan: Plan, opens: boolean, notice?: string): Run => ({
   plan,
+  notice,
   steps: phone.steps,
   end: JSON.stringify(phone.state),
   opens,
@@ -213,16 +219,14 @@ async function start(left: string, restored: Behaviour, plan: Plan): Promise<Run
   const phone = phoneWith(JSON.parse(left), restored);
   const { createDatabase, handOff } = await newProcess();
   phone.arm(plan);
-  const opens = await createDatabase().then(
-    (h) => h.kind === "ready",
-    () => false,
-  );
+  const history = await createDatabase().catch(() => undefined);
   const { arrived, waiting } = phone.state;
   const walk = `a walk after start ${arrived.length}`;
   arrived.push(walk);
   waiting.push(walk);
   await handOff.run();
-  return ended(phone, plan, opens);
+  const ready = history?.kind === "ready" ? history : undefined;
+  return ended(phone, plan, ready !== undefined, ready?.restoreNotice);
 }
 
 // Two faults at most. A look that throws ends the restore or the start as other faults do, so it is not paired with
@@ -290,11 +294,7 @@ function leftBy({ plan, steps, end }: Run): Map<string, string> {
 }
 
 /** What is wrong with the phone after `end`, a start in which nothing failed; empty when nothing is. */
-function problems(
-  before: Before,
-  restored: Behaviour,
-  { end, opens }: Pick<Run, "end" | "opens">,
-): string[] {
+function problems(before: Before, restored: Behaviour, { end, opens, notice }: Healthy): string[] {
   const phone = new MemoryPhone(JSON.parse(end));
   const { disk, waiting, arrived, told, key } = phone.state;
   const hadOld = Object.values(before.disk).some((f) => "of" in f && f.of === "old");
@@ -325,6 +325,15 @@ function problems(
     if (hadLog && !live.walks.includes("a walk in the log"))
       found.push("the rows of the log are lost");
   }
+  // Nobody has read a notice in any of these starts, so the last one has it whatever became of the ones before it.
+  const due =
+    live?.of === "restored" && !restoredIsGood
+      ? "damagedFileKept"
+      : live?.of === "old" && told === "done"
+        ? "olderHistoryIsBack"
+        : undefined;
+  if (opens && due && notice !== due) found.push(`told ${told}, and nothing says ${due}`);
+  if (notice && (restoredIsGood || live?.of === "made")) found.push(`${notice} is said wrongly`);
   for (const walk of arrived) {
     if (!live?.walks.includes(walk) && !waiting.includes(walk)) found.push("a new walk is lost");
   }
@@ -342,7 +351,7 @@ interface Tally {
 /** What one kind of restored file does to a phone does not depend on how the phone came to be as it is. */
 interface Known {
   /** A start in which nothing fails, and a restore in which nothing fails. */
-  healthy: Map<string, Pick<Run, "end" | "opens">>;
+  healthy: Map<string, Healthy>;
   /** What a start can leave with faults for that budget. */
   starts: Map<string, { budget: number; left: Map<string, string> }>;
 }
@@ -371,8 +380,8 @@ async function grid(
   const once = async (what: string, run: () => Promise<Run>) => {
     let result = healthy.get(what);
     if (!result) {
-      const { end, opens } = await run().then(ran);
-      result = { end, opens };
+      const { end, opens, notice } = await run().then(ran);
+      result = { end, opens, notice };
       healthy.set(what, result);
     }
     return result;

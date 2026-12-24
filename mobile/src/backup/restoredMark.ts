@@ -1,22 +1,30 @@
 import type { SqlTx } from "../db/driver.js";
 
 // SQLite keeps this number in the file's header and gives it no meaning of its own. 0 is what every other file has.
-const RESTORED = 0x43665263;
+const NUMBERS = {
+  /** A restore has built the file, and it was not checked in full yet or an older one is still beside it. */
+  restored: 0x43665263,
+  /** The file came back in place of a restored one that was damaged, and the owner has not read that yet. */
+  olderHistoryIsBack: 0x43665264,
+  /** A restored file that is damaged and stays, and the owner has not read that yet. */
+  damagedFileKept: 0x43665265,
+} as const;
 
 /**
- * Marks a file that a restore has built, until it was checked in full and nothing is left to go back to. The mark is in
- * the file and not beside it, so it moves with the file and no look for it can fail. `sqlcipher_export` does not copy
- * it, so no backup carries it, and `VACUUM` keeps it.
+ * What a history file says about its restore. It is in the file and not beside it, so it moves with the file and no look
+ * for it can fail. `sqlcipher_export` does not copy it, so no backup carries it, and `VACUUM` keeps it.
  */
-export async function markRestored(db: SqlTx): Promise<void> {
-  await db.exec(`PRAGMA application_id = ${RESTORED}`);
+export type Mark = keyof typeof NUMBERS;
+
+/** What the owner has to read about a restored file that a start found damaged. */
+export type RestoreNotice = Exclude<Mark, "restored">;
+
+export async function setMark(db: SqlTx, mark: Mark | null): Promise<void> {
+  await db.exec(`PRAGMA application_id = ${mark === null ? 0 : NUMBERS[mark]}`);
 }
 
-export async function hasRestoredMark(db: SqlTx): Promise<boolean> {
+export async function markOf(db: SqlTx): Promise<Mark | null> {
   const [row] = await db.all<{ application_id: number }>("PRAGMA application_id");
-  return row?.application_id === RESTORED;
-}
-
-export async function clearRestoredMark(db: SqlTx): Promise<void> {
-  await db.exec("PRAGMA application_id = 0");
+  const marks = Object.keys(NUMBERS) as Mark[];
+  return marks.find((mark) => NUMBERS[mark] === row?.application_id) ?? null;
 }

@@ -6,8 +6,8 @@ import { checkedKeyHex } from "../../../src/db/keyHex.js";
 // File contents by name in the SQLite directory; a move carries the contents, so a test can tell
 // which file was opened.
 const disk = new Map<string, string>();
-/** Files that say they came from a restore, and files with no walk and no route in them, by their contents. */
-const marked = new Set<string>();
+/** The number in the header of a file, and the files with no walk and no route in them, by their contents. */
+const header = new Map<string, number>();
 const empty = new Set<string>();
 /** Looks that find nothing although the file is there; each answers once. */
 const missed: string[] = [];
@@ -115,20 +115,23 @@ vi.mock("../../../src/db/schema.js", async (importOriginal) => ({
   migrate: (db: SqlDriver & { contents: string }) => migrateFile(db.contents),
 }));
 
-const MARK = 0x43665263;
+// As `restoredMark.ts` writes them; spelled out, since a file on a phone keeps the number over an update of the app.
+const RESTORED = 0x43665263;
+const OLDER_IS_BACK = 0x43665264;
+const DAMAGED_KEPT = 0x43665265;
 const driver = (): SqlDriver & { contents: string } => ({
   contents: "",
   async exec(sql) {
-    if (sql === "PRAGMA application_id = 0") {
-      if (markStays) throw new RangeError("disk full at /data/x");
-      marked.delete(this.contents);
-    }
+    const number = /^PRAGMA application_id = (\d+)$/.exec(sql)?.[1];
+    if (number === undefined) return;
+    if (markStays) throw new RangeError("disk full at /data/x");
+    header.set(this.contents, Number(number));
   },
   exportTo: vi.fn(),
   run: vi.fn(),
   async all<T>(sql: string) {
     if (/application_id/.test(sql)) {
-      return [{ application_id: marked.has(this.contents) ? MARK : 0 }] as T[];
+      return [{ application_id: header.get(this.contents) ?? 0 }] as T[];
     }
     return [{ n: empty.has(this.contents) ? 0 : 1 }] as T[];
   },
@@ -164,7 +167,7 @@ beforeEach(() => {
   migrateFile = async () => 1;
   checkFile = async () => "intact";
   disk.clear();
-  marked.clear();
+  header.clear();
   empty.clear();
   missed.length = 0;
   moveFails = () => false;
@@ -197,7 +200,8 @@ describe("createDatabase with a key that does not open the file", () => {
       return driver();
     };
     expect((await createDatabase()).kind).toBe("ready");
-    expect(opened).toEqual(["restored", "old"]);
+    // The copy is opened once to see that it holds a history, and once as the live file.
+    expect(opened).toEqual(["restored", "old", "old"]);
     expect(disk.get(LIVE_DB)).toBe("old");
     expect(checked).toEqual(["old"]);
   });
@@ -239,7 +243,7 @@ describe("createDatabase after a restore that stopped before the replaced copy w
   beforeEach(() => {
     disk.set(LIVE_DB, "restored");
     disk.set(REPLACED_DB, "old");
-    marked.add("restored");
+    header.set("restored", RESTORED);
     openFile = async () => driver();
   });
 
@@ -260,7 +264,6 @@ describe("createDatabase after a restore that stopped before the replaced copy w
   it("puts the copy back, closing the restored file first, when a file that opened fails the check", async () => {
     checkFile = async (contents) => (contents === "restored" ? "damaged" : "intact");
     expect((await createDatabase()).kind).toBe("ready");
-    // The copy is opened once to see that it holds a history, and once as the live file.
     expect(events).toEqual(["close old", "close restored", `move ${REPLACED_DB}`]);
     expect(opened).toEqual(["restored", "old", "old"]);
     expect(disk.get(LIVE_DB)).toBe("old");
@@ -322,7 +325,7 @@ describe("createDatabase after a restore that stopped before the replaced copy w
 
   it("does not check a file that is no restored one when there is no copy beside it", async () => {
     disk.delete(REPLACED_DB);
-    marked.clear();
+    header.clear();
     expect((await createDatabase()).kind).toBe("ready");
     expect(checked).toEqual([]);
   });
@@ -399,8 +402,9 @@ describe("createDatabase after a restore that stopped before the replaced copy w
       if (contents === "restored") throw new NewerSchemaError(9);
       return 1;
     };
-    expect((await createDatabase()).kind).toBe("ready");
-    expect(opened).toEqual(["restored", "old"]);
+    // Not damaged, so the owner is not told that it is.
+    expect(await createDatabase()).not.toHaveProperty("restoreNotice");
+    expect(opened).toEqual(["restored", "old", "old"]);
     expect(disk.get(LIVE_DB)).toBe("old");
     expect(disk.has(REPLACED_DB)).toBe(false);
     // Only the copy is checked, to see that the key opens it; the restored file's own check is not run.
@@ -426,9 +430,9 @@ describe("createDatabase after a restore that stopped before the replaced copy w
           return driver();
         };
       }
-      expect((await createDatabase()).kind).toBe("ready");
+      expect(await createDatabase()).toMatchObject({ restoreNotice: "olderHistoryIsBack" });
       expect(checked).toEqual(["restored", "old"]);
-      expect(opened).toEqual(["restored", "old"]);
+      expect(opened).toEqual(["restored", "old", "old"]);
       expect(disk.get(LIVE_DB)).toBe("old");
       expect(disk.has(REPLACED_DB)).toBe(false);
     },
@@ -692,17 +696,19 @@ describe("a start that finds a restored file and no copy", () => {
   beforeEach(() => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     disk.set(LIVE_DB, "restored");
-    marked.add("restored");
+    header.set("restored", RESTORED);
     openFile = async () => driver();
   });
   afterEach(() => {
     warn.mockRestore();
   });
 
-  it("checks it in full, and takes the mark away when it is intact", async () => {
-    expect(await createDatabase()).not.toHaveProperty("provisional");
+  it("checks it in full, and takes the mark away without a word when it is intact", async () => {
+    const history = await createDatabase();
+    expect(history).not.toHaveProperty("provisional");
+    expect(history).not.toHaveProperty("restoreNotice");
     expect(checked).toEqual(["restored"]);
-    expect(marked.has("restored")).toBe(false);
+    expect(header.get("restored")).toBe(0);
     expect(warn.mock.calls).toEqual([["crossfog: restore kept-after-check", "unknown"]]);
   });
 
@@ -731,7 +737,7 @@ describe("a start that finds a restored file and no copy", () => {
       throw new Error("no key");
     };
     expect(await createDatabase()).toMatchObject({ provisional: true });
-    expect(marked.has("restored")).toBe(true);
+    expect(header.get("restored")).toBe(RESTORED);
     checkFile = async () => "intact";
     expect(await createDatabase()).not.toHaveProperty("provisional");
     expect(checked).toEqual(["restored", "restored"]);
@@ -757,7 +763,7 @@ describe("a start that finds a restored file and no copy", () => {
     disk.set(REPLACED_DB, "old");
     removeFails = true;
     expect(await createDatabase()).toMatchObject({ kind: "ready", provisional: true });
-    expect(marked.has("restored")).toBe(true);
+    expect(header.get("restored")).toBe(RESTORED);
     removeFails = false;
     expect(await createDatabase()).not.toHaveProperty("provisional");
     expect([...disk]).toEqual([[LIVE_DB, "restored"]]);
@@ -769,6 +775,112 @@ describe("a start that finds a restored file and no copy", () => {
     checkFile = async (contents) => (contents === "restored" ? "damaged" : "intact");
     expect((await createDatabase()).kind).toBe("ready");
     expect([...disk]).toEqual([[LIVE_DB, "restored"]]);
+  });
+});
+
+describe("what the owner has to read about a damaged restored file", () => {
+  let warn: MockInstance;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    disk.set(LIVE_DB, "restored");
+    header.set("restored", RESTORED);
+    openFile = async () => driver();
+    checkFile = async (contents) => (contents === "restored" ? "damaged" : "intact");
+  });
+  afterEach(() => {
+    warn.mockRestore();
+  });
+
+  const read = async () => (await import("../../../src/platform/database.js")).restoreNoticeRead();
+
+  it.each([
+    ["the earlier history is back", "olderHistoryIsBack", OLDER_IS_BACK],
+    ["the damaged file stays", "damagedFileKept", DAMAGED_KEPT],
+  ])(
+    "is there at every start until it was read, and never after: %s",
+    async (_, notice, number) => {
+      if (notice === "olderHistoryIsBack") disk.set(REPLACED_DB, "old");
+      const live = notice === "olderHistoryIsBack" ? "old" : "restored";
+      for (const _start of [1, 2, 3]) {
+        expect(await createDatabase()).toMatchObject({
+          restoreNotice: notice,
+          db: { contents: live },
+        });
+        expect(header.get(live)).toBe(number);
+      }
+      await read();
+      // Also for a screen that is built anew in the same process.
+      expect(await openAgain()).not.toHaveProperty("restoreNotice");
+      expect(await createDatabase()).not.toHaveProperty("restoreNotice");
+      expect([...disk]).toEqual([[LIVE_DB, live]]);
+    },
+  );
+
+  it("is written into the copy before that comes back, so no kill on the way loses it", async () => {
+    disk.set(REPLACED_DB, "old");
+    moveFails = (from) => from === REPLACED_DB;
+    await expect(createDatabase()).rejects.toThrow("not moved");
+    // As a process killed after the damaged file was deleted leaves it.
+    expect([...disk]).toEqual([[REPLACED_DB, "old"]]);
+    moveFails = () => false;
+    expect(await createDatabase()).toMatchObject({
+      restoreNotice: "olderHistoryIsBack",
+      db: { contents: "old" },
+    });
+  });
+
+  it("waits until the earlier history has opened", async () => {
+    disk.set(REPLACED_DB, "old");
+    let opens = 0;
+    migrateFile = async (contents) => {
+      if (contents === "old" && ++opens === 1) throw new Error("disk full");
+      return 1;
+    };
+    await expect(createDatabase()).rejects.toThrow("disk full");
+    expect(await createDatabase()).toMatchObject({ restoreNotice: "olderHistoryIsBack" });
+  });
+
+  it("is there also when the file cannot be told so, and again when the word that it was read is lost", async () => {
+    markStays = true;
+    expect(await createDatabase()).toMatchObject({ restoreNotice: "damagedFileKept" });
+    await read();
+    expect(warn).toHaveBeenLastCalledWith("crossfog: restore notice", "RangeError");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("/data/x");
+    expect(await createDatabase()).toMatchObject({ restoreNotice: "damagedFileKept" });
+    markStays = false;
+    await read();
+    expect(await createDatabase()).not.toHaveProperty("restoreNotice");
+  });
+
+  it.each([
+    ["no copy", undefined],
+    ["a copy that holds nothing, as on a new phone", "set aside"],
+  ])("is not there when nothing can be read, with %s, and no file is deleted", async (_, copy) => {
+    if (copy !== undefined) {
+      disk.set(REPLACED_DB, copy);
+      empty.add(copy);
+    }
+    const before = [...disk];
+    migrateFile = async (contents) => {
+      if (contents === "restored") throw new Error("Error code 1: SQL logic error");
+      return 1;
+    };
+    await expect(createDatabase()).rejects.toThrow("SQL logic error");
+    expect([...disk]).toEqual(before);
+    expect(header.get("restored")).toBe(RESTORED);
+  });
+
+  it("leaves the mark of a file that a restore has put there since", async () => {
+    await createDatabase();
+    const { closeDatabase, createDatabase: openLater } = await import(
+      "../../../src/platform/database.js"
+    );
+    await closeDatabase();
+    disk.set(LIVE_DB, "restored again");
+    header.set("restored again", RESTORED);
+    await openLater("swappedIn");
+    await read();
+    expect(header.get("restored again")).toBe(RESTORED);
   });
 });
 
@@ -815,7 +927,10 @@ describe("a start on a phone whose history is only at the replaced name", () => 
     disk.set(LIVE_DB, "made");
     empty.add("made");
     missed.push(REPLACED_DB);
-    expect(await createDatabase()).toMatchObject({ db: { contents: "old" } });
+    const history = await createDatabase();
+    expect(history).toMatchObject({ db: { contents: "old" } });
+    // Nothing was damaged.
+    expect(history).not.toHaveProperty("restoreNotice");
     expect([...disk]).toEqual([[LIVE_DB, "old"]]);
   });
 
@@ -826,7 +941,9 @@ describe("a start on a phone whose history is only at the replaced name", () => 
       if (contents === "old") throw new Error("a page could not be read");
       return "intact";
     };
-    expect(await createDatabase()).toMatchObject({ provisional: true, db: { contents: "made" } });
+    const history = await createDatabase();
+    expect(history).toMatchObject({ provisional: true, db: { contents: "made" } });
+    expect(history).not.toHaveProperty("restoreNotice");
     expect([...disk].sort()).toEqual([
       [LIVE_DB, "made"],
       [REPLACED_DB, "old"],

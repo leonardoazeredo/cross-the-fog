@@ -50,9 +50,17 @@ it("WebShell takes its alert handle once, inside buildController", () => {
   expect(body?.match(take)).toHaveLength(1);
 });
 
+// The open settles what a restore left, so it must wait for one that is running.
+it("WebShell opens the history behind the gate that a restore holds", () => {
+  const shell = read("src/WebShell.tsx");
+  expect(shell).toMatch(/open: \(\) => historyGate\.shared\(\(\) => createDatabase\(\)\),/);
+  expect(shell.match(/\bcreateDatabase\(/g)).toHaveLength(1);
+});
+
 it("raises the restore result and the start-up history alerts through the owner", () => {
   const shell = read("src/WebShell.tsx");
   expect(shell).toMatch(/\balert: alerts\.result\b/);
-  expect(shell).toMatch(/\balerts\.result\(COPY\.historyKeyLost\)/);
-  expect(shell).toMatch(/\balerts\.result\(COPY\.historyOpenFailed\)/);
+  expect(shell).toMatch(
+    /openHistoryAtStart\(\{[^}]*\bresult: alerts\.result,\s*notice: alerts\.notice,\s*noticeRead: restoreNoticeRead,\s*\}\)/,
+  );
 });

@@ -13,7 +13,7 @@ import {
   type ReplaceDeps,
   recoverInterruptedReplace,
 } from "../../../src/backup/replace.js";
-import { hasRestoredMark } from "../../../src/backup/restoredMark.js";
+import { markOf } from "../../../src/backup/restoredMark.js";
 import type { AttachedBackup } from "../../../src/db/driver.js";
 import { checkedKeyHex } from "../../../src/db/keyHex.js";
 import { type HistoryDatabase, openHistory } from "../../../src/db/openHistory.js";
@@ -333,7 +333,10 @@ describe("database replacer", () => {
     const opens: Array<{ swappedIn: boolean; marked: boolean }> = [];
     const reopen: ReplaceDeps["reopen"] = async (swappedIn) => {
       await deps.reopen();
-      opens.push({ swappedIn: swappedIn !== undefined, marked: await hasRestoredMark(target.db) });
+      opens.push({
+        swappedIn: swappedIn !== undefined,
+        marked: (await markOf(target.db)) === "restored",
+      });
     };
     await createDatabaseReplacer({ ...deps, reopen })(await openedBackup());
     expect(opens).toEqual([{ swappedIn: true, marked: true }]);
@@ -855,7 +858,7 @@ describe("database replacer", () => {
             settle: async () => (what.startsWith("the mark") ? fail() : deps.settle()),
           })(await openedBackup());
           expect(await ids(target)).toEqual([activity().id]);
-          expect(await hasRestoredMark(target.db)).toBe(true);
+          expect(await markOf(target.db)).toBe("restored");
           expect(warn.mock.calls).toEqual([["crossfog: restore clean-up", "RangeError"]]);
         } finally {
           warn.mockRestore();
@@ -1213,9 +1216,9 @@ describe("database replacer", () => {
     await createDatabaseReplacer(target.replacerDeps({ verifyLive: async () => "unknown" }))(
       await openedBackup(),
     );
-    expect(await hasRestoredMark(target.db)).toBe(true);
+    expect(await markOf(target.db)).toBe("restored");
     await createDatabaseReplacer(target.replacerDeps())(await openedBackup());
-    expect(await hasRestoredMark(target.db)).toBe(false);
+    expect(await markOf(target.db)).toBeNull();
   });
 
   it("waits for a running store call before it closes the database", async () => {

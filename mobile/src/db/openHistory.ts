@@ -1,3 +1,4 @@
+import type { RestoreNotice } from "../backup/restoredMark.js";
 import type { KeyPresence, KeyState } from "../platform/platformModule.js";
 import { NotADatabaseError, type SqlDriver } from "./driver.js";
 import type { DatabaseKeyHex } from "./keyHex.js";
@@ -9,6 +10,8 @@ export type HistoryDatabase =
       db: SqlDriver;
       /** A later open can still put an older file in the place of this one, so nothing here is the only copy yet. */
       provisional?: boolean;
+      /** What a start did about a damaged restored file; it is here at every start until the owner has read it. */
+      restoreNotice?: RestoreNotice;
     }
   | { kind: "keyLost" };
 

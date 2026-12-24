@@ -3,7 +3,7 @@ import type { DatabaseKeyHex } from "../db/keyHex.js";
 import { keyIsLostOrUnreadable } from "../db/keyState.js";
 import { warnClass } from "../flows/warn.js";
 import type { KeyState } from "../platform/platformModule.js";
-import { markRestored } from "./restoredMark.js";
+import { setMark } from "./restoredMark.js";
 
 // The native DATABASE_FILES (Keys.kt) lists LIVE_DB and REPLACED_DB. RESTORING_DB is not in it: a
 // restore deletes and rebuilds it, so no state worth guarding ever lives there.
@@ -225,7 +225,7 @@ export function createDatabaseReplacer(
       if (!same) throw new Error("the restored database does not match the backup");
       // Blobs hold the import and the settings only inside a backup; the live database keeps none.
       await built.run("DELETE FROM blobs");
-      await markRestored(built);
+      await setMark(built, "restored");
       // The DELETE only frees the blob pages; without VACUUM the file keeps the import zip in them
       // and stays the backup's size. VACUUM writes a second copy of the file meanwhile, which the
       // restore's space check allows for.

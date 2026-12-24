@@ -17,7 +17,7 @@ import {
   type ReplaceDeps,
   recoverInterruptedReplace,
 } from "../../src/backup/replace.js";
-import { clearRestoredMark } from "../../src/backup/restoredMark.js";
+import { setMark } from "../../src/backup/restoredMark.js";
 import type { Scratch } from "../../src/backup/types.js";
 import type { SqlDriver } from "../../src/db/driver.js";
 import { createGate, type Gate } from "../../src/db/gate.js";
@@ -124,7 +124,7 @@ export async function createHarness(opts: { free?: number } = {}): Promise<Harne
         isKeyLost: (e) => e instanceof Error && e.name === "KeyLostError",
         openFile: async (name) => createNodeSqliteDriver(join(sqliteDir, name)),
         verifyLive: async () => "intact" as const,
-        settle: () => clearRestoredMark(db),
+        settle: () => setMark(db, null),
         ...over,
       };
     },
