@@ -39,6 +39,13 @@ class PairingQrTest {
         assertEquals("the shorter side counts", 6, QrPlace(450, 384, 37).module)
     }
 
+    @Test
+    fun theWhiteBorderIsFourSquaresWide() {
+        val place = QrPlace(384, 384, 37)
+        assertEquals(4 * place.module, place.top - place.borderTop)
+        assertEquals(4 * place.module, place.borderBottom - (place.top + 37 * place.module))
+    }
+
     /** With its white border, on every round watch there may be, to the pixel that whole pixels cost. */
     @Test
     fun theCodeAndItsBorderAreInsideTheCircle() {

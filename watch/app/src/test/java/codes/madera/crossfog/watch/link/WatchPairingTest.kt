@@ -66,6 +66,7 @@ class WatchPairingTest {
     private fun awaitEnd(state: PairingState) {
         rig.awaitState(state)
         rig.awaitIdle()
+        assertEquals("the state after the end", state, rig.state)
     }
 
     // The code.
