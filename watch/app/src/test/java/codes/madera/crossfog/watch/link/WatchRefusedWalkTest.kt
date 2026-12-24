@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * A walk that cannot be moved aside, with the real `WatchOutbox`,
+ * A walk that cannot be moved aside, or cannot be read for lack of memory, with the real `WatchOutbox`,
  * `WatchLinkEvents` and `WatchEndpoint`.
  */
 class WatchRefusedWalkTest {
@@ -51,6 +51,9 @@ class WatchRefusedWalkTest {
     private val aside get() = File(dir, "aside")
     private val logged = mutableListOf<String>()
     private var syncFails = false
+
+    /** Ids whose read runs out of memory, for as long as they are here. */
+    private val tooBig = mutableSetOf<String>()
 
     private fun queued(id: String) = File(dir, "$id.json")
 
@@ -77,6 +80,10 @@ class WatchRefusedWalkTest {
                 { if (syncFails) throw IOException("sync") },
                 deleteFile,
                 { logged += it },
+                { file ->
+                    if (file.name.removeSuffix(".json") in tooBig) throw OutOfMemoryError()
+                    file.readBytes()
+                },
             )
         val events = WatchLinkEvents(ledger, box)
 
@@ -351,6 +358,21 @@ class WatchRefusedWalkTest {
         unblockTheMove()
         assertNull(watch.box.next())
         assertFalse(ledgerStore.text!!.contains(ID_A))
+    }
+
+    @Test
+    fun aWalkThatRunsOutOfMemoryWhenReadLetsTheOneBehindItGoAndIsOfferedLater() {
+        val watch = Watch()
+        watch.add(ID_A, 1)
+        watch.add(ID_B, 2)
+        tooBig += ID_A
+        assertEquals(listOf(ID_B), watch.session())
+        assertEquals(emptyList<String>(), watch.session())
+        assertTrue("kept in the queue", queued(ID_A).isFile)
+        assertNotSent(watch, 0)
+        assertEquals("a queued walk was not read: OutOfMemoryError", logged.distinct().single())
+        tooBig.clear()
+        assertEquals(listOf(ID_A), watch.session())
     }
 
     /** `ItemLedger` is not thread-safe, and the outbox reads it from `next()` and `delete()` under its own monitor. */

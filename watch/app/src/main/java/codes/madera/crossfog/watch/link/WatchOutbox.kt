@@ -177,6 +177,10 @@ internal class WatchOutbox(
             (Messages.parse(readFile(file)) as? ActivityOffer)?.takeIf { it.activityId == id }
         } catch (e: Exception) {
             null
+        } catch (e: OutOfMemoryError) {
+            // Lack of memory can pass, so the walk stays queued as it is; thrown, it would be first again every session.
+            log("a queued walk was not read: ${e.javaClass.simpleName}")
+            null
         }
 
     internal companion object {
