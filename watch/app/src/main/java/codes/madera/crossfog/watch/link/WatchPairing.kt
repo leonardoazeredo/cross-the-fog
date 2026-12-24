@@ -1,4 +1,4 @@
-@file:Suppress("TooGenericExceptionCaught", "SwallowedException")
+@file:Suppress("TooGenericExceptionCaught")
 
 package codes.madera.crossfog.watch.link
 
@@ -23,6 +23,7 @@ import java.net.Inet4Address
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -124,8 +125,11 @@ internal class WatchPairing(
     fun leave() {
         val left =
             lock.withLock {
-                published.value = PairingState.Idle
-                current.also { current = null }
+                current.also {
+                    // First: who hears of the state may open again from there, and that attempt is not the one left.
+                    current = null
+                    published.value = PairingState.Idle
+                }
             }
         left?.end()
     }
@@ -174,7 +178,13 @@ internal class WatchPairing(
         note(why)
     }
 
-    @Suppress("TooManyFunctions")
+    /** The code on the screen, and when the attempt stops offering it. */
+    private class Offered(
+        val offer: PairingOffer,
+        val code: PairingCode,
+        val until: Long,
+    )
+
     private inner class Attempt {
         // These four are read and written under the lock.
         var begun = false
@@ -185,18 +195,20 @@ internal class WatchPairing(
         // Only the attempt's thread uses it.
         private var server: ServerSocket? = null
 
+        private val isLeft get() = lock.withLock { current !== this }
+        private val isLost get() = lock.withLock { lost }
+
         fun run() {
             var outcome: PairingState.Ended? = null
             try {
                 outcome =
                     try {
                         pair()
-                    } catch (e: LeftException) {
+                    } catch (ignored: LeftException) {
                         null
                     } catch (t: Throwable) {
                         note(t)
-                        // An address that has gone takes the socket on it along.
-                        if (isLost()) PairingState.NoWifi else PairingState.Failed
+                        PairingState.Failed
                     }
                 outcome?.let(::publish)
             } finally {
@@ -218,87 +230,104 @@ internal class WatchPairing(
             guarded { lock.withLock { wifi }?.release() }
         }
 
-        @Suppress("ReturnCount")
         private fun pair(): PairingState.Ended {
             val pins = pins()
             goOn()
             // Outside anything that catches: a pin that cannot be read is not one that is not there.
-            val key = if (pins.get() == null) keyWithoutAPin() else keyBesideAPin(pins)
+            val key =
+                if (pins.get() == null) {
+                    identity.withoutAPin { say { "pairing key not usable: ${it.javaClass.simpleName}" } }
+                } else {
+                    identity.besideAPin(pins)
+                }
             goOn()
-            val wifi = requestWifi(NETWORK_MS) { lock.withLock { lost = true } }
+            val wifi =
+                requestWifi(NETWORK_MS) {
+                    lock.withLock {
+                        lost = true
+                        changed.signalAll()
+                    }
+                }
             // Known before the wait, so that an end finds it or is found by the look after it.
             lock.withLock { this.wifi = wifi }
             goOn()
             val address = wifi.await()
             goOn()
             if (address == null) return PairingState.NoWifi
+            return try {
+                serveOn(address, key, pins)
+            } catch (e: IOException) {
+                note(e)
+                // An address that has gone takes the socket on it along.
+                if (isLostSoon()) PairingState.NoWifi else PairingState.Failed
+            }
+        }
+
+        /** The socket can fail before Android says that the address is gone, so this waits as long as one accept. */
+        private fun isLostSoon(): Boolean =
+            lock.withLock {
+                var left = TimeUnit.MILLISECONDS.toNanos(acceptMs.toLong())
+                while (!lost && left > 0) left = changed.awaitNanos(left)
+                lost
+            }
+
+        /** Shows a code for [address] and serves whoever connects there, until something ends the attempt. */
+        private fun serveOn(
+            address: Inet4Address,
+            key: Identity,
+            pins: PinStore,
+        ): PairingState.Ended {
             val server = listen(address).also { this.server = it }
             server.soTimeout = acceptMs
             // Before the offer, so that a code that is too old for the offer is so for this attempt too.
             val until = clock.nowMillis() + config.pairingWindowMs
             val offer = PairingOffer(clock, config)
-            val code = PairingCode(offer.payload(key.spkiHash(), hint(server)).encode())
-            publish(PairingState.Showing(code))
+            val offered = Offered(offer, PairingCode(offer.payload(key.spkiHash(), hint(server)).encode()), until)
+            publish(PairingState.Showing(offered.code))
             while (true) {
                 goOn()
-                if (isLost()) return PairingState.NoWifi
-                if (clock.nowMillis() >= until) return PairingState.Expired
-                val socket =
-                    try {
-                        server.accept()
-                    } catch (e: SocketTimeoutException) {
-                        continue
+                val ended =
+                    when {
+                        isLost -> PairingState.NoWifi
+                        clock.nowMillis() >= until -> PairingState.Expired
+                        else -> serveNext(server, offered) { Connection(it, key, offer, pins) }
                     }
-                val connection = serve(socket, server) { Connection(socket, key, offer, pins) }
-                val next = connection.outcome(offer, code, until)
-                // A connection that was cut because the attempt was left did not fail.
-                if (next != PairingState.Paired) goOn()
-                if (next is PairingState.Ended) return next
-                // Before the code is shown again: it names an address that is gone.
-                if (isLost()) return PairingState.NoWifi
-                next?.let(::publish)
+                if (ended != null) return ended
             }
         }
 
-        /**
-         * The key when no pin is stored: one that is there but does not load is replaced, since a process killed while
-         * the first key was made (Android 10 and 11) leaves a key without a certificate, which would fail every pairing
-         * from then on. Nothing on this watch relies on a key with no pin beside it, and no pin can come meanwhile:
-         * only [Connection.put] of the one running attempt stores one. A Keystore that is down fails at the making too.
-         * An [Error] says nothing of the key, so it makes none.
-         */
-        private fun keyWithoutAPin(): Identity {
-            val found =
+        /** One wait for a connection and, when one came, all of it. Null when the attempt goes on. */
+        private fun serveNext(
+            server: ServerSocket,
+            offered: Offered,
+            connect: (Socket) -> Connection,
+        ): PairingState.Ended? {
+            val socket =
                 try {
-                    if (identity.isPresent()) identity.load() else null
-                } catch (e: Exception) {
-                    say { "pairing key not usable: ${e.javaClass.simpleName}" }
-                    return identity.replace()
+                    server.accept()
+                } catch (ignored: SocketTimeoutException) {
+                    return null
                 }
-            return found ?: identity.make()
+            val next = serve(socket, server, connect).outcome(offered)
+            // A connection that was cut because the attempt was left did not fail.
+            if (next != PairingState.Paired) goOn()
+            return when {
+                next is PairingState.Ended -> next
+                // Before the code is shown again: it names an address that is gone.
+                isLost -> PairingState.NoWifi
+                else -> null.also { next?.let(::publish) }
+            }
         }
-
-        /**
-         * The key when a pin is stored. Only an "absent" may lead to a new key here. A load that finds none after a
-         * "present" is a Keystore that failed, and a new key would replace a good one and leave the old pin reading as
-         * paired.
-         *
-         * An old pin whose key is absent is cleared: without the key it is a pairing in name only, and the key made
-         * next would make it read as a working one. Throws, and so ends the attempt before a key is made, when the
-         * Keystore cannot say or the clear fails.
-         */
-        private fun keyBesideAPin(pins: PinStore): Identity =
-            if (pins.clearIfStale { !identity.isPresent() }) identity.make() else identity.load()
 
         /** Runs one connection to the end of its driver. A throw means that no driver runs. */
         private fun serve(
             socket: Socket,
             server: ServerSocket,
-            connect: () -> Connection,
+            connect: (Socket) -> Connection,
         ): Connection {
             val connection =
                 try {
-                    connect().also {
+                    connect(socket).also {
                         // Known before it runs: an end from here on goes to the driver, which hears a close asked for
                         // before its start.
                         lock.withLock { this.connection = it }
@@ -315,12 +344,8 @@ internal class WatchPairing(
             return connection
         }
 
-        private fun isLeft() = lock.withLock { current !== this }
-
-        private fun isLost() = lock.withLock { lost }
-
         private fun goOn() {
-            if (isLeft()) throw LeftException()
+            if (isLeft) throw LeftException()
         }
 
         private fun publish(next: PairingState) =
@@ -381,9 +406,20 @@ internal class WatchPairing(
              */
             override fun put(pin: ByteArray) {
                 lock.withLock {
-                    if (isLeft()) throw IOException("the pairing is over")
+                    if (isLeft) throw IOException("the pairing is over")
                     write = Write.ASKED
                 }
+                try {
+                    replace(pin)
+                } catch (e: Exception) {
+                    // The session makes one word of it. An Error goes through to the driver, which says so itself.
+                    note(e)
+                    throw e
+                }
+                lock.withLock { write = Write.DONE }
+            }
+
+            private fun replace(pin: ByteArray) {
                 val before = pins.get()
                 try {
                     pins.put(pin)
@@ -391,37 +427,36 @@ internal class WatchPairing(
                     // Also after a throw: a store can fail after its rename.
                     if (!pin.contentEquals(before)) guarded(phoneReplaced)
                 }
-                lock.withLock { write = Write.DONE }
             }
 
             fun awaitEnd(server: ServerSocket) {
                 await { reason != null || over }
-                val (served, last) = lock.withLock { ready to (write == Write.DONE || isLeft()) }
+                val (served, last) = lock.withLock { ready to (write == Write.DONE || isLeft) }
                 // The driver alone would wait for the end of a silent host's stream, and with it the phone in the
                 // backlog. One that was ready may be the phone, which still needs the last message.
-                if (!served) guarded(socket::close)
+                if (!served) {
+                    guarded(socket::close)
+                    // All that the session tells of what it caught. Without one the driver has said the class.
+                    lock.withLock { reason }?.let { say { "pairing never ready: $it" } }
+                }
                 if (last) guarded(server::close)
                 // Its last bytes may still be on their way.
                 await { over }
             }
 
             /** What the state becomes, once the driver has ended; null when it stays. */
-            fun outcome(
-                offer: PairingOffer,
-                code: PairingCode,
-                until: Long,
-            ): PairingState? =
+            fun outcome(offered: Offered): PairingState? =
                 lock.withLock {
-                    val open = offer.isOpen
-                    val late = clock.nowMillis() >= until
+                    val open = offered.offer.isOpen
+                    val late = clock.nowMillis() >= offered.until
                     val refused = reason == CloseReason.PAIRING_REFUSED
                     when {
                         write == Write.DONE -> PairingState.Paired
                         write == Write.ASKED -> PairingState.Failed
-                        refused && open -> PairingState.Showing(code, PairingNotice.WRONG_CODE)
+                        refused && open -> PairingState.Showing(offered.code, PairingNotice.WRONG_CODE)
                         refused -> if (late) PairingState.Expired else PairingState.TooManyTries
                         open && !ready -> null
-                        open && reason != null -> PairingState.Showing(code, PairingNotice.CONNECTION_LOST)
+                        open && reason != null -> PairingState.Showing(offered.code, PairingNotice.CONNECTION_LOST)
                         late -> PairingState.Expired
                         // A spent code whose pairing was cut, or a driver that ended without a word.
                         else -> PairingState.Failed
@@ -454,7 +489,7 @@ internal class WatchPairing(
     private inline fun say(line: () -> String) {
         try {
             log(line())
-        } catch (e: Throwable) {
+        } catch (ignored: Throwable) {
             // what comes after a line matters more than the line
         }
     }
@@ -478,3 +513,32 @@ internal class WatchPairing(
         const val BACKLOG = 4
     }
 }
+
+/**
+ * The key when no pin is stored: one that is there but does not load is replaced, since a process killed while the
+ * first key was made (Android 10 and 11) leaves a key without a certificate, which would fail every pairing from then
+ * on. Nothing on this watch relies on a key with no pin beside it, and no pin can come meanwhile: only the one running
+ * attempt stores one. A Keystore that is down fails at the making too. An [Error] says nothing of the key, so it makes
+ * none.
+ */
+private inline fun LinkIdentity.withoutAPin(notUsable: (Exception) -> Unit): Identity {
+    val found =
+        try {
+            if (isPresent()) load() else null
+        } catch (e: Exception) {
+            notUsable(e)
+            return replace()
+        }
+    return found ?: make()
+}
+
+/**
+ * The key when a pin is stored. Only an "absent" may lead to a new key here. A load that finds none after a "present" is
+ * a Keystore that failed, and a new key would replace a good one and leave the old pin reading as paired.
+ *
+ * An old pin whose key is absent is cleared: without the key it is a pairing in name only, and the key made next would
+ * make it read as a working one. Throws, and so ends the attempt before a key is made, when the Keystore cannot say or
+ * the clear fails.
+ */
+private fun LinkIdentity.besideAPin(pins: PinStore): Identity =
+    if (pins.clearIfStale { !isPresent() }) make() else load()

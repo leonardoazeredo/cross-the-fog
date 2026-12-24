@@ -140,7 +140,7 @@ The watch's side is `WatchPairing` in `watch/app` (package `link`; nothing in th
 - **Strangers.** Any host on the network can connect. One that never says hello is cut after 7 s at most (handshake 4 s, hello 3 s), since the phone behind it waits 10 s for its handshake, and changes nothing on the screen. One that says hello and then stops can hold the connection for longer than that. The tries count for the code, whoever made them, so a stranger can spoil a code, and one that keeps connecting can block pairing on that network. It cannot guess the code.
 - **The window** is looked at between two connections, so a code accepted in time still pairs after it. `code_used` can never be shown on the watch: it stops accepting once a code is spent.
 - **Paired** means that the watch's store has returned, also when the last message is lost afterwards; the phone may then say that it failed. Leaving ends an attempt until the store is asked to write, not after.
-- **The key** follows the phone's rule. With a pin stored, a key is made only when the Keystore says that there is none, and the pin is cleared before that. With no pin stored, a key that does not load is replaced (#684). A pin that cannot be read is not "no pin": the attempt fails with nothing changed.
+- **The key.** With a pin stored, a key is made only when the Keystore says that there is none, and the pin is cleared before that. With no pin stored, a key that does not load is replaced (#684). A pin that cannot be read is not "no pin": the attempt fails with nothing changed.
 - **Another phone.** When the stored pin changes, the hand-off is to forget the old phone's address (`WatchHandOff.forgetPhone()`); the app does not connect the two yet.
 
 ## Sessions and failing items

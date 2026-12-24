@@ -43,6 +43,9 @@ private const val WAIT_S = 20L
 /** Longer than the code's window, so that a test which moves the clock past that ends no connection by it. */
 internal val ENDLESS = 3_600_000L.let { LinkConfig(it, it, it, silenceTimeoutMs = it, closeTimeoutMs = it) }
 
+/** What a stranger gets in the tests in which one runs out of its time ([PairingRig.runOut]). */
+internal const val RUNS_OUT_MS = 50L
+
 /** The pin of one end, in memory. */
 internal class MemoryPins(
     @Volatile var pin: ByteArray? = null,
@@ -206,10 +209,14 @@ internal class PairingRig(
     dir: File,
     val clock: Clock = ManualClock(),
     config: LinkConfig = ENDLESS,
+    acceptMs: Int = 20,
 ) : AutoCloseable {
     val steps = CopyOnWriteArrayList<String>()
     val at = ConcurrentHashMap<String, () -> Unit>()
     val logged = CopyOnWriteArrayList<String>()
+
+    /** Without the driver's, whose threads may also say that a socket was closed under them. */
+    val pairingLines get() = logged.filter { it.startsWith("pairing") }
 
     /** Every state, in order. */
     val states = CopyOnWriteArrayList<PairingState>()
@@ -220,6 +227,9 @@ internal class PairingRig(
     @Volatile var hasKey = true
 
     @Volatile var hasWifi = true
+
+    /** Hears each state on the thread that shows it, before that goes on. */
+    @Volatile var onState: (PairingState) -> Unit = {}
 
     val linkDir = File(dir, "link")
 
@@ -290,6 +300,7 @@ internal class PairingRig(
         override fun close() {
             noted("close")
             super.close()
+            at["server closed"]?.invoke()
         }
     }
 
@@ -345,7 +356,7 @@ internal class PairingRig(
                 logged += it
             },
             config = config,
-            acceptMs = 20,
+            acceptMs = acceptMs,
             listen = {
                 step("listen")
                 HookedServer().also { servers += it }
@@ -394,7 +405,12 @@ internal class PairingRig(
         )
 
     init {
-        scope.launch { pairing.state.collect { states += it } }
+        scope.launch {
+            pairing.state.collect {
+                states += it
+                onState(it)
+            }
+        }
     }
 
     /** The last one recorded: the flow itself shows a new one a moment before [states] has it. */
@@ -453,6 +469,20 @@ internal class PairingRig(
 
     fun moveClock(ms: Long) = (clock as ManualClock).move(ms)
 
+    /**
+     * Moves the clock until the [nth] connection has run out of its time, which must be [RUNS_OUT_MS]: the driver looks
+     * at the clock that often. The session is held there until the last move is over, so none reaches the one behind it.
+     */
+    fun runOut(nth: Int = 1) {
+        val gate = gate()
+        at["before closed"] = { if (count("before closed") == nth) gate.hold() }
+        eventually("the timeout of connection $nth") {
+            (count("before closed") >= nth).also { if (!it) moveClock(RUNS_OUT_MS) }
+        }
+        at.remove("before closed")
+        gate.open()
+    }
+
     /** On a thread of its own: one that waits for whatever is held fails the test instead of hanging it. */
     fun leaveAtOnce() {
         val returned = CountDownLatch(1)
@@ -501,7 +531,7 @@ internal class PairingRig(
         // Whatever else let the test pass, a hook that ran out of its time was not held as long as the test says.
         assertEquals("hooks that were let go by the time limit", 0, logged.count { "AssertionError" in it })
         val classOnly = Regex("(pairing( key not usable)?|link (session|reader|writer)): [A-Z][A-Za-z]+")
-        val fixed = Regex("pairing ended: [A-Za-z]+|link session: ended with something unsent")
+        val fixed = Regex("pairing (ended: [A-Za-z]+|never ready: [A-Z_]+)|link session: ended with something unsent")
         assertEquals("log lines that say more", 0, logged.count { !classOnly.matches(it) && !fixed.matches(it) })
         assertFalse("a state that prints its code", states.any { "crossfog" in it.toString() })
     }

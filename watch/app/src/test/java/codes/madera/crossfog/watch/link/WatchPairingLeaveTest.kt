@@ -125,6 +125,17 @@ class WatchPairingLeaveTest {
         }
     }
 
+    /** The driver can take as long as its limits to end, and nobody may connect to a code that is no longer shown. */
+    @Test
+    fun leavingInAConnectionClosesTheServerBeforeTheDriverHasEnded() {
+        val gate = rig.holdAt("closed")
+        rig.phoneHeldAt(1, rig.openToCode().scanned())
+        rig.leaveAtOnce()
+        gate.awaitArrival("the end of the session")
+        eventually("the server's end") { rig.servers.single().isClosed }
+        assertEquals("the driver has ended", 0, rig.count("release"))
+    }
+
     @Test
     fun leavingEndsAPairingWhoseCodeWasAcceptedAndStoresNothing() {
         rig.stored.put(HandOffKeys.other.spkiHash())
@@ -268,6 +279,21 @@ class WatchPairingLeaveTest {
         rig.awaitCode()
         assertEquals(2, rig.requests.size)
         assertEquals(1, rig.count("thread"))
+    }
+
+    /** It must not be taken for the one that is being left. */
+    @Test
+    fun whoHearsOfALeaveCanOpenAgainFromThere() {
+        rig.openToCode()
+        rig.onState = {
+            if (it == PairingState.Idle) {
+                rig.onState = {}
+                rig.pairing.open()
+            }
+        }
+        rig.pairing.leave()
+        eventually("another code") { rig.states.count { it is PairingState.Showing } == 2 }
+        rig.phone(rig.awaitCode().scanned()).assertPairs()
     }
 
     @Test
