@@ -190,6 +190,20 @@ class WatchPairingLeaveTest {
         assertEquals(listOf("pairing: IOException", "pairing ended: left"), rig.logged.toList())
     }
 
+    /** Who shows what is stored has to look again then, as the leave itself waited for nothing. */
+    @Test
+    fun anAttemptThatWasLeftIsOverOnlyOnceItsStoreIsDone() {
+        val gate = rig.holdAt("store")
+        rig.phone(rig.openToCode().scanned())
+        gate.awaitArrival("the store")
+        rig.leaveAtOnce()
+        assertEquals(0, rig.pairing.attemptsOver.value)
+        rig.assertStored(null)
+        gate.open()
+        eventually("the attempt's end") { rig.pairing.attemptsOver.value == 1 }
+        rig.assertStored(HandOffKeys.phone)
+    }
+
     /** The driver can take as long as its limits to end, and nobody may connect to a code that is no longer shown. */
     @Test
     fun leavingInAConnectionClosesTheServerBeforeTheDriverHasEnded() {

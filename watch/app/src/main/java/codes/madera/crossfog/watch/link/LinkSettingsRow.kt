@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,7 +43,8 @@ internal fun readLinkRow(
 @Composable
 internal fun LinkSettingsRow(onOpenPairing: () -> Unit) {
     val container = (LocalContext.current.applicationContext as GlanceMapWearApp).container
-    LinkSettingsRow(onOpenPairing) {
+    val attemptsOver by container.watchPairing.attemptsOver.collectAsState()
+    LinkSettingsRow(attemptsOver, onOpenPairing) {
         readLinkRow(
             status = { container.watchLink.status() },
             waitingWalks = { container.unqueuedWalks.waiting { container.watchLink.outbox } },
@@ -50,15 +52,19 @@ internal fun LinkSettingsRow(onOpenPairing: () -> Unit) {
     }
 }
 
-/** [read] is called off the main thread, and again whenever the user comes back: a pairing may have come or gone. */
+/**
+ * [read] is called off the main thread, and again whenever the user comes back or [attemptsOver] changes: a pairing that
+ * was left can still store or clear a pin while this is on the screen.
+ */
 @Composable
 internal fun LinkSettingsRow(
+    attemptsOver: Int,
     onOpenPairing: () -> Unit,
     read: () -> LinkRowValues,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var values by remember { mutableStateOf<LinkRowValues?>(null) }
-    LaunchedEffect(lifecycle) {
+    LaunchedEffect(lifecycle, attemptsOver) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             values = withContext(Dispatchers.IO) { read() }
         }

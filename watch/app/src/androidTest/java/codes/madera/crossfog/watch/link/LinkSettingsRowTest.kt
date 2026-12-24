@@ -1,6 +1,9 @@
 package codes.madera.crossfog.watch.link
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -91,7 +94,7 @@ class LinkSettingsRowTest {
         compose.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
         compose.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                GlanceMapTheme { LinkSettingsRow({}) { LinkRowValues(WatchLinkStatus(paired, 0), WaitingWalks(0)) } }
+                GlanceMapTheme { LinkSettingsRow(attemptsOver = 0, {}) { LinkRowValues(WatchLinkStatus(paired, 0), WaitingWalks(0)) } }
             }
         }
         awaitText(R.string.settings_link_not_paired)
@@ -101,6 +104,20 @@ class LinkSettingsRowTest {
         compose.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
         awaitText(R.string.settings_link_paired)
         node(R.string.settings_link_not_paired).assertDoesNotExist()
+    }
+
+    /** One that was left can clear or store a pin when the settings are back on the screen already. */
+    @Test
+    fun itReadsAgainOnceAPairingThatWasLeftIsOver() {
+        var paired = true
+        var attemptsOver by mutableStateOf(0)
+        compose.setContent {
+            GlanceMapTheme { LinkSettingsRow(attemptsOver, {}) { LinkRowValues(WatchLinkStatus(paired, 0), WaitingWalks(0)) } }
+        }
+        awaitText(R.string.settings_link_paired)
+        paired = false
+        attemptsOver++
+        awaitText(R.string.settings_link_not_paired)
     }
 
     /** The row reads on another thread, which the test's own waiting knows nothing of. */

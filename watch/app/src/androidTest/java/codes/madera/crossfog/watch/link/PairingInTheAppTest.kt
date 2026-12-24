@@ -26,6 +26,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,6 +59,8 @@ class PairingInTheAppTest {
     @Volatile private var wifi = Wifi.THERE
 
     @Volatile private var phonePairs = false
+
+    @Volatile private var onStore: (ByteArray) -> Unit = {}
     private lateinit var scenario: ActivityScenario<MainActivity>
 
     private enum class Wifi { THERE, NONE, NOT_YET }
@@ -78,19 +81,20 @@ class PairingInTheAppTest {
         override fun release() = released.countDown()
     }
 
-    private object NoPin : PinStore {
-        override fun get(): ByteArray? = null
+    private val noPin =
+        object : PinStore {
+            override fun get(): ByteArray? = null
 
-        override fun put(pin: ByteArray) = Unit
+            override fun put(pin: ByteArray) = onStore(pin)
 
-        override fun clear() = Unit
+            override fun clear() = Unit
 
-        override fun clearIfStale(keyIsGone: () -> Boolean) = false
-    }
+            override fun clearIfStale(keyIsGone: () -> Boolean) = false
+        }
 
     private val pairing =
         WatchPairing(
-            pins = { NoPin },
+            pins = { noPin },
             identity =
                 LinkIdentity(
                     isPresent = { WatchKeystoreIdentity.exists(alias) },
@@ -291,6 +295,38 @@ class PairingInTheAppTest {
             node(R.string.settings_link) != null && node(R.string.pairing_paired) == null
         }
         assertLeftForTheSettings()
+    }
+
+    /** The row over what is really stored, with the settings on the screen all the while. */
+    @Test
+    fun theRowSaysPairedOnceAPairingThatWasLeftHasStoredItsPhone() {
+        val pins = container.watchLink.pins
+        assumeTrue("this watch is paired", pins.get() == null && !WatchKeystoreIdentity.exists())
+        awaitNode(R.string.settings_link_not_paired)
+        val asked = CountDownLatch(1)
+        val goOn = CountDownLatch(1)
+        onStore = {
+            asked.countDown()
+            goOn.await()
+            pins.put(it)
+        }
+        phonePairs = true
+        try {
+            WatchKeystoreIdentity.loadOrCreate()
+            openToCode()
+            dial()
+            asked.await()
+            swipeBack()
+            awaitNode(R.string.settings_link_not_paired)
+            assertEquals(PairingState.Idle, pairing.state.value)
+            goOn.countDown()
+            awaitNode(R.string.settings_link_paired)
+        } finally {
+            goOn.countDown()
+            eventually("end of the pairing") { pairing.attemptsOver.value == requests.size }
+            pins.clear()
+            WatchKeystoreIdentity.delete()
+        }
     }
 
     @Test

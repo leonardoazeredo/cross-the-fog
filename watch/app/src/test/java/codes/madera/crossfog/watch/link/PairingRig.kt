@@ -235,6 +235,7 @@ internal class PairingRig(
 
     /** What is stored, read past the steps. */
     val stored = FilePinStore(linkDir, {})
+    private val begun = AtomicInteger()
     private val faults = CopyOnWriteArrayList<String>()
     private val threads = CopyOnWriteArrayList<Thread>()
     private val gates = CopyOnWriteArrayList<Gate>()
@@ -338,6 +339,7 @@ internal class PairingRig(
     val pairing: WatchPairing =
         WatchPairing(
             pins = {
+                begun.incrementAndGet()
                 step("pins")
                 hookedPins
             },
@@ -417,6 +419,11 @@ internal class PairingRig(
             pairing.state.collect {
                 states += it
                 onState(it)
+            }
+        }
+        scope.launch {
+            pairing.attemptsOver.collect {
+                if (requests.any { it.released.get() == 0 }) faults += "an attempt counted as over with Wi-Fi held"
             }
         }
     }
@@ -532,6 +539,7 @@ internal class PairingRig(
         eventually("the end of every thread") { Thread.getAllStackTraces().keys.none { it.name.startsWith("link-") } }
         scope.cancel()
         assertEquals("shown after the leave", PairingState.Idle, states.last())
+        assertEquals("attempts that are over", begun.get(), pairing.attemptsOver.value)
         assertEquals("requests not given back once", 0, requests.count { it.released.get() != 1 })
         assertEquals("open server sockets", 0, servers.count { !it.isClosed })
         assertEquals("open sockets", 0, servers.sumOf { server -> server.accepted.count { !it.isClosed } })

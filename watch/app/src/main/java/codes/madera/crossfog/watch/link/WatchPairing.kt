@@ -115,6 +115,15 @@ internal class WatchPairing(
     private val published = MutableStateFlow<PairingState>(PairingState.Idle)
     val state: StateFlow<PairingState> = published.asStateFlow()
 
+    // Written by the attempt's thread alone, of which there is one at a time.
+    private val ends = MutableStateFlow(0)
+
+    /**
+     * How many attempts have ended or were left, and have done all they will do. The stored pin can change until then,
+     * also when [state] says nothing of it: a leave waits for nothing, and an attempt that fails may have cleared one.
+     */
+    val attemptsOver: StateFlow<Int> = ends.asStateFlow()
+
     /** Starts an attempt, from [PairingState.Idle] only. */
     fun open() = begin { it == PairingState.Idle }
 
@@ -232,6 +241,7 @@ internal class WatchPairing(
                 outcome?.let(::publish)
             } finally {
                 giveBack()
+                ends.value++
             }
             say { "pairing ended: ${outcome ?: "left"}" }
         }
