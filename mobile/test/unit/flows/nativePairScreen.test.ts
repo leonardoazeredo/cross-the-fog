@@ -155,13 +155,17 @@ it("the route reads no parameter, and gives each scan a view of its own", () => 
   expect(route).toContain("\n          onCameraFailed={camera.onCameraFailed}\n");
   expect(route).toContain("<Pressable onPress={button.press} ");
   expect(route).toContain('<View accessibilityLiveRegion="polite" collapsable={false}>');
-  expect(read("app/_layout.tsx")).toMatch(/name="pair"\n[^<]*\bdangerouslySingular\n/);
 });
 
+// `navigate`, since a second quick tap on `push` opens a second screen, and a second camera with it.
 it("the map's buttons open About and the pair screen", () => {
   const shell = read("src/WebShell.tsx");
-  expect(shell).toContain('\n    openAbout() {\n      router.push("/about");\n    },\n');
-  expect(shell).toContain('\n    openPairing() {\n      router.push("/pair");\n    },\n');
+  expect(shell).toContain('\n    openAbout() {\n      router.navigate("/about");\n    },\n');
+  expect(shell).toContain('\n    openPairing() {\n      router.navigate("/pair");\n    },\n');
+});
+
+it("no screen's options let the stack move it", () => {
+  expect(read("app/_layout.tsx")).not.toMatch(/[sS]ingular|getId/);
 });
 
 // When Android rebuilds the activity (a new font size, say), the old root's end unbinds the shared `router` that the new

@@ -14,20 +14,12 @@ if (typeof ErrorUtils !== "undefined") {
 export default function RootLayout() {
   return (
     <ShareIntentProvider>
-      {/* Each screen can be open only once: opened again, it comes to the front as it is. Otherwise a link to the map
-          opens a second map over another screen, and a second quick tap a second camera over the first. */}
+      {/* No option here may bring an open screen to the top: react-native-screens 4.30.0 loses the header and the way
+          back of a screen that changes its place. */}
       <Stack>
-        <Stack.Screen name="index" dangerouslySingular options={{ headerShown: false }} />
-        <Stack.Screen
-          name="about"
-          dangerouslySingular
-          options={{ presentation: "modal", title: "About" }}
-        />
-        <Stack.Screen
-          name="pair"
-          dangerouslySingular
-          options={{ presentation: "modal", title: COPY.pairTitle }}
-        />
+        <Stack.Screen name="index" options={{ headerShown: false }} />
+        <Stack.Screen name="about" options={{ presentation: "modal", title: "About" }} />
+        <Stack.Screen name="pair" options={{ presentation: "modal", title: COPY.pairTitle }} />
       </Stack>
       <ShareIntentBridge />
     </ShareIntentProvider>
