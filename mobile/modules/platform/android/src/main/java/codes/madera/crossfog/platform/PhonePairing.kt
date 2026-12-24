@@ -126,9 +126,9 @@ internal class PhonePairing(
   }
 
   /**
-   * Ends the running attempt, if any, without waiting for its end. One that has stored its pin still reports paired.
-   * A call of [pair] that has not begun is not ended.
-   * It may wait for a write of the pin that is under way, and that write for a status that asks the Keystore.
+   * Ends the running attempt, if any, without waiting for its end. One that has stored its pin still reports paired,
+   * and a call of [pair] that has not begun is not ended. It may wait for a write of the pin that is under way, and
+   * that write for a status that asks the Keystore.
    */
   fun cancel() {
     val attempt = lock.withLock {

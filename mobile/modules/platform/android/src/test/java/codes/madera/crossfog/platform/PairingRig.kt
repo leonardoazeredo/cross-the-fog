@@ -106,7 +106,7 @@ internal class Listener(private val serve: (Socket) -> Unit) : AutoCloseable {
   override fun close() {
     closing = true
     open.forEach { it.close() }
-    // Ends the accept. Closing the server under it instead can hang in the kernel on macOS, with no limit.
+    // Ends the accept. Closing the server under it instead can hang for minutes in the kernel on macOS.
     Socket(server.inetAddress, port).close()
     acceptor.join(TimeUnit.SECONDS.toMillis(WAIT_S))
     assertFalse("the listener still runs", acceptor.isAlive)

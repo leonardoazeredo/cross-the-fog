@@ -206,10 +206,9 @@ internal class OutboxRoutes(
    *
    * A read or move that throws any other exception, or runs out of memory, with the route still queued, is
    * counted and rethrown, so the session does not go on with the route queued behind a refusal; any other `Error`
-   * is rethrown uncounted. The
-   * [GIVEN_UP]th failure gives the route up and does not throw, so the session goes on to the routes behind
-   * it. A failure after the route left the queue is a set-aside that worked; a route that cannot be looked up counts as
-   * still queued.
+   * is rethrown uncounted. The [GIVEN_UP]th failure gives the route up and does not throw, so the session goes on
+   * to the routes behind it. A failure after the route left the queue is a set-aside that worked; a route that
+   * cannot be looked up counts as still queued.
    */
   fun setAsideIfOffered(id: String, offered: String?): Unoffered? =
     synchronized(store) {
