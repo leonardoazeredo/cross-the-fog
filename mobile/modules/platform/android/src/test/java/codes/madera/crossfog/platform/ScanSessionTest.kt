@@ -1,8 +1,9 @@
 package codes.madera.crossfog.platform
 
-import androidx.camera.core.CameraState.ErrorType
-import androidx.camera.core.CameraState.ErrorType.CRITICAL
-import androidx.camera.core.CameraState.ErrorType.RECOVERABLE
+import androidx.camera.core.CameraState
+import androidx.camera.core.CameraState.ERROR_CAMERA_DISABLED
+import androidx.camera.core.CameraState.ERROR_CAMERA_IN_USE
+import androidx.camera.core.CameraState.ERROR_OTHER_RECOVERABLE_ERROR
 import androidx.camera.core.CameraState.Type
 import androidx.camera.core.CameraState.Type.CLOSED
 import androidx.camera.core.CameraState.Type.CLOSING
@@ -167,90 +168,129 @@ class ScanSessionTest {
     }
   }
 
-  private class Step(val at: Long, val type: Type, val error: ErrorType? = null)
+  /** A state that CameraX tells [at] a time, or with no [type] what the app does then. */
+  private class Step(val at: Long, val type: Type?, val error: Int? = null, val act: ScanSession.() -> Unit = {})
 
-  /** Feeds [steps] to a scan in front, and tells when it said that the camera failed: null for never. */
-  private fun failedAt(vararg steps: Step, act: (ScanSession, Long) -> Unit = { _, _ -> }): Long? {
+  private fun act(at: Long, what: ScanSession.() -> Unit) = Step(at, null, act = what)
+  private fun away(at: Long) = act(at) { inFront(false) }
+  private fun back(at: Long) = act(at) { inFront(true) }
+
+  private fun state(type: Type, error: Int?) = CameraState.create(type, error?.let { CameraState.StateError.create(it) })
+
+  /** What a view that is attached in front tells and logs within a minute when CameraX goes through [steps]. */
+  private fun told(vararg steps: Step): List<String> {
     now = 0
     waiting.clear()
     val rig = Rig()
     rig.session.inFront(true)
-    lateinit var hear: (Type, ErrorType?) -> Unit
+    lateinit var hear: (CameraState) -> Unit
     rig.session.hearStates { hear = it }
     for (step in steps) {
       passTo(step.at)
-      act(rig.session, step.at)
-      hear(step.type, step.error)
+      step.act(rig.session)
+      step.type?.let { hear(state(it, step.error)) }
     }
     passTo(60_000)
-    return rig.events.firstOrNull { it.startsWith("failed at ") }?.removePrefix("failed at ")?.toLong()
+    return rig.events - "released"
   }
 
   @Test
   fun aCameraThatOpensHasNotFailed() {
-    assertEquals(null, failedAt(Step(0, CLOSED), Step(10, OPENING), Step(400, OPEN)))
-    assertEquals(null, failedAt(Step(0, OPENING), Step(400, OPEN), Step(9_000, CLOSING), Step(9_100, CLOSED)))
+    assertEquals(emptyList<String>(), told(Step(0, CLOSED), Step(10, OPENING), Step(400, OPEN)))
+    assertEquals(emptyList<String>(), told(Step(9_000, OPENING), Step(9_999, OPEN)))
+  }
+
+  @Test
+  fun aCameraThatIsNotOpen10SecondsAfterTheAttachmentHasFailed() {
+    val late = listOf("camera: not open in time", "failed at 10000")
+    // The camera provider has not answered, so there is no state.
+    assertEquals(late, told())
+    // Of a critical error and the CLOSED after it, only the last may be heard.
+    assertEquals(late, told(Step(10, OPENING), Step(120, CLOSED)))
+    assertEquals(late, told(Step(10, OPENING), Step(9_000, CLOSING), Step(9_500, CLOSED), Step(9_900, OPENING)))
+  }
+
+  @Test
+  fun aCameraThatClosesByItselfHas10SecondsToOpenAgain() {
+    val closed = arrayOf(Step(400, OPEN), Step(9_000, CLOSING), Step(9_100, CLOSED))
+    assertEquals(listOf("camera: not open in time", "failed at 19000"), told(*closed))
+    assertEquals(emptyList<String>(), told(*closed, Step(18_900, OPEN)))
+    // The wait before it was open is over.
+    assertEquals(
+      listOf("camera: not open in time", "failed at 15000"),
+      told(Step(3_000, OPEN), Step(5_000, CLOSED)),
+    )
   }
 
   @Test
   fun aCriticalErrorCountsAtOnce() {
-    assertEquals(120L, failedAt(Step(10, OPENING), Step(120, CLOSED, CRITICAL)))
-    assertEquals(500L, failedAt(Step(100, PENDING_OPEN, RECOVERABLE), Step(500, CLOSING, CRITICAL)))
-    assertEquals(9_000L, failedAt(Step(400, OPEN), Step(9_000, CLOSED, CRITICAL)))
+    assertEquals(listOf("camera: error 5", "failed at 120"), told(Step(10, OPENING), Step(120, CLOSED, ERROR_CAMERA_DISABLED)))
+    assertEquals(
+      listOf("camera: error 5", "failed at 500"),
+      told(Step(100, PENDING_OPEN, ERROR_CAMERA_IN_USE), Step(500, CLOSING, ERROR_CAMERA_DISABLED)),
+    )
+    assertEquals(listOf("camera: error 5", "failed at 9000"), told(Step(400, OPEN), Step(9_000, CLOSED, ERROR_CAMERA_DISABLED)))
   }
 
   @Test
-  fun aRecoverableErrorCountsWhenTheCameraIsNotOpen3SecondsLater() {
-    assertEquals(3_100L, failedAt(Step(100, PENDING_OPEN, RECOVERABLE)))
-    // Neither the next try nor its error begins the 3 s anew.
+  fun aRecoverableErrorLeavesTheRestOfTheTimeAndIsNamedAtItsEnd() {
     assertEquals(
-      3_100L,
-      failedAt(Step(100, PENDING_OPEN, RECOVERABLE), Step(1_000, OPENING), Step(2_000, OPENING, RECOVERABLE), Step(3_000, PENDING_OPEN, RECOVERABLE)),
+      listOf("camera: not open in time, error 2", "failed at 10000"),
+      told(Step(100, PENDING_OPEN, ERROR_OTHER_RECOVERABLE_ERROR), Step(1_000, OPENING), Step(9_000, OPENING, ERROR_CAMERA_IN_USE)),
     )
-    assertEquals(null, failedAt(Step(100, PENDING_OPEN, RECOVERABLE), Step(2_000, OPENING), Step(3_099, OPEN)))
+    assertEquals(emptyList<String>(), told(Step(100, PENDING_OPEN, ERROR_CAMERA_IN_USE), Step(9_999, OPEN)))
     // Another app takes the camera from an open one.
     assertEquals(
-      13_000L,
-      failedAt(Step(100, PENDING_OPEN, RECOVERABLE), Step(2_000, OPEN), Step(10_000, PENDING_OPEN, RECOVERABLE)),
+      listOf("camera: not open in time, error 2", "failed at 30000"),
+      told(Step(2_000, OPEN), Step(20_000, PENDING_OPEN, ERROR_CAMERA_IN_USE)),
+    )
+    // The error was of a wait that ended well.
+    assertEquals(
+      listOf("camera: not open in time", "failed at 30000"),
+      told(Step(100, PENDING_OPEN, ERROR_CAMERA_IN_USE), Step(2_000, OPEN), Step(20_000, CLOSED)),
     )
   }
 
+  /** An error of an earlier scan, or an OPEN of a camera that has not been told yet to close. */
   @Test
   fun theStateThatWasThereBeforeTheBindDoesNotCount() {
-    for (error in listOf(CRITICAL, RECOVERABLE)) {
+    for (before in listOf(state(CLOSED, ERROR_CAMERA_DISABLED), state(CLOSED, ERROR_CAMERA_IN_USE), state(OPEN, null))) {
       now = 0
       waiting.clear()
       val rig = Rig()
       rig.session.inFront(true)
-      lateinit var hear: (Type, ErrorType?) -> Unit
-      rig.session.hearStates {
-        hear = it
-        it(CLOSED, error)
-      }
-      passTo(60_000)
+      rig.session.hearStates { it(before) }
+      passTo(9_999)
       assertEquals(emptyList<String>(), rig.events)
-      hear(CLOSED, CRITICAL)
-      assertEquals(listOf("released", "failed at 60000"), rig.events)
+      passTo(10_000)
+      assertEquals(listOf("camera: not open in time", "released", "failed at 10000"), rig.events)
     }
   }
 
   @Test
   fun nothingCountsInTheBackground() {
-    val away = { from: Long, to: Long -> { s: ScanSession, at: Long -> if (at == from) s.inFront(false) else if (at == to) s.inFront(true) } }
-    assertEquals(null, failedAt(Step(1_000, CLOSED, CRITICAL), Step(2_000, PENDING_OPEN, RECOVERABLE), act = away(1_000, -1)))
-    // The wait ends with the leaving, and is not taken up again.
+    assertEquals(emptyList<String>(), told(away(1_000), Step(1_000, CLOSED, ERROR_CAMERA_DISABLED), Step(2_000, PENDING_OPEN, ERROR_CAMERA_IN_USE)))
+    // The camera may close before the leaving is told.
+    assertEquals(emptyList<String>(), told(Step(400, OPEN), Step(1_000, CLOSING), away(1_001), Step(1_100, CLOSED)))
+  }
+
+  @Test
+  fun theReturnToTheFrontBeginsTheTimeAnew() {
+    // The wait from before ends in the new one and says nothing.
     assertEquals(
-      null,
-      failedAt(Step(500, PENDING_OPEN, RECOVERABLE), Step(1_000, CLOSED), Step(2_000, OPENING), act = away(1_000, 2_000)),
+      listOf("camera: not open in time", "failed at 16000"),
+      told(Step(500, PENDING_OPEN, ERROR_CAMERA_IN_USE), away(4_000), back(6_000)),
     )
-    assertEquals(
-      7_000L,
-      failedAt(Step(500, PENDING_OPEN, RECOVERABLE), Step(1_000, CLOSED), Step(4_000, PENDING_OPEN, RECOVERABLE), act = away(1_000, 4_000)),
-    )
+    assertEquals(emptyList<String>(), told(away(4_000), back(6_000), Step(15_999, OPEN)))
+    // CameraX opens the camera anew, so the OPEN from before says nothing of it.
+    assertEquals(listOf("camera: not open in time", "failed at 30000"), told(Step(400, OPEN), away(1_000), back(20_000)))
   }
 
   @Test
   fun nothingCountsAfterTheStop() {
-    assertEquals(null, failedAt(Step(100, PENDING_OPEN, RECOVERABLE), Step(200, CLOSED, CRITICAL)) { s, at -> if (at == 200L) s.stop() })
+    assertEquals(
+      emptyList<String>(),
+      told(Step(100, PENDING_OPEN, ERROR_CAMERA_IN_USE), act(200) { stop() }, Step(200, CLOSED, ERROR_CAMERA_DISABLED)),
+    )
   }
 }

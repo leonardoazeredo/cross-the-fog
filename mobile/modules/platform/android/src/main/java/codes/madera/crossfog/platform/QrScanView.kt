@@ -65,8 +65,16 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     session.step {
+      val activity = appContext.throwingActivity as LifecycleOwner
+      val inFront = LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_START) session.inFront(true)
+        if (event == Lifecycle.Event.ON_STOP) session.inFront(false)
+      }
+      session.willTake { activity.lifecycle.removeObserver(inFront) }
+      activity.lifecycle.addObserver(inFront)
+
       val provider = ProcessCameraProvider.getInstance(context)
-      provider.addListener({ session.step { bind(provider.get()) } }, ContextCompat.getMainExecutor(context))
+      provider.addListener({ session.step { bind(activity, provider.get()) } }, ContextCompat.getMainExecutor(context))
     }
   }
 
@@ -77,8 +85,7 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
 
   fun stop() = session.stop()
 
-  private fun bind(provider: ProcessCameraProvider) {
-    val activity = appContext.throwingActivity as LifecycleOwner
+  private fun bind(activity: LifecycleOwner, provider: ProcessCameraProvider) {
     // Without the ratio CameraX would put every 4:3 size before the wide ones, whatever size is asked for.
     fun wide() = ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
     val preview = Preview.Builder().setResolutionSelector(wide().build()).build()
@@ -94,20 +101,13 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
     preview.surfaceProvider = picture.surfaceProvider
     analysis.setAnalyzer(analysisThread, ::read)
 
-    val inFront = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_START) session.inFront(true)
-      if (event == Lifecycle.Event.ON_STOP) session.inFront(false)
-    }
-    session.willTake { activity.lifecycle.removeObserver(inFront) }
-    activity.lifecycle.addObserver(inFront)
-
     session.willTake {
       analysis.clearAnalyzer()
       provider.unbind(preview, analysis)
     }
     val states = provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis).cameraInfo.cameraState
     session.hearStates { hear ->
-      val observer = Observer<CameraState> { hear(it.type, it.error?.type) }
+      val observer = Observer<CameraState>(hear)
       session.willTake { states.removeObserver(observer) }
       // Not with the activity, which would hear the last state again on its return, as a new one.
       states.observeForever(observer)

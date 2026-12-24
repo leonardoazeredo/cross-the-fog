@@ -1,10 +1,11 @@
 package codes.madera.crossfog.platform
 
+import androidx.camera.core.CameraState
 import androidx.camera.core.CameraState.ErrorType
 import androidx.camera.core.CameraState.Type
 
-/** How long a camera that another app holds may take to open. A guess. */
-private const val OPEN_WITHIN_MS = 3_000L
+/** How long the camera may take to open. A guess; CameraX itself mostly stops trying after as long. */
+private const val OPEN_WITHIN_MS = 10_000L
 
 /**
  * One camera view's scan as the main thread sees it. It ends once: with a code, with a camera that failed or with
@@ -15,7 +16,7 @@ private const val OPEN_WITHIN_MS = 3_000L
  * each post looks again.
  *
  * @param later runs a block on the main thread after a delay.
- * @param log gets the class of what was thrown, nothing else.
+ * @param log gets the class of what was thrown or the number of CameraX's error, nothing else of either.
  */
 internal class ScanSession(
   private val post: (() -> Unit) -> Unit,
@@ -29,8 +30,13 @@ internal class ScanSession(
   private val scan: QrScan = QrScan(::postCode, ::postOther, log, read)
   private var inFront = false
 
-  /** The wait for a camera that met a recoverable error; another object for each wait. */
-  private var wait: Any? = null
+  /** The wait for the camera to open; another object for each wait. */
+  private var wait: Wait? = null
+
+  private class Wait {
+    /** The last error that CameraX told meanwhile, a number of [CameraState]. */
+    var error: Int? = null
+  }
 
   /** What gives back each thing that the view took. */
   private val undo = mutableListOf<() -> Unit>()
@@ -63,45 +69,56 @@ internal class ScanSession(
 
   fun stop() = end {}
 
-  /** In the background Android takes the camera away, so no state counts there. */
+  /**
+   * To be told from the view's attachment on, so that the wait covers a camera provider that never answers. In the
+   * background Android takes the camera away, so nothing counts there; on the return CameraX opens it anew.
+   */
   fun inFront(isInFront: Boolean) {
     inFront = isInFront
     wait = null
+    if (isInFront) waitForOpen()
   }
 
   /**
    * CameraX tells only by the camera's states, after a bind that worked, that the camera is in use or disabled.
    * [observe] hands on the state that is there already before it returns. A state is the camera's and not this bind's,
-   * so that one may be the error of an earlier scan and does not count.
+   * so that one may be of an earlier scan and does not count: each bind has an OPEN of its own.
    */
-  fun hearStates(observe: (hear: (Type, ErrorType?) -> Unit) -> Unit) {
+  fun hearStates(observe: (hear: (CameraState) -> Unit) -> Unit) {
     var isNew = false
-    observe { type, error -> if (isNew) cameraState(type, error) }
+    observe { if (isNew) cameraState(it) }
     isNew = true
   }
 
-  private fun cameraState(type: Type, error: ErrorType?) {
+  private fun cameraState(state: CameraState) {
     if (!inFront) return
-    if (type == Type.OPEN) wait = null
-    if (error == ErrorType.CRITICAL) cameraFailed()
-    // CameraX goes on trying by itself, and each try can report the error again.
-    if (error != ErrorType.RECOVERABLE || wait != null) return
-    val mine = Any()
+    if (state.type == Type.OPEN) wait = null else if (wait == null) waitForOpen()
+    val error = state.error ?: return
+    wait?.error = error.code
+    // CameraX goes on trying by itself after the others.
+    if (error.type == ErrorType.CRITICAL) cameraFailed("error ${error.code}")
+  }
+
+  /** Not only after an error: CameraX can put the CLOSED that follows a critical one in its place before it is heard. */
+  private fun waitForOpen() {
+    val mine = Wait()
     wait = mine
-    later(OPEN_WITHIN_MS) { if (wait === mine) cameraFailed() }
+    later(OPEN_WITHIN_MS) {
+      if (wait === mine) cameraFailed("not open in time" + (mine.error?.let { ", error $it" } ?: ""))
+    }
   }
 
   private fun postCode(text: String) = post { end { onScanned(text) } }
 
   private fun postOther() = post { if (!isOver) onOtherQr() }
 
-  private fun fail(e: Throwable) {
-    if (isOver) return
-    log("camera: ${e.javaClass.simpleName}")
-    cameraFailed()
-  }
+  private fun fail(e: Throwable) = cameraFailed(e.javaClass.simpleName)
 
-  private fun cameraFailed() = end(onCameraFailed)
+  private fun cameraFailed(why: String) {
+    if (isOver) return
+    log("camera: $why")
+    end(onCameraFailed)
+  }
 
   private fun end(tell: () -> Unit) {
     if (isOver) return
