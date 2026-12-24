@@ -16,6 +16,8 @@ import java.nio.file.Files
 import java.security.MessageDigest
 
 class AtomicStreamWriterTest {
+    private val logs = mutableListOf<String>()
+
     @Test
     fun freshWriteComputesSha256() =
         runTest {
@@ -374,7 +376,8 @@ class AtomicStreamWriterTest {
             val dir = createTempDir()
             val error = writeWithFailingMove(dir, keepPartialOnFailure = false)
 
-            assertEquals("Rename failed: FileSystemException", error?.message)
+            assertEquals("Rename and Copy failed for sample.map", error?.message)
+            assertEquals(listOf("event=move_failure error=FileSystemException"), logs)
             assertEquals(emptyList<String>(), dir.list()!!.toList())
         }
 
@@ -431,7 +434,6 @@ class AtomicStreamWriterTest {
     fun aSyncThatFailsIsLoggedByItsClassAndTheWriteGoesOn() =
         runTest {
             val dir = createTempDir()
-            val logs = mutableListOf<String>()
             val disk =
                 AtomicStreamWriter.DiskSteps(
                     sync = { throw SyncFailedException("sample.map") },
@@ -465,7 +467,11 @@ class AtomicStreamWriterTest {
                         fsync = false,
                         resumeOffset = resumeOffset,
                         keepPartialOnFailure = keepPartialOnFailure,
-                        disk = AtomicStreamWriter.DiskSteps(move = { from, _ -> throw FileSystemException(from.path) }),
+                        disk =
+                            AtomicStreamWriter.DiskSteps(
+                                move = { from, _ -> throw FileSystemException(from.path) },
+                                log = { logs += it },
+                            ),
                     ),
             )
         }.exceptionOrNull()

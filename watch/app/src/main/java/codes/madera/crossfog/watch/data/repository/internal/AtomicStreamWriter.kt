@@ -189,7 +189,11 @@ internal object AtomicStreamWriter {
             // The move replaces an older file in one step. There is no copy for when it fails: a copy that is cut
             // short, or killed, would leave a damaged file under the final name and take the older one with it.
             runCatching { options.disk.move(partFile, finalFile) }
-                .onFailure { throw IOException("Rename failed: ${it.javaClass.simpleName}") }
+                .onFailure {
+                    options.disk.log("event=move_failure error=${it.javaClass.simpleName}")
+                    // The user can see this text and the owner approves each one: it stays, though nothing is copied.
+                    throw IOException("Rename and Copy failed for $safeName")
+                }
             val promotionDurationMs = monotonicNowMs() - promotionStartedAtMs
             val timing = pipelineTiming.takeIf { captureTiming }
             val timingFields =
