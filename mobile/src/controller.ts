@@ -42,28 +42,37 @@ export interface Controller {
   onBackPressed(): void;
 }
 
+/** A copy the page was told to load. */
+interface ServedCopy {
+  fingerprint: string;
+  /** The saved copy can be the same file, so the fingerprint alone does not say which of the two a verdict is on. */
+  pending: boolean;
+  /** The guard counted this start and none of the copy has been sent, so a copy that cannot be read is taken back. */
+  countedUnsent: boolean;
+  /** Aborted when the page dies, is reloaded or gives its verdict: every request for the copy stops, at any point. */
+  requests: AbortController;
+}
+
+/** One load of the page: what the phone knows of it goes with it. */
+interface Page {
+  ready: boolean;
+  copy: ServedCopy | null;
+}
+
 export function createController(deps: ControllerDeps): Controller {
   const { store, guard, fs } = deps;
 
   let started: Promise<void> | null = null;
   let startResolve!: () => void;
-  let pageReady = false;
+  let page: Page = { ready: false, copy: null };
   const noticeQueue: string[] = [];
-
-  let activeFingerprint: string | null = null;
-  let activeAbort: AbortController | null = null;
-  // The copy this page was served as the pending one. The saved copy can be the same file, so the fingerprint alone
-  // does not say which of the two a verdict is on.
-  let servedPending: string | null = null;
-  // The guard counted this page's start and none of the copy has been sent, so a copy that cannot be read is taken back.
-  let countedUnsent = false;
 
   let lastBackAt: number | null = null;
   // The restore stages and promotes the saved fog itself; an import or a clear meanwhile would overwrite it.
   let restoring = false;
 
   function sendMsg(msg: NativeToWeb): void {
-    if (pageReady) deps.send(msg);
+    if (page.ready) deps.send(msg);
   }
 
   function queueNotice(text: string): void {
@@ -72,26 +81,18 @@ export function createController(deps: ControllerDeps): Controller {
 
   // A page that died or is being reloaded cannot show them, so they wait for the next one's `ready`.
   function flushNotices(): void {
-    if (!pageReady) return;
+    if (!page.ready) return;
     for (const text of noticeQueue.splice(0)) {
       deps.send({ v: 1, type: "notice", text });
     }
   }
 
-  // Also forgets the copy, so a `needBytes` that arrives afterwards starts nothing.
-  function stopPageRequests(): void {
-    activeAbort?.abort();
-    activeAbort = null;
-    activeFingerprint = null;
-    countedUnsent = false;
-  }
-
   // The guard is for a page that dies of its copy, which one that never got it cannot have done.
-  async function takeBackAttempt(fingerprint: string): Promise<void> {
-    if (!countedUnsent) return;
-    countedUnsent = false;
+  async function takeBackAttempt(copy: ServedCopy): Promise<void> {
+    if (!copy.countedUnsent) return;
+    copy.countedUnsent = false;
     try {
-      await guard.notSent(fingerprint);
+      await guard.notSent(copy.fingerprint);
     } catch (e) {
       warnClass("controller", "could not take back a reload attempt", e);
     }
@@ -107,9 +108,8 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   async function doRemount(): Promise<void> {
-    stopPageRequests();
-    servedPending = null;
-    pageReady = false;
+    page.copy?.requests.abort();
+    page = { ready: false, copy: null };
     deps.remount();
   }
 
@@ -154,56 +154,42 @@ export function createController(deps: ControllerDeps): Controller {
   /** False when there is no pending copy to serve. */
   async function sendReload(): Promise<boolean> {
     const pending = await store.pending();
-    if (pending) {
-      activeFingerprint = pending.sha256;
-      servedPending = pending.sha256;
+    const current = pending ? null : await store.current();
+    const meta = pending ?? current;
+    if (current && (await guard.beforeReload(current.sha256)) === "suspended") {
+      page.copy = null;
+      deps.send({ v: 1, type: "reloadSuspended", savedAt: current.savedAt });
+    } else if (meta) {
+      page.copy = {
+        fingerprint: meta.sha256,
+        pending: pending !== null,
+        countedUnsent: pending === null,
+        requests: new AbortController(),
+      };
       deps.send({
         v: 1,
         type: "reload",
-        fingerprint: pending.sha256,
-        name: pending.name,
-        savedAt: pending.savedAt,
-        size: pending.size,
-        role: "pending",
+        fingerprint: meta.sha256,
+        name: meta.name,
+        savedAt: meta.savedAt,
+        size: meta.size,
+        role: pending ? "pending" : "current",
       });
     } else {
-      const current = await store.current();
-      if (current) {
-        const result = await guard.beforeReload(current.sha256);
-        if (result === "suspended") {
-          activeFingerprint = null;
-          deps.send({ v: 1, type: "reloadSuspended", savedAt: current.savedAt });
-        } else {
-          activeFingerprint = current.sha256;
-          countedUnsent = true;
-          deps.send({
-            v: 1,
-            type: "reload",
-            fingerprint: current.sha256,
-            name: current.name,
-            savedAt: current.savedAt,
-            size: current.size,
-            role: "current",
-          });
-        }
-      } else {
-        activeFingerprint = null;
-        deps.send({ v: 1, type: "none" });
-      }
+      page.copy = null;
+      deps.send({ v: 1, type: "none" });
     }
     return pending !== null;
   }
 
   async function handleNeedBytes(fingerprint: string): Promise<void> {
-    if (fingerprint !== activeFingerprint) return;
-    // One per page, made before the store is read: a remount, a dead page or a verdict on this copy then stops every
-    // request of that page at any point.
-    activeAbort ??= new AbortController();
-    const abort = activeAbort;
+    const { copy } = page;
+    if (copy?.fingerprint !== fingerprint || copy.requests.signal.aborted) return;
+    const { signal } = copy.requests;
     // Once stopped, the import is the new page's, the verdict's or `processGone`'s to end.
     const failed = async (what: string, e: unknown): Promise<void> => {
-      if (abort.signal.aborted) warnClass("controller", what, e);
-      else await Promise.all([storeReadFailed(what, e), takeBackAttempt(fingerprint)]);
+      if (signal.aborted) warnClass("controller", what, e);
+      else await Promise.all([storeReadFailed(what, e), takeBackAttempt(copy)]);
     };
     let meta: CopyMeta | null;
     try {
@@ -220,15 +206,12 @@ export function createController(deps: ControllerDeps): Controller {
       await failed("could not read the saved fog for the page", e);
       return;
     }
-    if (abort.signal.aborted) return;
+    if (signal.aborted) return;
     if (!meta) {
       console.warn("crossfog: controller the page asked for a copy the store no longer has");
       // An import that waits on another copy is not over, and while a restore runs the pending copy is the restore's.
-      const waiting = fingerprint === servedPending && !restoring ? importFlow.waiting() : null;
-      await Promise.all([
-        waiting ? importFlow.copyGone(waiting) : null,
-        takeBackAttempt(fingerprint),
-      ]);
+      const waiting = copy.pending && !restoring ? importFlow.waiting() : null;
+      await Promise.all([waiting ? importFlow.copyGone(waiting) : null, takeBackAttempt(copy)]);
       return;
     }
     try {
@@ -237,11 +220,11 @@ export function createController(deps: ControllerDeps): Controller {
         zipName: zipName(meta),
         fingerprint,
         send: (msg) => {
-          countedUnsent = false;
+          copy.countedUnsent = false;
           deps.send(msg);
         },
         chunkBytes: deps.chunkBytes,
-        signal: abort.signal,
+        signal,
       });
     } catch (e) {
       await failed("could not send the saved fog to the page", e);
@@ -255,12 +238,12 @@ export function createController(deps: ControllerDeps): Controller {
       console.warn("crossfog: controller the page could not load the saved fog", msg.reason);
     // The page has its verdict, so a stream still sending to it has nothing left to fail. Before the store is read:
     // a throw from it meanwhile would end the import a second time.
-    if (msg.fingerprint === activeFingerprint) stopPageRequests();
-    // Asked before the store is: the page can be reloaded and served the pending copy during the read.
-    const onPending = msg.fingerprint === servedPending;
+    // Taken before the store is read too: the page can be reloaded and served another copy meanwhile.
+    const copy = page.copy?.fingerprint === msg.fingerprint ? page.copy : null;
+    copy?.requests.abort();
     try {
       const pending = await store.pending();
-      if (!onPending || pending?.sha256 !== msg.fingerprint) {
+      if (!copy?.pending || pending?.sha256 !== msg.fingerprint) {
         await clearAttempts(msg.fingerprint);
         return;
       }
@@ -278,7 +261,7 @@ export function createController(deps: ControllerDeps): Controller {
 
   const handlers = {
     ready: async () => {
-      pageReady = true;
+      page.ready = true;
       await handleReady();
     },
     needBytes: (msg) => handleNeedBytes(msg.fingerprint),
@@ -398,9 +381,9 @@ export function createController(deps: ControllerDeps): Controller {
     async onProcessGone() {
       await started;
       // First: a stream failing while the import is being dropped would end it a second time.
-      stopPageRequests();
+      page.copy?.requests.abort();
       // Before the notice is queued: the dead page's `ready` may still be running, and would send it to nobody.
-      pageReady = false;
+      page.ready = false;
       await importFlow.processGone(restoring);
       await doRemount();
     },
