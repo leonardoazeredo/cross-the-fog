@@ -45,19 +45,19 @@ trap 'rm -rf "$TMPDIR_EXTRACT"' EXIT
 
 unzip -q "$APK" "lib/arm64-v8a/*.so" "lib/x86_64/*.so" -d "$TMPDIR_EXTRACT" 2>/dev/null || true
 
+LIBRARIES=0
+UNALIGNED=""
 for so in "$TMPDIR_EXTRACT"/lib/*/*.so; do
   [[ -f "$so" ]] || continue
-  # strtonum is GNU awk only; use python3 for portable hex comparison.
-  BAD_SEGS="$("$LLVM_READELF" -lW "$so" | awk '/LOAD/{if (NF>=6) print FILENAME" "$NF}' | \
-    python3 -c '
-import sys
-for line in sys.stdin:
-  parts = line.strip().split()
-  if len(parts) == 2:
-    fname, align = parts
-    if int(align, 16) < 0x4000:
-      print(fname + ": " + align)
-')"
-  [[ -z "$BAD_SEGS" ]] || fail "16k-elf ($BAD_SEGS)"
+  LIBRARIES=$((LIBRARIES + 1))
+  NAME="${so#"$TMPDIR_EXTRACT"/}"
+  # The last word of a LOAD line is the segment's alignment, in hex.
+  ALIGNS="$("$LLVM_READELF" -lW "$so" | awk '$1 == "LOAD" { print $NF }')" || fail "16k-elf ($NAME could not be read)"
+  [[ -n "$ALIGNS" ]] || fail "16k-elf ($NAME has no LOAD segment)"
+  while read -r align; do
+    ((align >= 0x4000)) || UNALIGNED+=" $NAME:$align"
+  done <<<"$ALIGNS"
 done
-echo "OK 16k-elf"
+((LIBRARIES > 0)) || fail "16k-elf (no .so for arm64-v8a or x86_64)"
+[[ -z "$UNALIGNED" ]] || fail "16k-elf (want 0x4000 or more; found:$UNALIGNED)"
+echo "OK 16k-elf: $LIBRARIES libraries"
