@@ -159,7 +159,7 @@ The apps' queues call `prefer` with the queued ids in order and offer the id it 
 
 ## The watch's hand-off
 
-`WatchHandOff` in `watch/app` (package `link`; nothing in the app calls it yet) decides when the watch turns Wi-Fi on, finds the phone and runs one session with it. It dials the last address that worked, then what discovery finds, and counts a connection only once it is `ready`, so a wrong host costs time and never the pairing. It asks whether the watch is paired before it loads the key, and never makes one. A connection that ends before `ready` loses its socket at `closedWith`, since its driver would wait up to `closeTimeoutMs` for a silent host. Wi-Fi and the locks are given back at the driver's `onEnd`, not at `closedWith`. What it needs from Android is in `HandOffParts.kt` beside it.
+`WatchHandOff` in `watch/app` (package `link`; nothing in the app calls it yet) decides when the watch turns Wi-Fi on, finds the phone and runs one session with it. It dials the last address that worked, then what discovery finds, and counts a connection only once it is `ready`, so a wrong host costs time and never the pairing. It asks whether the watch is paired before it loads the key, and never makes one. A connection that ends before `ready` loses its socket at `closedWith`, since its driver would wait up to `closeTimeoutMs` for a silent host. Discovery and the multicast lock are given back at `ready`, Wi-Fi and the wake lock at the driver's `onEnd`, not at `closedWith`. What it needs from Android is in `HandOffParts.kt` beside it.
 
 ## JSON
 

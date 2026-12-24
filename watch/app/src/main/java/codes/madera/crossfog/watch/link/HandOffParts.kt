@@ -7,6 +7,9 @@ import java.net.Socket
  * What WatchHandOff needs from Android. All of it is called on the attempt's own thread, except each `cancel`, which
  * any thread may call. A `cancel` ends the wait beside it, and one that begins later, at once and with nothing. It does
  * not block, gives nothing back, and does nothing once the part was given back.
+ *
+ * Only `await` and `next` may wait. Everything else returns at once, the releases above all: a stop cannot cut those
+ * short.
  */
 
 /** One request for Wi-Fi, made by asking for it. */
@@ -27,7 +30,7 @@ internal interface WifiNetwork {
     /** A socket bound to this network and not connected yet, so that a stop can close it while it connects. */
     fun newSocket(): Socket
 
-    /** Starts to look for phones on this network. */
+    /** Starts to look for phones on this network. A throw has started nothing. */
     fun discover(): Discovery
 }
 
