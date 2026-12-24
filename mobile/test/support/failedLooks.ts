@@ -1,30 +1,76 @@
+import { FileExistsError } from "../../src/fog/fileStore.js";
 import type { MemoryFileStore } from "./memoryFileStore.js";
 
 /** How a look at the folder fails: Expo says that nothing is there, or it throws. */
 export type Failure = "nothing" | "throws";
 
+export interface Faults {
+  /** The looks that fail: `times` in a row (1 when left out), from the `nth` from now on. */
+  look?: { nth: number; times?: number; how: Failure };
+  /** The `nth` write or delete from now on throws, and has its effect all the same when `after`. */
+  write?: { nth: number; after: boolean };
+}
+
 /**
- * The nth look from now on fails. Expo's `remove`, `createText` and `rename` look first too: a `remove` that finds
- * nothing leaves the file, and the other two are then refused by the move, as they are here when the target is there.
+ * Gives the store the looks that Expo makes, and has some of them fail. `readText` and `remove` go by a look of their
+ * own. `createText` and `rename` make two, one in expoFileStore.ts and one in Expo's move, which replaces a target that
+ * neither has seen; a copy makes one.
  */
-export function failLook(fs: MemoryFileStore, nth: number, how: Failure): { reached(): boolean } {
+export function failAt(
+  fs: MemoryFileStore,
+  { look: bad, write: badWrite }: Faults,
+): { looks(): number; writes(): number; stop(): void } {
+  const { files } = fs;
+  const { list, exists, readText, createText, importFrom, rename, remove } = fs;
+  const real = { list, exists, readText, createText, importFrom, rename, remove };
   let looks = 0;
-  function wrap<K extends "list" | "exists" | "readText" | "remove" | "createText" | "rename">(
-    op: K,
-    nothing: (() => unknown) | null,
-  ): void {
-    const real = fs[op].bind(fs) as (...args: string[]) => Promise<unknown>;
-    fs[op] = (async (...args: string[]) => {
-      if (++looks !== nth) return real(...args);
-      if (how === "throws") throw new TypeError("path detail");
-      return nothing ? nothing() : real(...args);
-    }) as unknown as MemoryFileStore[K];
+  let writes = 0;
+
+  function look<T>(answer: () => T, nothing: T): T {
+    looks++;
+    if (!bad || looks < bad.nth || looks >= bad.nth + (bad.times ?? 1)) return answer();
+    if (bad.how === "throws") throw new TypeError("path detail");
+    return nothing;
   }
-  wrap("list", () => []);
-  wrap("exists", () => false);
-  wrap("readText", () => null);
-  wrap("remove", () => undefined);
-  wrap("createText", null);
-  wrap("rename", null);
-  return { reached: () => looks >= nth };
+  async function write(effect: () => unknown): Promise<void> {
+    const fails = ++writes === badWrite?.nth;
+    if (!fails || badWrite?.after) await effect();
+    if (fails) throw new Error("disk full");
+  }
+  const seen = (name: string) => look(() => files.has(name), false);
+  function refuseIfSeen(name: string): void {
+    if (seen(name)) throw new FileExistsError(name);
+  }
+  async function move(from: string, to: string): Promise<void> {
+    refuseIfSeen(to);
+    await write(() => {
+      const data = files.get(from);
+      if (!data) throw new Error(`not found: ${from}`);
+      files.delete(from);
+      files.set(to, data);
+    });
+  }
+
+  Object.assign(fs, {
+    list: async () => look(() => [...files.keys()], []),
+    exists: async (name) => seen(name),
+    readText: async (name) => (seen(name) ? readText.call(fs, name) : null),
+    async createText(name, text) {
+      refuseIfSeen(name);
+      await write(() => files.set(`${name}.tmp`, new TextEncoder().encode(text)));
+      await move(`${name}.tmp`, name);
+    },
+    async importFrom(uri, name) {
+      refuseIfSeen(name);
+      await write(() => importFrom.call(fs, uri, name));
+    },
+    async rename(from, to) {
+      refuseIfSeen(to);
+      await move(from, to);
+    },
+    async remove(name) {
+      if (seen(name)) await write(() => files.delete(name));
+    },
+  } satisfies Partial<MemoryFileStore>);
+  return { looks: () => looks, writes: () => writes, stop: () => void Object.assign(fs, real) };
 }

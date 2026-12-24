@@ -129,9 +129,26 @@ export function createFogStore(
     for (const name of names) await fs.remove(name);
   }
 
-  // The changes run one after the other; reads do not wait. All but the end of beginImport delete the zips that nothing
-  // names any more, so two at once can delete the copy one of them is about to name, and the saved one. The end of
-  // beginImport is in the queue so that no other change takes its zip between the rename and pending.json.
+  /** Its record goes in any case, and the zips that nothing names only when the folder says which those are. */
+  async function dropImport(readDropped: () => Promise<CopyMeta | null>): Promise<void> {
+    let unneeded: string[] = [];
+    try {
+      const names = await look();
+      unneeded = unneededZips(names, await savedIn(names), await readDropped());
+    } catch (e) {
+      // Its zip can be the saved one, so it stays.
+      warnClass("fog store", "could not tell which zips to clear", e);
+    }
+    try {
+      await removeAll(unneeded);
+    } finally {
+      await fs.remove(PENDING);
+    }
+  }
+
+  // The changes run one after the other; reads do not wait. They delete the zips that nothing names any more (the end of
+  // beginImport only when it fails), so two at once can delete the copy one of them is about to name, and the saved one.
+  // Nor may another change take the zip of beginImport between the rename and pending.json.
   //
   // While no pointer is listed a zip that nothing names stays, since it may be all that is left of the saved fog. So a
   // change that can end with no pointer deletes a zip before the file that names it: cut short, it leaves a name without a
@@ -177,8 +194,7 @@ export function createFogStore(
       };
       // Only from here: copying a large file must not hold up the changes behind it.
       await inTurn(async () => {
-        const known = await fs.exists(zName);
-        if (known) {
+        if (await fs.exists(zName)) {
           await fs.remove("incoming.tmp");
         } else {
           await fs.rename("incoming.tmp", zName);
@@ -187,8 +203,9 @@ export function createFogStore(
           await fs.remove(PENDING);
           await fs.createText(PENDING, JSON.stringify(meta));
         } catch (e) {
-          // With nothing saved no later start would clear a zip that nothing names.
-          if (!known) await removeAll([zName, PENDING]).catch(() => undefined);
+          // With nothing saved no later start would clear a zip that nothing names. That `exists` found none does not
+          // say that this one is new: it can be the saved one, and a rename whose looks fail too replaces it.
+          await dropImport(async () => meta).catch(() => undefined);
           throw e;
         }
       });
@@ -212,22 +229,7 @@ export function createFogStore(
         if (old) await removeAll(zipsIn(names).filter((z) => z !== zipName(meta)));
       }),
 
-    discardPending: () =>
-      inTurn(async () => {
-        let unneeded: string[] = [];
-        try {
-          const names = await look();
-          unneeded = unneededZips(names, await savedIn(names), await readPending());
-        } catch (e) {
-          // The import is dropped all the same. Its zip can be the saved one, so it stays.
-          warnClass("fog store", "could not tell which zips to clear", e);
-        }
-        try {
-          await removeAll(unneeded);
-        } finally {
-          await fs.remove(PENDING);
-        }
-      }),
+    discardPending: () => inTurn(() => dropImport(readPending)),
 
     clear: () =>
       inTurn(async () => {

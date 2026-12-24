@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CopyMeta, createFogStore, type FogStore, zipName } from "../../../src/fog/store.js";
-import { type Failure, failLook } from "../../support/failedLooks.js";
+import { type Failure, failAt } from "../../support/failedLooks.js";
 import { createMemoryFileStore, type MemoryFileStore } from "../../support/memoryFileStore.js";
 
 const BYTES = {
@@ -97,8 +97,7 @@ async function eachLook<R>(
     const before = phone();
     await setUp(before);
     const p = restarted ? phone(before.fs.files) : before;
-    const { list, exists, readText, remove, createText, rename } = p.fs;
-    const fault = failLook(p.fs, nth, how);
+    const fault = failAt(p.fs, { look: { nth, how } });
     let value: R | undefined;
     const done = await change(p).then(
       (v) => {
@@ -107,10 +106,9 @@ async function eachLook<R>(
       },
       () => false,
     );
-    const reached = fault.reached();
-    Object.assign(p.fs, { list, exists, readText, remove, createText, rename });
+    fault.stop();
     await check(p, done, `look ${nth}`, value);
-    if (!reached) {
+    if (fault.looks() < nth) {
       expect(nth).toBeGreaterThan(1);
       return;
     }
@@ -226,6 +224,109 @@ describe.each(HOW)("a look at the fog folder that fails (%s)", (how) => {
         async (p, _done, at) => expect(await afterRestart(p), at).toBeNull(),
         change === "recover",
       );
+    }
+  });
+});
+
+/**
+ * Runs `check` for each look of `change` together with each of its writes and deletes, before and after its effect, with
+ * both failing. The looks also fail three in a row, which is how a rename replaces a file that is there, and six, so that
+ * the list after a failed import fails too. Gives the number of runs in which both failed.
+ */
+async function eachPair(
+  how: Failure,
+  setUp: (p: Phone) => Promise<unknown>,
+  change: (p: Phone) => Promise<unknown>,
+  check: (p: Phone, done: boolean, at: string) => Promise<void>,
+): Promise<number> {
+  const before = phone();
+  await setUp(before);
+  let pairs = 0;
+  for (const restarted of [false, true]) {
+    for (const times of [1, 3, 6]) {
+      for (const after of [false, true]) {
+        // 0 is no fault: the first run counts the looks and writes, and a run with a fault can make more.
+        let [looks, writes] = [0, 0];
+        for (let l = 0; l <= looks; l++) {
+          for (let w = 0; w <= writes; w++) {
+            const p = phone(before.fs.files);
+            // A store that has just started knows of no pointer; this one has seen it.
+            if (!restarted) await p.store.current();
+            const fault = failAt(p.fs, {
+              ...(l > 0 && { look: { nth: l, times, how } }),
+              write: { nth: w, after },
+            });
+            const done = await change(p).then(
+              () => true,
+              () => false,
+            );
+            fault.stop();
+            looks = Math.max(looks, fault.looks());
+            writes = Math.max(writes, fault.writes());
+            if (l > 0 && w > 0 && fault.looks() >= l && fault.writes() >= w) pairs++;
+            const at = `${times} from look ${l}, write ${w} ${after ? "after" : "before"} its effect, ${restarted ? "restarted" : "running"}`;
+            await check(p, done, at);
+          }
+        }
+      }
+    }
+  }
+  return pairs;
+}
+
+describe.each(HOW)("looks that fail (%s) beside a write or delete that fails", (how) => {
+  it.each<[string, (p: Phone) => Promise<unknown>]>([
+    ["the saved file is imported again", (p) => stage(p, "a")],
+    ["another file is imported", (p) => stage(p, "b")],
+    ["an import is dropped", (p) => p.store.discardPending()],
+    ["the app starts", (p) => p.store.recover()],
+  ])("lose no saved fog when %s", async (_w, change) => {
+    let pairs = 0;
+    for (const [state, setUp] of Object.entries(STATES)) {
+      pairs += await eachPair(how, setUp, change, async (p, _done, at) => {
+        expect((await p.store.current())?.name, `${state}, ${at}`).toBe("a.zip");
+        expect(await afterRestart(p), `${state}, ${at}`).toBe("a");
+      });
+    }
+    // A look that throws ends a start and a promote, so no write fails after it.
+    if (how === "nothing") expect(pairs).toBeGreaterThan(0);
+  });
+
+  it("lose neither the saved fog nor an import that is told as kept", async () => {
+    for (const setUp of [
+      STATES["a saved copy and a staged one"],
+      async (p: Phone) => {
+        await STATES["a saved copy and an older pointer"](p);
+        await stage(p, "b");
+      },
+    ]) {
+      const pairs = await eachPair(
+        how,
+        setUp,
+        (p) => p.store.promotePending(),
+        async (p, done, at) => {
+          const now = (await p.store.current())?.name;
+          expect(done ? ["b.zip"] : ["a.zip", "b.zip"], at).toContain(now);
+          expect(`${await afterRestart(p)}.zip`, at).toBe(now);
+        },
+      );
+      if (how === "nothing") expect(pairs).toBeGreaterThan(0);
+    }
+  });
+
+  it("save nothing by an import of a file that is there but not saved", async () => {
+    for (const setUp of [async () => undefined, (p: Phone) => stage(p, "b")]) {
+      const pairs = await eachPair(
+        how,
+        setUp,
+        (p) => stage(p, "b"),
+        async (p, done, at) => {
+          expect(await p.store.current(), at).toBeNull();
+          if (done) expect(p.fs.files.get(zip("b")), at).toEqual(BYTES.b);
+          expect(await afterRestart(p), at).toBeNull();
+        },
+      );
+      if (how === "nothing") expect(pairs).toBeGreaterThan(0);
     }
   });
 });
@@ -402,11 +503,14 @@ describe("a folder with zips and no pointer", () => {
     }
   });
 
-  it("gets none from an import whose record cannot be written", async () => {
-    for (const saved of [false, true]) {
+  it("gets none from an import whose record cannot be written, and the saved zip stays", async () => {
+    for (const [setUp, left] of [
+      [async () => undefined, []],
+      [(p: Phone) => stage(p, "b"), []],
+      [(p: Phone) => save(p, "b"), [zip("b"), "current-000001.json"]],
+    ] as const) {
       const p = phone();
-      if (saved) await save(p, "b");
-      const before = names(p);
+      await setUp(p);
       const { createText } = p.fs;
       p.fs.createText = async (name, body) => {
         // once with the file written all the same
@@ -414,11 +518,21 @@ describe("a folder with zips and no pointer", () => {
         throw new Error("disk full");
       };
       await expect(stage(p, "b")).rejects.toThrow("disk full");
-      expect(names(p).filter((n) => n.endsWith(".zip"))).toEqual(
-        before.filter((n) => n.endsWith(".zip")),
-      );
-      if (!saved) expect(names(p)).toEqual([]);
+      expect(names(p)).toEqual([...left].sort());
     }
+  });
+
+  it("tells why an import failed, not that its zip could not be cleared", async () => {
+    const p = phone();
+    const { remove } = p.fs;
+    p.fs.createText = async () => {
+      throw new Error("disk full");
+    };
+    p.fs.remove = async (name) => {
+      if (name.endsWith(".zip")) throw new Error("locked");
+      return remove(name);
+    };
+    await expect(stage(p, "b")).rejects.toThrow("disk full");
   });
 });
 

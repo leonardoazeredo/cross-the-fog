@@ -10,7 +10,7 @@ import { createBackupFlows } from "../../../src/flows/backup.js";
 import { createReloadGuard } from "../../../src/fog/reloadGuard.js";
 import { createFogStore, type FogStore } from "../../../src/fog/store.js";
 import { createHarness, fileExists, type Harness } from "../../support/backupHarness.js";
-import { type Failure, failLook } from "../../support/failedLooks.js";
+import { type Failure, failAt } from "../../support/failedLooks.js";
 import { createMemoryFileStore, type MemoryFileStore } from "../../support/memoryFileStore.js";
 import { copyNodeBackup, openNodeBackup } from "../../support/nodeSqliteDriver.js";
 
@@ -202,15 +202,13 @@ async function eachLook(
 ): Promise<void> {
   for (let nth = 1; ; nth++) {
     const p = await make();
-    const { list, exists, readText, remove, createText, rename } = p.fs;
-    const fault = failLook(p.fs, nth, how);
+    const fault = failAt(p.fs, { look: { nth, how } });
     // The controller passes some throws on, such as the reload guard's; whoever posts the message to it logs them.
     await use(p).catch(() => undefined);
-    const reached = fault.reached();
-    Object.assign(p.fs, { list, exists, readText, remove, createText, rename });
+    fault.stop();
     await check(p, `look ${nth}`);
     open.pop()?.cleanup();
-    if (!reached) {
+    if (fault.looks() < nth) {
       expect(nth).toBeGreaterThan(1);
       return;
     }
