@@ -102,7 +102,7 @@ enum class CloseReason {
   LOCAL,
   /**
    * A call into the session threw something it does not turn into a reason of its own (an `Error` from a store or
-   * from TLS, any throw from [LinkEvents]), so the [SessionDriver] ended it. It says nothing about the item in
+   * from TLS, any throw from [LinkEvents.ready]), so the [SessionDriver] ended it. It says nothing about the item in
    * flight, which stays queued: memory that ran out may be there again next time.
    */
   CALL_FAILED,
