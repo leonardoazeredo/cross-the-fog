@@ -4,7 +4,7 @@
 # Runs the link between two emulators: they pair, then have one normal session with a route and a walk. Each half is an
 # instrumented test (LinkEmulatorRunTest in the phone's :platform module and in the watch app); this joins them with two
 # `adb forward`s, tells each half when the other listens, and fails when either fails. The serials are those of
-# `adb devices` (emulator-5554). About 2 minutes with a build, 20 s with --installed, which runs what is on the emulators.
+# `adb devices` (emulator-5554). About 2 minutes with a build, 10 s with --installed, which runs what is on the emulators.
 #
 # The QR text holds the pairing code. It goes from one app's private folder to the other's through a pipe, never through
 # a variable, an argument or a file of this machine: `am instrument -e` would show it in `ps` and in the device's log.
@@ -22,11 +22,16 @@ WATCH_TEST=codes.madera.crossfog.watch.link.LinkEmulatorRunTest
 RUNNER=androidx.test.runner.AndroidJUnitRunner
 DIR=files/link-emulator-run
 
-say() { echo "$(date +%T) link-run: $*"; }
+# A descriptor of its own, as an interrupt can find stdout redirected. Whoever reads it may be gone (`| tee` dies of the
+# same Ctrl-C), and that must stop nothing, the cleanup least of all: hence no SIGPIPE, and a failed write is let go.
+trap '' PIPE
+exec 3>&1
+say() { echo "$(date +%T) link-run: $*" 2>/dev/null >&3 || :; }
 die() { say "FAILED: $*"; exit 1; }
 
-# Ends a command that hangs: macOS has no timeout(1), and an alarm survives the exec.
-bounded() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
+# Ends a command that hangs: macOS has no timeout(1), and an alarm survives the exec. Without descriptor 3, which an adb
+# server or a Gradle daemon started here would keep open, and a `| tee` waiting, for ever.
+bounded() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@" 3>&-; }
 phone() { bounded 15 "$ADB" -s "$PHONE" "$@"; }
 watch() { bounded 15 "$ADB" -s "$WATCH" "$@"; }
 
@@ -75,7 +80,7 @@ stop_and_clear() {
   phone shell am force-stop "$PHONE_PKG" && phone shell run-as "$PHONE_PKG" rm -rf "$DIR" || ok=1
   watch shell am force-stop "$WATCH_PKG" && watch shell run-as "$WATCH_PKG" rm -rf "$DIR" || ok=1
   return $ok
-}
+} >/dev/null 2>&1
 
 finish() {
   local status=$? half left=""
@@ -109,12 +114,13 @@ finish() {
 build() {
   local folder=$1
   shift
-  (cd "$folder" && bounded 1800 ./gradlew -q --no-watch-fs --max-workers=2 "$@") >"$TMP/build" 2>&1 || { tail -40 "$TMP/build"; return 1; }
+  (cd "$folder" && bounded 1800 ./gradlew -q --no-watch-fs --max-workers=2 "$@") >"$TMP/build" 2>&1 || { tail -40 "$TMP/build" >&3 2>/dev/null; return 1; }
 }
 
 trap finish EXIT
-trap 'say "interrupted"; exit 130' INT
-trap 'say "interrupted"; exit 143' TERM HUP
+# Deaf to a second one from the first line on: it would end the cleanup.
+trap 'trap "" INT TERM HUP; say "interrupted"; exit 130' INT
+trap 'trap "" INT TERM HUP; say "interrupted"; exit 143' TERM HUP
 
 if [[ -z $INSTALLED ]]; then
   [[ -x $ROOT/mobile/android/gradlew ]] || die "mobile/android is not generated; run pnpm test:android in mobile/ once"
