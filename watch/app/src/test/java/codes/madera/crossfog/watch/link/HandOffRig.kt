@@ -14,6 +14,7 @@ import codes.madera.crossfog.link.LinkConfig
 import codes.madera.crossfog.link.LinkEvents
 import codes.madera.crossfog.link.PhoneRouteStore
 import codes.madera.crossfog.link.PinStore
+import codes.madera.crossfog.link.Refusal
 import codes.madera.crossfog.link.RefusalReason
 import codes.madera.crossfog.link.RouteOffer
 import codes.madera.crossfog.link.SaveResult
@@ -190,6 +191,10 @@ internal class TestPhone(
     val refused = CopyOnWriteArrayList<String>()
     val sessions = AtomicInteger()
 
+    /** What the phone's events hear. */
+    val refusals = CopyOnWriteArrayList<Refusal>()
+    val ends = CopyOnWriteArrayList<CloseInfo>()
+
     /** As a walk arrives, before it is stored. */
     @Volatile var onStore: (String) -> Unit = {}
 
@@ -221,7 +226,7 @@ internal class TestPhone(
                 return SaveResult.SAVED
             }
         }
-    private val quiet =
+    private val events =
         object : LinkEvents {
             override fun ready() {
                 sessions.incrementAndGet()
@@ -231,6 +236,14 @@ internal class TestPhone(
                 reason: CloseReason,
                 itemId: String?,
             ) = Unit
+
+            override fun closedWith(info: CloseInfo) {
+                ends += info
+            }
+
+            override fun itemRefused(refusal: Refusal) {
+                refusals += refusal
+            }
         }
     private val host =
         TestHost { socket ->
@@ -239,7 +252,7 @@ internal class TestPhone(
                 beforeEnd()
                 socket.shutdownOutput()
             }
-            driver =
+            val session =
                 SessionDriver(
                     socket.getInputStream(),
                     socket.getOutputStream(),
@@ -250,8 +263,11 @@ internal class TestPhone(
                     {},
                     ended::countDown,
                 ) { raw ->
-                    Sessions.normalPhone(raw, identity, stores, stores, stores, RealClock, PATIENT, quiet)
-                }.apply { start() }
+                    Sessions.normalPhone(raw, identity, stores, stores, stores, RealClock, PATIENT, events)
+                }
+            // Before it runs: a test may hang up as soon as the session has stored a walk.
+            driver = session
+            session.start()
             ended.await(WAIT_S, TimeUnit.SECONDS)
         }
     val address get() = host.address

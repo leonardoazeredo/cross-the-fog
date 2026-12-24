@@ -1,6 +1,9 @@
 package codes.madera.crossfog.watch.link
 
 import codes.madera.crossfog.link.CloseReason
+import codes.madera.crossfog.link.ItemKind
+import codes.madera.crossfog.link.ItemRef
+import codes.madera.crossfog.link.Refusal
 import codes.madera.crossfog.link.RouteOffer
 import codes.madera.crossfog.link.spkiHash
 import org.junit.After
@@ -413,6 +416,13 @@ class WatchHandOffTest {
         assertEquals("walks sent", emptyList<String>(), phone.stored.toList())
         assertEquals("a walk was read", 0, rig.count("read"))
         assertEquals("routes saved", emptyList<String>(), rig.savedRoutes.toList())
+        // A refusal is final: the phone would set the route aside. The end of the session only makes it try again.
+        val turnedAway = if (held == "pin") null else ItemRef(ItemKind.ROUTE, route.routeId)
+        assertEquals("the route that ended the session", turnedAway, rig.reasons.single().failed)
+        eventually("the phone's end of the session") { phone.ends.isNotEmpty() }
+        assertEquals("refusals", emptyList<Refusal>(), phone.refusals.toList())
+        // At the pin the watch's hello may still go out, and the phone may have offered its route by the end or not.
+        if (held != "pin") assertEquals("unconfirmed at the phone", turnedAway, phone.ends.single().inFlight)
         assertEquals("the phone keeps it", listOf(route), phone.routes.toList())
         assertEquals("addresses stored", emptyList<InetSocketAddress>(), rig.stored.toList())
         assertEquals("nothing counts against the walk", emptyList<String>(), rig.ledgerTexts.toList())
