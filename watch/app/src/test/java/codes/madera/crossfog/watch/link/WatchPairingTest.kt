@@ -131,6 +131,23 @@ class WatchPairingTest {
         awaitEnd(PairingState.Paired)
     }
 
+    /** The code's tries and its end are the session's until then. */
+    @Test
+    fun theNextConnectionWaitsForTheEndOfTheDriver() {
+        val code = rig.openToCode()
+        val gate = rig.holdAt("closed")
+        val refused = rig.phone(code.scanned().withCode())
+        gate.awaitArrival("the end of the session")
+        val next = rig.phone(code.scanned())
+        // Longer than the attempt waits between two looks.
+        Thread.sleep(100)
+        assertEquals(1, server.accepted.size)
+        assertEquals(PairingState.Pairing, rig.state)
+        gate.open()
+        refused.assertIsRefused()
+        next.assertPairs()
+    }
+
     @Test
     fun theThirdWrongCodeEndsTheAttemptWhoeverSentThem() {
         val code = rig.openToCode()
@@ -315,6 +332,17 @@ class WatchPairingTest {
             rig.assertStored(HandOffKeys.other)
         }
 
+    /** The store is the news then, not the window. */
+    @Test
+    fun aStoreThatThrowsAfterTheWindowFailsToo() {
+        rig.at["store"] = {
+            rig.moveClock(5 * 60_000)
+            busy()
+        }
+        rig.phone(rig.openToCode().scanned())
+        awaitEnd(PairingState.Failed)
+    }
+
     /** A look at the old pin that fails is a store that failed: nothing was written. */
     @Test
     fun aStoreThatCannotSayWhatItHeldWritesNothing() {
@@ -481,13 +509,18 @@ class WatchPairingTest {
         }
     }
 
+    /** The next one was asked for before the release, so it waits for this very thread. */
     @Test
     fun aReleaseThatThrowsIsLoggedAndTheNextAttemptRuns() {
-        rig.at["release"] = { error("not registered") }
+        rig.at["release"] = {
+            rig.at.remove("release")
+            rig.pairing.again()
+            error("not registered")
+        }
         rig.phone(rig.openToCode().scanned()).assertPairs()
-        rig.awaitIdle()
-        assertTrue("pairing: IllegalStateException" in rig.logged)
-        rig.assertPairsAgain()
+        eventually("the second attempt's code") { rig.states.count { it is PairingState.Showing } == 2 }
+        assertEquals(listOf("pairing: IllegalStateException", "pairing ended: Paired"), rig.logged.toList())
+        assertEquals(1, rig.count("thread"))
     }
 
     @Test

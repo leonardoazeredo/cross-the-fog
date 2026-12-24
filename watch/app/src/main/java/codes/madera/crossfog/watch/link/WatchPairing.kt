@@ -182,9 +182,8 @@ internal class WatchPairing(
         private var wifi: PairingWifi? = null
         private var connection: Connection? = null
 
-        // Only the attempt's thread uses the rest.
+        // Only the attempt's thread uses it.
         private var server: ServerSocket? = null
-        private var driven: Connection? = null
 
         fun run() {
             var outcome: PairingState.Ended? = null
@@ -213,10 +212,9 @@ internal class WatchPairing(
             connection?.driver?.close()
         }
 
+        /** No driver runs by now: [serve] returns after its end. */
         private fun giveBack() {
             guarded { server?.close() }
-            // The driver's last bytes may still be on their way.
-            driven?.awaitOver()
             guarded { lock.withLock { wifi }?.release() }
         }
 
@@ -227,7 +225,6 @@ internal class WatchPairing(
             // Outside anything that catches: a pin that cannot be read is not one that is not there.
             val key = if (pins.get() == null) keyWithoutAPin() else keyBesideAPin(pins)
             goOn()
-            goOn()
             val wifi = requestWifi(NETWORK_MS) { lock.withLock { lost = true } }
             // Known before the wait, so that an end finds it or is found by the look after it.
             lock.withLock { this.wifi = wifi }
@@ -235,7 +232,7 @@ internal class WatchPairing(
             val address = wifi.await()
             goOn()
             if (address == null) return PairingState.NoWifi
-            val server = listen(address).also { server = it }
+            val server = listen(address).also { this.server = it }
             server.soTimeout = acceptMs
             // Before the offer, so that a code that is too old for the offer is so for this attempt too.
             val until = clock.nowMillis() + config.pairingWindowMs
@@ -304,7 +301,7 @@ internal class WatchPairing(
                     connect().also {
                         // Known before it runs: an end from here on goes to the driver, which hears a close asked for
                         // before its start.
-                        lock.withLock { connection = it }
+                        lock.withLock { this.connection = it }
                         goOn()
                         // Last, because once it has returned only the driver's end may end the connection.
                         startDriver(it.driver)
@@ -314,7 +311,6 @@ internal class WatchPairing(
                     guarded(socket::close)
                     throw t
                 }
-            driven = connection
             connection.awaitEnd(server)
             return connection
         }
@@ -405,10 +401,9 @@ internal class WatchPairing(
                 // backlog. One that was ready may be the phone, which still needs the last message.
                 if (!served) guarded(socket::close)
                 if (last) guarded(server::close)
-                awaitOver()
+                // Its last bytes may still be on their way.
+                await { over }
             }
-
-            fun awaitOver() = await { over }
 
             /** What the state becomes, once the driver has ended; null when it stays. */
             fun outcome(

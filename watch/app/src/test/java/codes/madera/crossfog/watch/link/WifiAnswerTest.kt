@@ -53,7 +53,9 @@ class WifiAnswerTest {
     fun theWaitForAnAddressHasALimitToo() {
         val short = WifiAnswer<String>(30) { losses.incrementAndGet() }
         short.addressesAre("home", emptyList())
-        assertNull(short.await())
+        val got = arrayOf<Any?>("nothing yet")
+        thread(isDaemon = true) { got[0] = short.await() }.join(20_000)
+        assertNull("the wait goes on", got[0])
     }
 
     @Test
@@ -69,7 +71,7 @@ class WifiAnswerTest {
     @Test
     fun aCancelEndsTheWaitAndOneThatBeginsLater() {
         val got = arrayOf<Any?>("nothing yet")
-        val waiter = thread { got[0] = answer.await() }
+        val waiter = thread(isDaemon = true) { got[0] = answer.await() }
         eventually("the wait") { waiter.state == Thread.State.TIMED_WAITING }
         answer.cancel()
         waiter.join(20_000)

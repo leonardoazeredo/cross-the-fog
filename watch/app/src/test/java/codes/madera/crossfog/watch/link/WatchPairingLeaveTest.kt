@@ -232,7 +232,8 @@ class WatchPairingLeaveTest {
         gate.open()
         rig.awaitState(PairingState.NoWifi)
         rig.awaitIdle()
-        assertEquals(2, rig.requests.size)
+        // Counted where each begins: one that was replaced would ask for no Wi-Fi.
+        assertEquals(2, rig.count("pins"))
     }
 
     /** The driver of the first still runs: its last message may be on its way. */
