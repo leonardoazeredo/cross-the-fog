@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.mapsforge.core.model.LatLong
 import java.io.File
+import java.nio.file.Files
 
 data class TraceRecordingDraftPersistStats(
     val jsonBytesWritten: Int,
@@ -15,10 +16,11 @@ data class TraceRecordingDraftPersistStats(
     val pointCount: Int,
 )
 
-class TraceRecordingDraftStore(
-    context: Context,
+class TraceRecordingDraftStore internal constructor(
+    private val draftDir: File,
 ) {
-    private val draftDir: File = context.getDir("recording_drafts", Context.MODE_PRIVATE)
+    constructor(context: Context) : this(context.getDir("recording_drafts", Context.MODE_PRIVATE))
+
     private val metadataFile = File(draftDir, "current.json")
     private val metadataTempFile = File(draftDir, "current.json.tmp")
     private val legacyGpxFile = File(draftDir, "current.gpx")
@@ -93,12 +95,17 @@ class TraceRecordingDraftStore(
         )
     }
 
-    suspend fun clear() =
+    /** Throws when the draft is still there afterwards: it would come back as a running recording. */
+    suspend fun clear() {
         withContext(Dispatchers.IO) {
-            metadataFile.delete()
-            metadataTempFile.delete()
-            deleteLegacyGpxArtifacts()
+            try {
+                Files.deleteIfExists(metadataFile.toPath())
+            } finally {
+                metadataTempFile.delete()
+                deleteLegacyGpxArtifacts()
+            }
         }
+    }
 
     fun draftPath(): String = metadataFile.absolutePath
 
