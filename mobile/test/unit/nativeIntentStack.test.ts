@@ -1,12 +1,13 @@
 import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { beforeAll, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { holdLinkRouter } from "../../src/linkRouter.js";
 
-vi.mock("expo-share-intent", () => ({ getShareExtensionKey: () => "crossfogShareKey" }));
 const nativeIntent = await import("../../app/+native-intent.js");
 
 // What a link does to the open screens, over the installed expo-router: its route tree, its link handling and its
-// stack's reducer. Only the native packages are stand-ins. A map that is mounted twice runs a second controller.
+// stack's reducer. Only the native packages are stand-ins. A map that is mounted twice runs a second controller, and one
+// with another key loads its page anew.
 
 interface State {
   key: string;
@@ -63,9 +64,17 @@ async function launched(url: string | null) {
       file.startsWith("./+native-intent") ? nativeIntent : { default: () => null },
     { keys: () => files, resolve: (file: string) => file, id: "app" },
   );
-  const routeNode = router("getRoutes").getRoutes(context, { skipGenerated: true });
-  const linking: Linking = router("getLinkingConfig").getLinkingConfig(routeNode, context, {
+  // As the router's `useStore` calls them, so with its own not-found screen and sitemap.
+  const routeNode = router("getRoutes").getRoutes(context, {
     skipGenerated: true,
+    ignoreEntryPoints: true,
+    platform: "android",
+    preserveRedirectAndRewrites: true,
+  });
+  const linking: Linking = router("getLinkingConfig").getLinkingConfig(routeNode, context, {
+    skipGenerated: false,
+    sitemap: true,
+    notFound: true,
   });
   const { extractExpoPathFromURL } = router("fork/extractPathFromURL");
   const pathOf = (link: string) => `/${extractExpoPathFromURL([], link)}`;
@@ -76,8 +85,8 @@ async function launched(url: string | null) {
     routeNode,
   );
 
-  /** What `router.navigate` does, and a link in a running app. */
-  function navigate(link: string): void {
+  /** What the router does with [link] for `navigate`, `dismissTo` and `replace`. */
+  function go(link: string, event: "NAVIGATE" | "POP_TO" | "REPLACE"): void {
     const { StackRouter } = router("layouts/stack-router");
     const { indexNavigationTree, reduceNavigationTree, resolveOrigin } = router(
       "global-state/reduceNavigationTree",
@@ -100,9 +109,9 @@ async function launched(url: string | null) {
     );
     const { action } = router("global-state/getNavigationAction").getNavigateAction(
       pathOf(link),
-      { event: "NAVIGATE" },
+      { event },
       { registry, routeNode, linking },
-      "NAVIGATE",
+      event,
       undefined,
       undefined,
       undefined,
@@ -114,22 +123,114 @@ async function launched(url: string | null) {
     state = seeded.completeNavigationState(reduced.nextState, routeNode);
   }
 
-  linking.subscribe(navigate);
-  const open = () => state.routes[0]?.state?.routes ?? [];
+  // What the handler answers with a path, the router opens itself.
+  linking.subscribe((link) => go(link, "NAVIGATE"));
+  holdLinkRouter({
+    dismissTo: (href) => go(String(href), "POP_TO"),
+    navigate: (href) => go(String(href), "NAVIGATE"),
+  });
+  // A screen beside the layout, such as the router's own not-found screen, shows under its own name.
+  const open = () => state.routes.flatMap((route) => route.state?.routes ?? [route]);
   return {
     open: (link: string) => onUrl({ url: link }),
-    tap: (href: string) => navigate(href),
+    tap: (href: string) => go(href, "NAVIGATE"),
+    replace: (href: string) => go(href, "REPLACE"),
     screens: () => open().map((route) => route.name),
     keys: () => open().map((route) => route.key),
   };
 }
 
-it("a link opens its screen once over the map", async () => {
+const MAP = ["crossfog:///", "crossfog://", "crossfog:", "crossfog:///?a=1", "crossfog:///#a"];
+const HANDED_IN = ["file:///made-up.zip", "crossfog://dataUrl=crossfogShareKey"];
+const UNKNOWN = [
+  "crossfog://index",
+  "crossfog:///nowhere",
+  "crossfog://nowhere/deep/?a=1#b",
+  "crossfog://nowhere?to=/about",
+  "crossfog://About",
+  "crossfog://PAIR/",
+  "crossfog://about/more",
+  "crossfog://aboutmore",
+  "crossfog://(group)",
+  "crossfog://(group)/about",
+  "crossfog://_layout",
+  "crossfog://+native-intent",
+  "crossfog://+not-found",
+  "crossfog://_sitemap",
+  "crossfog://__root",
+  "crossfog://[id]",
+  "crossfog://%E0%A4%A",
+];
+const forms = (name: string) => [
+  `crossfog://${name}`,
+  `crossfog:///${name}`,
+  `crossfog:${name}`,
+  `crossfog:///${name}/`,
+  `crossfog://${name}//`,
+  `crossfog://${name}?a=1#b`,
+  `crossfog://${name}/#b`,
+];
+const LINKS = [
+  ...[...MAP, ...HANDED_IN, ...UNKNOWN].map((link) => ({ link, over: [] as string[] })),
+  ...["about", "pair"].flatMap((name) => forms(name).map((link) => ({ link, over: [name] }))),
+];
+
+// The names that the handler takes are the router's own reading of a link.
+it.each(LINKS)("the router reads no other screen in $link than $over", async ({ link, over }) => {
   const app = await launched(null);
-  expect(app.screens()).toEqual(["index"]);
-  await app.open("crossfog://pair");
-  await app.open("crossfog://pair");
-  expect(app.screens()).toEqual(["index", "pair"]);
+  app.tap(link);
+  const named = app.screens().filter((name) => name === "about" || name === "pair");
+  expect(named).toEqual(over);
+});
+
+it.each(LINKS)("$link launches the app with $over or the map", async ({ link, over }) => {
+  expect((await launched(link)).screens()).toEqual(over.length === 0 ? ["index"] : over);
+});
+
+describe.each([
+  { start: null, taps: [] },
+  { start: null, taps: ["/about"] },
+  { start: null, taps: ["/pair"] },
+  { start: null, taps: ["/about", "/pair"] },
+  { start: "crossfog://about", taps: [] },
+  { start: "crossfog://pair", taps: [] },
+])("over $start and $taps", ({ start, taps }) => {
+  async function running() {
+    const app = await launched(start);
+    for (const href of taps) app.tap(href);
+    return app;
+  }
+
+  it.each(LINKS)("$link leads to the one map with $over on top", async ({ link, over }) => {
+    const app = await running();
+    const before = app.keys();
+    await app.open(link);
+    expect(app.screens()).toEqual(["index", ...over]);
+    // The map that was there stays, and no other screen that stays has another place.
+    if (start === null) expect(app.keys()[0]).toBe(before[0]);
+    for (const [place, key] of app.keys().entries()) {
+      if (before.includes(key)) expect(before[place]).toBe(key);
+    }
+  });
+
+  it("a pairing code's link changes nothing", async () => {
+    const app = await running();
+    const before = app.keys();
+    await app.open(CODE);
+    expect(app.keys()).toEqual(before);
+  });
+});
+
+it("a pairing code's link that launches the app opens the map alone", async () => {
+  expect((await launched(CODE)).screens()).toEqual(["index"]);
+});
+
+it.each(["about", "pair"])("a link to %s over that screen opens a new one", async (name) => {
+  const app = await launched(null);
+  app.tap(`/${name}`);
+  const before = app.keys();
+  await app.open(`crossfog://${name}`);
+  expect(app.keys()[1]).not.toBe(before[1]);
 });
 
 it.each(["/about", "/pair"])(
@@ -144,27 +245,8 @@ it.each(["/about", "/pair"])(
   },
 );
 
-it("no link moves a screen that is open", async () => {
-  const app = await launched(null);
-  for (const link of ["crossfog://pair", "crossfog://about", "crossfog://pair"]) {
-    const keys = app.keys();
-    await app.open(link);
-    expect(app.keys().slice(0, keys.length)).toEqual(keys);
-  }
-});
-
-it.each([
-  { open: null, screens: ["index"] },
-  { open: "crossfog://pair", screens: ["index", "pair"] },
-  { open: "crossfog://about", screens: ["index", "about"] },
-])("a pairing code's link leaves $screens as they are", async ({ open, screens }) => {
-  const app = await launched(null);
-  if (open !== null) await app.open(open);
-  await app.open(CODE);
-  expect(app.screens()).toEqual(screens);
-});
-
-it("a pairing code's link that launches the app opens the map alone", async () => {
-  const app = await launched(CODE);
+it("the way out of a scan screen that launched the app leads to the one map", async () => {
+  const app = await launched("crossfog://pair");
+  app.replace("/");
   expect(app.screens()).toEqual(["index"]);
 });

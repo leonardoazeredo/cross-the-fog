@@ -164,6 +164,12 @@ it("the map's buttons open About and the pair screen", () => {
   expect(shell).toContain('\n    openPairing() {\n      router.navigate("/pair");\n    },\n');
 });
 
+it("the layout holds its own root's router for the links", () => {
+  expect(read("app/_layout.tsx")).toContain(
+    "\n  const router = useRouter();\n  useEffect(() => holdLinkRouter(router), [router]);\n",
+  );
+});
+
 it("no screen's options let the stack move it", () => {
   expect(read("app/_layout.tsx")).not.toMatch(/[sS]ingular|getId/);
 });

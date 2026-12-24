@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { subscribeIncoming } from "../../src/import/incomingQueue.js";
-
-vi.mock("expo-share-intent", () => ({ getShareExtensionKey: () => "crossfogShareKey" }));
+import { holdLinkRouter } from "../../src/linkRouter.js";
 
 const queued: Array<{ uri: string; name: string }> = [];
 subscribeIncoming((file) => queued.push(file));
@@ -18,13 +17,6 @@ describe("redirectSystemPath", () => {
       "/",
     );
     expect(queued).toEqual([{ uri: "file:///x/Documents/Inbox/fog.zip", name: "fog.zip" }]);
-  });
-
-  it("leaves shares to the share-intent provider", () => {
-    expect(
-      redirectSystemPath({ path: "crossfog://dataUrl=crossfogShareKey", initial: false }),
-    ).toBe("/");
-    expect(queued).toEqual([]);
   });
 
   it.each([
@@ -45,11 +37,57 @@ describe("redirectSystemPath", () => {
     vi.restoreAllMocks();
   });
 
-  it.each([
-    "/about",
-    "crossfog://about",
-    "crossfog://pair",
-    "/pair",
-    "crossfog://about?from=crossfog:1:made-up",
-  ])("leaves %s alone", (path) => expect(redirectSystemPath({ path, initial: false })).toBe(path));
+  /** The router of one root, as `useRouter` hands it out there. */
+  function root() {
+    const calls: string[] = [];
+    return {
+      calls,
+      dismissTo: (href: unknown) => void calls.push(`dismissTo ${href}`),
+      navigate: (href: unknown) => void calls.push(`navigate ${href}`),
+    };
+  }
+  const link = (path: string) => redirectSystemPath({ path, initial: false });
+
+  // Android rebuilds the activity for a new font size: the new root mounts before the old one ends.
+  it("goes through the root that is mounted, also when the one before ends after it mounted", () => {
+    const [before, after] = [root(), root()];
+    const endBefore = holdLinkRouter(before);
+    const endAfter = holdLinkRouter(after);
+    endBefore();
+    expect(link("crossfog://about")).toBeNull();
+    expect(link("crossfog:///")).toBeNull();
+    expect(after.calls).toEqual(["dismissTo /", "navigate /about", "dismissTo /"]);
+    expect(before.calls).toEqual([]);
+    endAfter();
+    expect(link("crossfog:///")).toBeNull();
+    expect(after.calls).toHaveLength(3);
+  });
+
+  it("opens nothing in a running app when the router throws", () => {
+    const end = holdLinkRouter({
+      ...root(),
+      dismissTo() {
+        throw new Error("made up");
+      },
+    });
+    expect(link("crossfog://about")).toBeNull();
+    end();
+  });
+
+  it("queues a file in a running app and closes what lies over the map", () => {
+    const { calls, ...router } = root();
+    const end = holdLinkRouter(router);
+    expect(link("file:///x/fog.zip")).toBeNull();
+    expect(calls).toEqual(["dismissTo /"]);
+    expect(queued).toEqual([{ uri: "file:///x/fog.zip", name: "fog.zip" }]);
+    end();
+  });
+
+  it("opens the map when taking in the file that launches the app throws", () => {
+    const end = subscribeIncoming(() => {
+      throw new Error("made up");
+    });
+    expect(redirectSystemPath({ path: "file:///x/fog.zip", initial: true })).toBe("/");
+    end();
+  });
 });
