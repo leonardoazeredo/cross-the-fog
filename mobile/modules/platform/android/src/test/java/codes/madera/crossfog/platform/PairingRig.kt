@@ -17,7 +17,9 @@ import codes.madera.crossfog.link.SessionDriver
 import codes.madera.crossfog.link.Sessions
 import codes.madera.crossfog.link.spkiHash
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketAddress
@@ -217,7 +219,11 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
       notUnderLock("connect")
       steps += "connect"
       connects += endpoint to timeout
-      onConnect { super.connect(endpoint, timeout) }
+      onConnect {
+        // Whatever a broken pairing makes of an address, no test may reach out of this machine.
+        if (!(endpoint as InetSocketAddress).address.isLoopbackAddress) throw IOException("not a loopback address")
+        super.connect(endpoint, timeout)
+      }
     }
 
     override fun getInputStream() = onStreams().let { super.getInputStream() }
