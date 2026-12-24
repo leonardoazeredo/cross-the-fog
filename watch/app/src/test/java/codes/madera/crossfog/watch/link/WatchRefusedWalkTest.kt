@@ -51,9 +51,13 @@ class WatchRefusedWalkTest {
     private val aside get() = File(dir, "aside")
     private val logged = mutableListOf<String>()
     private var syncFails = false
+    private val synced = mutableListOf<File>()
 
     /** Ids whose read runs out of memory, for as long as they are here. */
     private val tooBig = mutableSetOf<String>()
+
+    /** What every read throws, when set. */
+    private var readError: Error? = null
 
     private fun queued(id: String) = File(dir, "$id.json")
 
@@ -77,10 +81,14 @@ class WatchRefusedWalkTest {
             WatchOutbox(
                 dir,
                 ledger,
-                { if (syncFails) throw IOException("sync") },
+                {
+                    synced += it
+                    if (syncFails) throw IOException("sync")
+                },
                 deleteFile,
                 { logged += it },
                 { file ->
+                    readError?.let { throw it }
                     if (file.name.removeSuffix(".json") in tooBig) throw OutOfMemoryError()
                     file.readBytes()
                 },
@@ -198,6 +206,16 @@ class WatchRefusedWalkTest {
         assertNotSent(watch, 1)
     }
 
+    // The walk is only certain to be found in one of the two after a power loss once both are on the disk.
+    @Test
+    fun bothFoldersAreSyncedAfterAMoveThatWorked() {
+        val watch = Watch()
+        watch.add(ID_A, 1)
+        synced.clear()
+        watch.box.setAside(ID_A)
+        assertEquals(listOf(aside, dir), synced)
+    }
+
     @Test
     fun aMoveThatWorkedBeforeTheSyncFailedIsASetAsideThatWorked() {
         val watch = Watch()
@@ -220,11 +238,11 @@ class WatchRefusedWalkTest {
         try {
             watch.box.setAside(ID_A)
             assertNotSent(watch, 1)
-            assertEquals(0, watch.box.queuedCount())
         } finally {
             dir.setExecutable(true)
         }
         assertTrue(queued(ID_A).isFile)
+        assertEquals("not offered", 0, watch.box.queuedCount())
         assertNull(watch.box.next())
         assertTrue(set(ID_A).isFile)
         assertNotSent(watch, 1)
@@ -245,6 +263,21 @@ class WatchRefusedWalkTest {
     }
 
     @Test
+    fun aWalkSetAsideThatCannotBeLookedUpIsNotTakenForOneThatIsNotHeld() {
+        assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+        val watch = Watch()
+        watch.add(ID_A, 1)
+        watch.box.setAside(ID_A)
+        check(aside.setExecutable(false))
+        try {
+            assertThrows(IOException::class.java) { watch.box.holds(ID_A) }
+        } finally {
+            aside.setExecutable(true)
+        }
+        assertTrue(watch.box.holds(ID_A))
+    }
+
+    @Test
     fun aFolderUnderAWalksNameIsNotAWalkHeld() {
         check(queued(ID_A).mkdirs())
         assertFalse(Watch().box.holds(ID_A))
@@ -257,6 +290,19 @@ class WatchRefusedWalkTest {
         watch.add(ID_A, 1)
         watch.box.setAside(ID_A)
         watch.add(ID_A, 1, "<gpx>new</gpx>")
+        assertEquals("<gpx>new</gpx>", watch.box.next()?.gpx)
+        assertNotSent(watch, 0)
+    }
+
+    @Test
+    fun aNewWalkUnderARememberedIdIsOfferedAlsoWhenItsSyncFails() {
+        blockTheMove()
+        val watch = Watch()
+        watch.add(ID_A, 1)
+        watch.box.setAside(ID_A)
+        syncFails = true
+        assertThrows(IOException::class.java) { watch.add(ID_A, 1, "<gpx>new</gpx>") }
+        syncFails = false
         assertEquals("<gpx>new</gpx>", watch.box.next()?.gpx)
         assertNotSent(watch, 0)
     }
@@ -381,6 +427,15 @@ class WatchRefusedWalkTest {
         assertEquals("a queued walk was not read: OutOfMemoryError", logged.distinct().single())
         tooBig.clear()
         assertEquals(listOf(ID_A), watch.session())
+    }
+
+    @Test
+    fun anErrorThatIsNoLackOfMemoryGoesOutOfTheRead() {
+        val watch = Watch()
+        watch.add(ID_A, 1)
+        readError = LinkageError()
+        assertThrows(LinkageError::class.java) { watch.box.next() }
+        assertEquals(emptyList<String>(), logged)
     }
 
     /** `ItemLedger` is not thread-safe, and the outbox reads it from `next()` and `delete()` under its own monitor. */

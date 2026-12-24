@@ -137,7 +137,8 @@ internal class OutboxRoutes(
    * The watch has the route, so a copy that cannot be deleted still counts as delivered: it is reported,
    * left out of [nextQueued] and deleted later. A throw would offer it to the watch again, and after
    * repeated closes have the ledger set it aside and announce it as not sent. For the same reason a queued copy
-   * that cannot be read does not throw: its class is logged and nothing is marked.
+   * that cannot be read does not throw: its class is logged and nothing is marked. An out-of-memory does go out:
+   * a false for it would offer the route again at once, since its read may work then, for ever in one session.
    */
   override fun markDelivered(routeId: String, revision: String): Boolean {
     synchronized(store) {
@@ -203,8 +204,9 @@ internal class OutboxRoutes(
    * edited since is a different revision the watch has not seen, and stays queued. Null, with nothing counted,
    * when there is no queued copy, it cannot be opened or parsed, or it was edited meanwhile.
    *
-   * A read or move that throws for any other reason, or runs out of memory, with the route still queued, is
-   * counted and rethrown, so the session does not go on with the route queued behind a refusal. The
+   * A read or move that throws any other exception, or runs out of memory, with the route still queued, is
+   * counted and rethrown, so the session does not go on with the route queued behind a refusal; any other `Error`
+   * is rethrown uncounted. The
    * [GIVEN_UP]th failure gives the route up and does not throw, so the session goes on to the routes behind
    * it. A failure after the route left the queue is a set-aside that worked; a route that cannot be looked up counts as
    * still queued.
