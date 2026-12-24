@@ -31,8 +31,8 @@ function damagedTiles(win: Window): number {
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-// What the page says stopped its latest import, other than the files themselves. Without it a load that ran out of
-// memory partway would read as a success with the tiles so far.
+// What the page says stopped its latest import: lack of memory, or `unknown` for anything else, a refused .zip
+// included. Without it a load that ran out of memory partway would read as a success with the tiles so far.
 function failedImport(win: Window): "memory" | "unknown" | null {
   const failed: unknown = win.CrossfogPage?.lastImport?.failed;
   return failed === "memory" || failed === "unknown" ? failed : null;
