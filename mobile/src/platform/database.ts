@@ -83,31 +83,28 @@ async function checkReplacedCopy(): Promise<Verdict | "cannotOpen"> {
 
 /**
  * Whether there is a history to go back to in the copy: "history" is one that is intact and holds something, since a
- * restore on a new phone sets an empty file aside. With `afterDamage` the copy is told to say that it is back, before it
- * is: a process that is killed on the way must not leave the owner without a word.
+ * restore on a new phone sets an empty file aside.
  */
-async function judgeCopy(
-  afterDamage: boolean,
-): Promise<"history" | "empty" | Exclude<Awaited<ReturnType<typeof checkReplacedCopy>>, "intact">> {
+async function judgeCopy(): Promise<
+  "history" | "empty" | Exclude<Awaited<ReturnType<typeof checkReplacedCopy>>, "intact">
+> {
   const verdict = await checkReplacedCopy();
   if (verdict !== "intact") return verdict;
   try {
-    const keyHex = await getDatabaseKeyHex();
-    const copy = await createExpoSqliteDriver({ name: REPLACED_DB, keyHex });
-    try {
-      if (await isEmpty(copy)) return "empty";
-      if (afterDamage) {
-        await setMark(copy, "olderHistoryIsBack").catch((e: unknown) =>
-          warnClass("restore", "notice", e),
-        );
-      }
-      return "history";
-    } finally {
-      await copy.close();
-    }
+    return (await withCopy(isEmpty)) ? "empty" : "history";
   } catch (e) {
     warnClass("restore", "copy-check", e);
     return "unknown";
+  }
+}
+
+async function withCopy<R>(fn: (copy: SqlDriver) => Promise<R>): Promise<R> {
+  const keyHex = await getDatabaseKeyHex();
+  const copy = await createExpoSqliteDriver({ name: REPLACED_DB, keyHex });
+  try {
+    return await fn(copy);
+  } finally {
+    await copy.close();
   }
 }
 
@@ -204,7 +201,7 @@ async function openInstead(files: DatabaseFiles, e: unknown): Promise<Outcome> {
   if (!(await restoredFileUnusable(e))) return failed(true);
   // A file from a newer app is not damaged, so the owner is not told that it is.
   const afterDamage = !(e instanceof NewerSchemaError);
-  const copy = await judgeCopy(afterDamage);
+  const copy = await judgeCopy();
   if (copy === "history" || copy === "damaged") {
     warnClass("restore", "put-back", e);
     return openPutBack(files, afterDamage);
@@ -221,11 +218,23 @@ async function openInstead(files: DatabaseFiles, e: unknown): Promise<Outcome> {
   return failed(true);
 }
 
-/** Only a copy that opens is said to be back; for one that does not, its mark has a later start say it. */
+/**
+ * With `afterDamage` the owner has to hear of it, once the copy has opened. The copy is told so before it moves, since a
+ * process that is killed on the way must not leave the owner without a word, and again when that did not work.
+ */
 async function openPutBack(files: DatabaseFiles, afterDamage: boolean): Promise<Outcome> {
+  const tell = (db: SqlDriver) => setMark(db, "olderHistoryIsBack");
+  const failed = (e: unknown) => {
+    warnClass("restore", "notice", e);
+    return "failed";
+  };
+  const told = afterDamage && (await withCopy(tell).catch(failed));
   putBackReplacedCopy(files);
   const history = await openLive().catch(wrongKeyOrFailed);
-  if (afterDamage && history.kind === "ready") history.restoreNotice = "olderHistoryIsBack";
+  if (afterDamage && history.kind === "ready") {
+    history.restoreNotice = "olderHistoryIsBack";
+    if (told === "failed") await tell(history.db).catch(failed);
+  }
   return { history, copyStays: false };
 }
 
@@ -261,7 +270,7 @@ async function settle(files: DatabaseFiles, history: ReadyHistory): Promise<Outc
   }
   const damaged = live === "damaged";
   if (damaged || (live === "intact" && (await isEmpty(db)))) {
-    const copy = copyStays ? await judgeCopy(damaged) : "none";
+    const copy = copyStays ? await judgeCopy() : "none";
     if (copy === "history") {
       warnClass("restore", damaged ? "put-back-after-integrity-check" : "put-back", null);
       // The open connection is cached by createDatabase, so the put-back needs it closed to be reopened.

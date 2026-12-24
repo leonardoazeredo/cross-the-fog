@@ -200,8 +200,8 @@ describe("createDatabase with a key that does not open the file", () => {
       return driver();
     };
     expect((await createDatabase()).kind).toBe("ready");
-    // The copy is opened once to see that it holds a history, and once as the live file.
-    expect(opened).toEqual(["restored", "old", "old"]);
+    // The copy is opened to see that it holds a history, to write into it that it is back, and as the live file.
+    expect(opened).toEqual(["restored", "old", "old", "old"]);
     expect(disk.get(LIVE_DB)).toBe("old");
     expect(checked).toEqual(["old"]);
   });
@@ -264,8 +264,8 @@ describe("createDatabase after a restore that stopped before the replaced copy w
   it("puts the copy back, closing the restored file first, when a file that opened fails the check", async () => {
     checkFile = async (contents) => (contents === "restored" ? "damaged" : "intact");
     expect((await createDatabase()).kind).toBe("ready");
-    expect(events).toEqual(["close old", "close restored", `move ${REPLACED_DB}`]);
-    expect(opened).toEqual(["restored", "old", "old"]);
+    expect(events).toEqual(["close old", "close restored", "close old", `move ${REPLACED_DB}`]);
+    expect(opened).toEqual(["restored", "old", "old", "old"]);
     expect(disk.get(LIVE_DB)).toBe("old");
     expect(disk.has(REPLACED_DB)).toBe(false);
   });
@@ -286,7 +286,9 @@ describe("createDatabase after a restore that stopped before the replaced copy w
       if (contents === "old") throw new Error("integrity_check could not read a page");
       return "damaged";
     };
-    expect((await createDatabase()).kind).toBe("ready");
+    // The next start may find that the old one is sound, so nothing is said of this one yet.
+    expect(await createDatabase()).not.toHaveProperty("restoreNotice");
+    expect(header.get("restored")).toBe(RESTORED);
     expect(disk.get(LIVE_DB)).toBe("restored");
     expect(disk.get(REPLACED_DB)).toBe("old");
   });
@@ -432,7 +434,7 @@ describe("createDatabase after a restore that stopped before the replaced copy w
       }
       expect(await createDatabase()).toMatchObject({ restoreNotice: "olderHistoryIsBack" });
       expect(checked).toEqual(["restored", "old"]);
-      expect(opened).toEqual(["restored", "old", "old"]);
+      expect(opened).toEqual(["restored", "old", "old", "old"]);
       expect(disk.get(LIVE_DB)).toBe("old");
       expect(disk.has(REPLACED_DB)).toBe(false);
     },
@@ -827,6 +829,23 @@ describe("what the owner has to read about a damaged restored file", () => {
       restoreNotice: "olderHistoryIsBack",
       db: { contents: "old" },
     });
+  });
+
+  it.each([
+    ["is damaged too", "damaged"],
+    ["cannot be told so before it moves", "full"],
+  ])("outlives the app also when the copy %s", async (_, why) => {
+    disk.set(REPLACED_DB, "old");
+    if (why === "damaged") checkFile = async () => "damaged";
+    else markStays = true;
+    migrateFile = async (contents) => {
+      if (contents === "restored") throw new Error("Error code 1: SQL logic error");
+      // Only the live file is migrated.
+      markStays = false;
+      return 1;
+    };
+    expect(await createDatabase()).toMatchObject({ db: { contents: "old" } });
+    expect(await createDatabase()).toMatchObject({ restoreNotice: "olderHistoryIsBack" });
   });
 
   it("waits until the earlier history has opened", async () => {
