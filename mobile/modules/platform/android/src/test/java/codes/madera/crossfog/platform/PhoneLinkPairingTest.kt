@@ -32,7 +32,7 @@ class PhoneLinkPairingTest {
       outbox = StagingStore(File(tmp.root, "outbox"), key, StoreKind.OUTBOX, {}),
       linkDir = File(tmp.root, "link"),
       syncDir = {},
-      identity = LinkIdentity({ hasKey }, load = ::key, make = ::key),
+      identity = LinkIdentity({ hasKey }, load = ::key, make = ::key, replace = ::key),
       log = {},
       emit = { name, payload ->
         assertEquals("linkStatus", name)

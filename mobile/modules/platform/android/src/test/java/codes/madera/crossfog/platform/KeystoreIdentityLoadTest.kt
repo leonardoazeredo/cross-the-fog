@@ -38,6 +38,12 @@ class KeystoreIdentityLoadTest {
   }
 
   @Test
+  fun aReplaceMakesAKeyAlsoWhereOneIsThere() {
+    val e = withKeystore({ PairingKeys.phone.key }) { assertThrows(RuntimeException::class.java) { KeystoreIdentity.replace() } }
+    assertTrue("the stub that making a key meets on the JVM", "KeyGenParameterSpec" in e.message!!)
+  }
+
+  @Test
   fun aLoadMakesNoKeyInPlaceOfOneThatIsNotThere() {
     val e = withKeystore({ null }) { assertThrows(IllegalStateException::class.java) { KeystoreIdentity.load() } }
     assertEquals("the link identity has no key", e.message)

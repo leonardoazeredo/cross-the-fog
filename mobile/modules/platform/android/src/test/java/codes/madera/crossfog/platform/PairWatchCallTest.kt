@@ -121,7 +121,7 @@ class PairWatchCallTest {
     val dir = tmp.newFolder()
     val link = {
       holder.link { emit ->
-        val identity = LinkIdentity({ true }, load = { onKey(meet).let { PairingKeys.phone } }, make = { error("there is a key") })
+        val identity = LinkIdentity({ true }, load = { onKey(meet).let { PairingKeys.phone } }, make = { error("there is a key") }, replace = { error("there is a key") })
         PhoneLink(
           StagingStore(File(dir, "staging"), key, StoreKind.STAGING, {}), StagingStore(File(dir, "outbox"), key, StoreKind.OUTBOX, {}),
           File(dir, "link"), {}, identity, log, emit,

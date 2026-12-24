@@ -12,10 +12,15 @@ import java.security.spec.ECGenParameterSpec
 import javax.security.auth.x500.X500Principal
 
 /**
- * This phone's key, asked for in three ways because the caller decides whether a new one may be made. Each throws when
- * the Keystore fails. [load] throws when no key is there; [make] keeps one that is.
+ * This phone's key, asked for in four ways because the caller decides whether a new one may be made. Each throws when
+ * the Keystore fails. [load] throws when no key is there; [make] keeps one that is; [replace] does not.
  */
-internal class LinkIdentity(val isPresent: () -> Boolean, val load: () -> Identity, val make: () -> Identity)
+internal class LinkIdentity(
+  val isPresent: () -> Boolean,
+  val load: () -> Identity,
+  val make: () -> Identity,
+  val replace: () -> Identity,
+)
 
 /**
  * This phone's TLS identity: an EC P-256 key generated inside the Android Keystore, with the self-signed
@@ -45,6 +50,15 @@ internal class KeystoreIdentity private constructor(
     fun loadOrCreate(alias: String = Keys.LINK_IDENTITY_ALIAS): Identity {
       val store = keyStore()
       if (store.getKey(alias, null) == null) generate(alias)
+      return load(alias)
+    }
+
+    /**
+     * A new identity under [alias] in place of whatever is there, also of a key that no longer loads. A pairing made with
+     * the old key is over, so only a phone with no pin may ask for this.
+     */
+    fun replace(alias: String = Keys.LINK_IDENTITY_ALIAS): Identity {
+      generate(alias)
       return load(alias)
     }
 
