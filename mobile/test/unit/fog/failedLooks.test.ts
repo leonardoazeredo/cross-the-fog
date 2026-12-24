@@ -336,47 +336,54 @@ describe.each(HOW)("looks that fail (%s) beside a write or delete that fails", (
   });
 });
 
-describe("a delete that does not see its file", () => {
-  const miss = (p: Phone, at: string, nth = 1) =>
-    failAt(p.fs, { look: { nth, how: "nothing", at } }).looks;
+describe("a delete that does not see its file at first", () => {
+  const saved = [zip("a"), "current-000001.json"].sort();
+  const clear = (p: Phone) => p.store.clear();
+  const drop = (p: Phone) => p.store.discardPending();
+  const start = (p: Phone) => p.store.recover();
 
-  it.each([
-    "pending.json",
-    "current-000000.json",
-    zip("a"),
-    zip("old"),
-    zip("b"),
-    "current-000001.json",
-  ])("fails a Clear, with %s still there, and the next Clear leaves nothing", async (file) => {
+  // pending.json is read before a drop or a start deletes it.
+  it.each<[string, string, (p: Phone) => Promise<unknown>, string[], number]>([
+    ["a Clear", "pending.json", clear, [], 1],
+    ["a Clear", "current-000000.json", clear, [], 1],
+    ["a Clear", zip("a"), clear, [], 1],
+    ["a Clear", zip("b"), clear, [], 1],
+    ["a Clear", "current-000001.json", clear, [], 1],
+    ["a drop", "pending.json", drop, ["current-000000.json", ...saved], 2],
+    ["a drop", zip("b"), drop, ["current-000000.json", ...saved], 1],
+    ["a start", "pending.json", start, saved, 2],
+    ["a start", "current-000000.json", start, saved, 1],
+    ["a start", zip("b"), start, saved, 1],
+    ["a start", "incoming.tmp", start, saved, 1],
+  ])("does not fail %s, and %s is gone", async (_w, file, change, left, nth) => {
     const p = phone();
     await save(p, "a");
     addOlderPointer(p);
     await stage(p, "b");
-    const looks = miss(p, file);
-    await expect(p.store.clear()).rejects.toThrow("does not exist");
-    expect(looks()).toBeGreaterThan(0);
+    if (change === start) p.fs.files.set("incoming.tmp", BYTES.b);
     expect(names(p)).toContain(file);
-    await p.store.clear();
-    expect(names(p)).toEqual([]);
+    const fault = failAt(p.fs, { look: { nth, how: "nothing", at: file } });
+    await change(p);
+    expect(fault.looks()).toBeGreaterThan(nth);
+    expect(names(p)).toEqual([...left].sort());
   });
+});
 
-  // pending.json is read before it is deleted.
-  it.each([
-    ["pending.json", 2],
-    [zip("b"), 1],
-  ] as const)(
-    "fails the drop of an import, with %s still there, and the next drop finishes it",
-    async (file, nth) => {
-      const p = phone();
-      await save(p, "a");
-      await stage(p, "b");
-      miss(p, file, nth);
-      await expect(p.store.discardPending()).rejects.toThrow("does not exist");
-      expect(names(p)).toContain(file);
-      await p.store.discardPending();
-      expect(names(p)).toEqual([zip("a"), "current-000001.json"].sort());
-    },
-  );
+it("fails a Clear whose delete is refused, with the fog still named, and the next Clear leaves nothing", async () => {
+  const p = phone();
+  await save(p, "a");
+  const before = names(p);
+  const { remove } = p.fs;
+  p.fs.remove = async (name) => {
+    if (name === zip("a")) throw new Error("locked");
+    return remove(name);
+  };
+  await expect(p.store.clear()).rejects.toThrow("locked");
+  expect(names(p)).toEqual(before);
+  expect(await afterRestart(p)).toBe("a");
+  p.fs.remove = remove;
+  await p.store.clear();
+  expect(names(p)).toEqual([]);
 });
 
 const orphan = `${"d".repeat(64)}.zip`;

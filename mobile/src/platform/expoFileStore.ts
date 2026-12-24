@@ -67,11 +67,12 @@ export function createExpoFileStore(dir: Directory): FileStore {
 
     async remove(name) {
       const f = fileAt(name);
-      // Tried first, since a look that finds nothing does not mean that nothing is there; Expo's delete also throws for that.
+      // Expo's delete looks first and throws when it finds nothing, and that look can be wrong: a file that is there all
+      // the same is deleted again, which throws when the delete is really refused.
       try {
         f.delete();
-      } catch (e) {
-        if (isThere(f)) throw e;
+      } catch {
+        if (isThere(f)) f.delete();
       }
     },
   };

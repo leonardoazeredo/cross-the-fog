@@ -14,7 +14,8 @@ export interface Faults {
 /**
  * Gives the store the looks that Expo makes, and has some of them fail. `readText` goes by a look of its own.
  * `createText` and `rename` make two, one in expoFileStore.ts and one in Expo's move, which replaces a target that
- * neither has seen; a copy makes one. `remove` makes one in Expo's delete, and two more when that did not delete.
+ * neither has seen; a copy makes one. `remove` makes one in Expo's delete, two more when that did not delete, and tries
+ * again when one of them finds the file.
  */
 export function failAt(
   fs: MemoryFileStore,
@@ -70,11 +71,14 @@ export function failAt(
       await move(from, to);
     },
     async remove(name) {
-      try {
+      const tryDelete = async () => {
         if (!seen(name)) throw new Error("does not exist");
         await write(() => files.delete(name));
-      } catch (e) {
-        if (seen(name) || seen(name)) throw e;
+      };
+      try {
+        await tryDelete();
+      } catch {
+        if (seen(name) || seen(name)) await tryDelete();
       }
     },
   } satisfies Partial<MemoryFileStore>);

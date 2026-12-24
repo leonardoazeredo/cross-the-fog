@@ -85,20 +85,19 @@ it("createText renames the temp file only after its content is written", async (
   expect(await fs.exists("pending.json.tmp")).toBe(false);
 });
 
-it("remove deletes a file, has nothing to do for one that is not there, and throws when it stays", async () => {
+it("remove deletes a file that a look missed too, has nothing to do for one that is not there, and throws when it is refused", async () => {
   const { Directory } = await import("expo-file-system");
   const { createExpoFileStore } = await import("../../../src/platform/expoFileStore.js");
   const fs = createExpoFileStore(new Directory("files", "fog"));
-  disk.set("files/fog/a.zip", "a");
+  for (const looks of [0, 1, 2]) {
+    disk.set("files/fog/a.zip", "a");
+    missed = looks;
+    await fs.remove("a.zip");
+    expect([...disk.keys()], `${looks} wrong`).toEqual([]);
+  }
   await fs.remove("a.zip");
-  await fs.remove("a.zip");
-  expect([...disk.keys()]).toEqual([]);
 
   disk.set("files/fog/a.zip", "a");
-  for (const looks of [1, 2]) {
-    missed = looks;
-    await expect(fs.remove("a.zip"), `${looks} wrong`).rejects.toThrow("does not exist");
-  }
   failDelete = true;
   await expect(fs.remove("a.zip")).rejects.toThrow("locked");
   expect([...disk.keys()]).toEqual(["files/fog/a.zip"]);
