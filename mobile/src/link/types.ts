@@ -66,12 +66,20 @@ export interface WatchLinkEvents {
 export interface WatchLink {
   /**
    * Resolves once this phone has stored the watch's key; rejects with a `PairError`, `no-transport` for a code that asks
-   * for Bluetooth, which the phone does not speak yet. A page reload does not end it: the new page hears `linkStatus`.
+   * for Bluetooth, which the phone does not speak yet.
+   *
+   * A page reload does not end it. The new page hears `linkStatus` if the pairing got as far as storing the key; one that
+   * fails before that says nothing, so do not wait for an event.
+   *
+   * An `unpair` in the last moment, while that `linkStatus` goes out, comes too late for the answer: `pair` resolves
+   * although the link is unpaired. The last `linkStatus` is right.
    */
   pair(qrPayload: string): Promise<void>;
   /**
-   * Ends the pairing that runs, if any: its `pair` rejects with `cancelled`, unless the watch's key was stored before
-   * that. Does nothing when none has begun.
+   * Ends the pairing that runs, if any: its `pair` rejects with `cancelled`, unless this phone had begun to store the
+   * watch's key or the pairing had failed already; then it answers that. Does nothing when none has begun. Resolves
+   * before the pairing has ended, so a new `pair` can still reject with `busy` for some seconds; wait for the first
+   * `pair` to settle.
    */
   cancelPair(): Promise<void>;
   /** Forgets the paired watch and ends a pairing that runs; a link that is not paired stays so. */
