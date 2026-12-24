@@ -71,7 +71,7 @@ internal typealias NewPairingSession = (ByteStream, Identity, QrPayload, PinStor
  * thread meet in one place, the attempt's outcome, which only changes under [lock]:
  *
  * - the first of a cancel, a failure and the session's end decides it, and a cancel no longer counts once the pin
- *   is stored;
+ *   store was asked to write: a write that fails can have replaced the pin all the same;
  * - an [unpair] overrides any of them until the attempt has ended;
  * - a decided attempt can store no pin.
  *
@@ -106,7 +106,8 @@ internal class PhonePairing(
    * Pairs with the watch whose code is [qr], and tells [onOutcome] once how it went: null when paired. It returns when
    * the session runs or the attempt is over, so it blocks for the Keystore and the connect, and [onOutcome] is called
    * on this thread or on the session's. An attempt that ended has freed the slot by then, and the page has heard the
-   * status if the pin store was asked to write.
+   * status if the pin store was asked to write; no other end is announced. An [unpair] while that status goes out finds
+   * no attempt any more: the outcome is still paired, and the last status, which says not paired, is the true one.
    */
   fun pair(qr: String, onOutcome: (PairFailureKind?) -> Unit) {
     val payload = QrPayload.parse(qr) ?: return onOutcome(PairFailureKind.INVALID_QR)
@@ -126,13 +127,14 @@ internal class PhonePairing(
   }
 
   /**
-   * Ends the running attempt, if any, without waiting for its end. One that has stored its pin still reports paired,
-   * and a call of [pair] that has not begun is not ended. It may wait for a write of the pin that is under way, and
-   * that write for a status that asks the Keystore.
+   * Ends the running attempt, if any, without waiting for its end, so the next [pair] can still be busy. One that has
+   * begun to write its pin, or whose session has failed, reports what became of it. A call of [pair] that has not begun
+   * is not ended. It may wait for a write of the pin that is under way, and that write for a status that asks the
+   * Keystore.
    */
   fun cancel() {
     val attempt = lock.withLock {
-      current?.also { if (!it.stored) it.decide(PairFailureKind.CANCELLED) }
+      current?.also { if (!it.writeAsked) it.decide(PairFailureKind.CANCELLED) }
     }
     attempt?.shut()
   }
@@ -164,8 +166,7 @@ internal class PhonePairing(
   private inner class Attempt(private val onOutcome: (PairFailureKind?) -> Unit) : LinkEvents, PinStore by pins {
     // All but the session are read and written under the lock.
     var outcome: Outcome? = null
-    var stored = false
-    private var writeAsked = false
+    var writeAsked = false
     private var socket: Socket? = null
     private var driver: SessionDriver? = null
 
@@ -263,7 +264,6 @@ internal class PhonePairing(
       if (outcome != null) throw IOException("the pairing is over")
       writeAsked = true
       pins.put(pin)
-      stored = true
     }
 
     override fun ready() = Unit

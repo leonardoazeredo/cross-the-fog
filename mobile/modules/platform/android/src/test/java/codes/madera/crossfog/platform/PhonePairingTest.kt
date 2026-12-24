@@ -7,6 +7,7 @@ import codes.madera.crossfog.link.SessionDriver
 import codes.madera.crossfog.link.Sessions
 import codes.madera.crossfog.link.spkiHash
 import java.io.IOException
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.KeyStoreException
@@ -130,6 +131,60 @@ class PhonePairingTest {
   }
 
   @Test
+  fun aWatchThatFallsSilentAfterTheHandshakeRunsOutOfTimeToo() {
+    withOldPin()
+    val watch = watch()
+    val storing = CountDownLatch(1)
+    val go = CountDownLatch(1)
+    watch.beforeStore = {
+      storing.countDown()
+      go.within("the phone's limit")
+    }
+    val call = phone.call(watch.qr)
+    // The watch stores only after the handshake and the proof of the code.
+    storing.within("the watch's store")
+    eventually("the end of the session") {
+      phone.clock.ahead += PATIENT.session.confirmTimeoutMs
+      // Has the driver look at the clock again.
+      phone.drivers.single().wake()
+      phone.reasons.isNotEmpty()
+    }
+    go.countDown()
+    assertEquals(PairFailureKind.TIMEOUT, call.outcome())
+    assertEquals(listOf(CloseReason.TIMEOUT), phone.reasons.toList())
+    assertOldPinStays()
+  }
+
+  @Test
+  fun theConnectGetsItsLimit() {
+    phone = PhoneEnd(tmp.newFolder(), PairingLimits(connectTimeoutMs = 34_567, session = PATIENT.session))
+    assertNull(phone.outcomeOf(watch().qr))
+    assertEquals(listOf(34_567), phone.connects.map { it.second })
+  }
+
+  /** The numbers are guesses; what they are for is not. */
+  @Test
+  fun theLimitsAreShorterThanAWalksAndEndWithinAMinute() {
+    val limits = PairingLimits()
+    val walk = LinkConfig()
+    assertTrue("the close", limits.session.closeTimeoutMs < walk.closeTimeoutMs)
+    assertTrue("an answer", limits.session.confirmTimeoutMs < walk.confirmTimeoutMs)
+    val steps = with(limits.session) { handshakeTimeoutMs + helloTimeoutMs + 2 * confirmTimeoutMs + closeTimeoutMs }
+    assertTrue("a user is watching", limits.connectTimeoutMs in 1..60_000 && limits.connectTimeoutMs + steps <= 60_000)
+  }
+
+  /** 203.0.113.0/24 is kept for examples; the hook lets nothing out. */
+  @Test
+  fun anyAddressAndPortInRangeIsAskedForAsItIsWritten() {
+    phone.onConnect = { throw IOException("goes nowhere") }
+    val code = QrPayload(watchHash, ByteArray(16), "tcp:203.0.113.255:65535").encode()
+    assertEquals(PairFailureKind.UNREACHABLE, phone.outcomeOf(code))
+    val address = phone.connects.single().first as InetSocketAddress
+    assertArrayEquals(byteArrayOf(203.toByte(), 0, 113, 255.toByte()), address.address.address)
+    assertEquals(65_535, address.port)
+  }
+
+  @Test
   fun aWatchThatHangsUpIsAFailure() {
     withOldPin()
     val listener = opened(Listener { it.close() })
@@ -142,7 +197,7 @@ class PhonePairingTest {
   fun aTlsRefusalIsAFailureAndClearsNothing() {
     withOldPin()
     // A TLS server that trusts another phone.
-    val clock = WatchClock()
+    val clock = TestClock()
     val listener = opened(Listener { socket ->
       val ended = CountDownLatch(1)
       SessionDriver(
@@ -360,18 +415,63 @@ class PhonePairingTest {
     assertArrayEquals("the watch holds this phone's key all the same", PairingKeys.phone.spkiHash(), watch.pin)
   }
 
+  /** Runs [act] after the store's write and before the attempt hears of the session's end. */
+  private fun betweenTheWriteAndTheSessionsEnd(act: () -> Unit) {
+    phone.onSessionEnd = {
+      phone.onSessionEnd = {}
+      // Not on the session's own thread: neither call comes from there.
+      val acting = thread(block = act)
+      acting.join(TimeUnit.SECONDS.toMillis(WAIT_S))
+      assertFalse("waits for the session", acting.isAlive)
+    }
+  }
+
   @Test
   fun aCancelAfterTheStoreComesTooLate() {
     withOldPin()
-    phone.onPut = {
-      it()
-      // On the session's thread, inside the store: the first moment after the pin is written.
-      phone.onPut = { put -> put() }
-      thread { phone.pairing.cancel() }.also { _ -> phone.awaitQueued() }
-    }
+    betweenTheWriteAndTheSessionsEnd { phone.pairing.cancel() }
     assertNull(phone.outcomeOf(watch().qr))
     assertArrayEquals(watchHash, phone.pins.get())
     assertEquals(listOf(true), phone.events.toList())
+  }
+
+  @Test
+  fun aCancelAfterAWriteThatFailedOnceThePinWasThereReportsTheFailure() {
+    withOldPin()
+    phone.onPut = {
+      it()
+      throw IOException("cannot sync")
+    }
+    betweenTheWriteAndTheSessionsEnd { phone.pairing.cancel() }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertArrayEquals(watchHash, phone.pins.get())
+    assertEquals(listOf(true), phone.events.toList())
+  }
+
+  @Test
+  fun aCancelAfterAWriteThatStoredNothingReportsTheFailureAndTheOldPinStays() {
+    withOldPin()
+    phone.onPut = { throw IOException("disk full") }
+    betweenTheWriteAndTheSessionsEnd { phone.pairing.cancel() }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertArrayEquals(oldPin, phone.pins.get())
+    assertEquals(listOf(true), phone.events.toList())
+  }
+
+  @Test
+  fun anUnpairAfterAWriteThatFailedStillWins() {
+    for (written in listOf(true, false)) {
+      withOldPin()
+      phone.onPut = {
+        if (written) it()
+        throw IOException("cannot store")
+      }
+      betweenTheWriteAndTheSessionsEnd { phone.state.unpair() }
+      assertEquals(PairFailureKind.CANCELLED, phone.outcomeOf(watch().qr))
+      assertNull(phone.pins.get())
+      assertFalse(phone.events.last())
+      phone.onPut = { it() }
+    }
   }
 
   @Test

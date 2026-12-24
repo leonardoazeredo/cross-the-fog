@@ -23,7 +23,8 @@ internal typealias StartPairing = (qr: String, onOutcome: (PairFailureKind?) -> 
  * module waits for that one.
  *
  * A page reload cancels the caller. All that the pairing needs of it is in the one block, which has no suspension point:
- * the pairing then runs on by itself and tells the page that is there.
+ * the pairing then runs on by itself. The page that is there hears a status only if the pin store was asked to write; a
+ * pairing that ended before that ends in silence.
  *
  * @param pair makes the link.
  */

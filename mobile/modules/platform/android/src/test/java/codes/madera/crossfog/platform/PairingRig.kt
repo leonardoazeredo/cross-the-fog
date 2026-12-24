@@ -81,7 +81,7 @@ internal object PairingKeys {
 /** For a link that never pairs. */
 internal fun noIdentity(isPresent: () -> Boolean = { true }) = LinkIdentity(isPresent, load = { error("not here") }, make = { error("not here") })
 
-internal class WatchClock : Clock {
+internal class TestClock : Clock {
   @Volatile var ahead = 0L
 
   override fun nowMillis() = System.nanoTime() / 1_000_000 + ahead
@@ -121,7 +121,7 @@ internal class Listener(private val serve: (Socket) -> Unit) : AutoCloseable {
 
 /** The watch's end of a pairing, for real: its session under a driver. */
 internal class PairingWatch(private val identity: Identity = PairingKeys.watch) : AutoCloseable {
-  val clock = WatchClock()
+  val clock = TestClock()
   val offer = PairingOffer(clock, PATIENT.session)
   @Volatile var pin: ByteArray? = null
 
@@ -172,6 +172,11 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
   val steps = CopyOnWriteArrayList<String>()
   val sockets = CopyOnWriteArrayList<HookedSocket>()
 
+  /** Each address asked for, with the limit the connect was given. */
+  val connects = CopyOnWriteArrayList<Pair<SocketAddress, Int>>()
+  val drivers = CopyOnWriteArrayList<SessionDriver>()
+  val clock = TestClock()
+
   /** Why each session closed: an attempt that was cancelled reports the same whatever its session did. */
   val reasons = CopyOnWriteArrayList<CloseReason>()
   private val calls = CopyOnWriteArrayList<Call>()
@@ -189,6 +194,9 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
   @Volatile var onStart: (start: () -> Unit) -> Unit = { it() }
   @Volatile var onPut: (put: () -> Unit) -> Unit = { it() }
   @Volatile var onClear: (clear: () -> Unit) -> Unit = { it() }
+
+  /** On the session's thread, before the attempt hears how the session ended. */
+  @Volatile var onSessionEnd: () -> Unit = {}
   @Volatile var onSync: () -> Unit = {}
   @Volatile var newSession: NewPairingSession = Sessions::pairingPhone
 
@@ -208,6 +216,7 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
     override fun connect(endpoint: SocketAddress, timeout: Int) {
       notUnderLock("connect")
       steps += "connect"
+      connects += endpoint to timeout
       onConnect { super.connect(endpoint, timeout) }
     }
 
@@ -243,16 +252,21 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
     announce = { state.announce() },
     log = { logged += it },
     limits = limits,
+    clock = clock,
     newSocket = { HookedSocket().also { sockets += it } },
     newSession = { raw, identity, qr, pins, clock, config, events ->
       newSession(raw, identity, qr, pins, clock, config, object : LinkEvents by events {
         override fun closedWith(info: CloseInfo) {
           reasons += info.reason
+          onSessionEnd()
           events.closedWith(info)
         }
       })
     },
-    startDriver = { driver -> onStart { driver.start() } },
+    startDriver = { driver ->
+      drivers += driver
+      onStart { driver.start() }
+    },
   )
 
   val state: LinkState = LinkState(
@@ -325,6 +339,7 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
     onPut = { it() }
     onClear = { it() }
     onSync = {}
+    onSessionEnd = {}
     newSession = Sessions::pairingPhone
     PairingWatch(PairingKeys.other).use { watch ->
       assertEquals("another pairing", null, outcomeOf(watch.qr))

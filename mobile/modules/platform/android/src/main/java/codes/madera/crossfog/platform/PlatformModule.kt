@@ -36,7 +36,7 @@ class PlatformModule : Module() {
   // failure to make it is answered like any other staging failure.
   private val link: PhoneLink
     get() = processPhoneLink.link { emit ->
-      val identity = LinkIdentity(KeystoreIdentity::exists, KeystoreIdentity::load, KeystoreIdentity::loadOrCreate)
+      val identity = LinkIdentity(isPresent = KeystoreIdentity::exists, load = KeystoreIdentity::load, make = KeystoreIdentity::loadOrCreate)
       PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, identity, log, emit)
     }
 
