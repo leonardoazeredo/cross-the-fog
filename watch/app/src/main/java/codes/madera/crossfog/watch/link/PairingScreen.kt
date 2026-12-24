@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,7 @@ import codes.madera.crossfog.watch.presentation.ui.KeepScreenOnEffect
 import codes.madera.crossfog.watch.presentation.ui.WearActionButtonRole
 import codes.madera.crossfog.watch.presentation.ui.WearActionDialogButton
 import codes.madera.crossfog.watch.presentation.ui.WearActionScreen
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 
 /** Shows how the pairing goes. It neither opens nor leaves it: see [PairingEffect]. */
@@ -106,23 +108,43 @@ private fun Ended(
 private fun StartOver(onStartOver: () -> Unit) {
     var asks by remember { mutableStateOf(false) }
     if (asks) {
-        Ended(
-            R.string.pairing_remove_question,
-            WearActionDialogButton(
-                stringResource(R.string.pairing_remove),
-                onStartOver,
-                role = WearActionButtonRole.Destructive,
-            ),
-            WearActionDialogButton(
-                stringResource(R.string.common_cancel),
-                { asks = false },
-                role = WearActionButtonRole.Secondary,
-            ),
-        )
+        RemoveQuestion(onStartOver) { asks = false }
     } else {
         Ended(R.string.pairing_key_unusable, R.string.pairing_start_over) { asks = true }
     }
 }
+
+@Composable
+private fun RemoveQuestion(
+    onRemove: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    var canRemove by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(REMOVE_WAITS_MS)
+        canRemove = true
+    }
+    Ended(
+        R.string.pairing_remove_question,
+        WearActionDialogButton(
+            stringResource(R.string.pairing_remove),
+            onRemove,
+            enabled = canRemove,
+            role = WearActionButtonRole.Destructive,
+        ),
+        WearActionDialogButton(
+            stringResource(R.string.common_cancel),
+            onCancel,
+            role = WearActionButtonRole.Secondary,
+        ),
+    )
+}
+
+/**
+ * "Remove" comes up under the finger that tapped "Start over". Android's double tap is over after 300 ms, so a second
+ * tap that was still meant for the first button does not reach this one.
+ */
+private const val REMOVE_WAITS_MS = 500L
 
 /** Black on white in any theme, as a scanner wants it, with a line above the code and one below. */
 @Composable

@@ -16,6 +16,9 @@ import androidx.compose.ui.test.Locales
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -24,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.then
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.intl.LocaleList
@@ -184,7 +188,45 @@ class PairingScreenTest {
         node(R.string.pairing_key_unusable).assertIsDisplayed()
         assertEquals("called before the answer", emptyList<String>(), called)
         tap(R.string.pairing_start_over)
+        // Its wait begins only once it is on the screen.
+        node(R.string.pairing_remove).performScrollTo().assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(500)
         tap(R.string.pairing_remove)
+        assertEquals(listOf("start over"), called)
+    }
+
+    /** "Remove" comes up in the place of "Start over". */
+    @Test
+    fun aSecondQuickTapInTheSamePlaceRemovesNothing() {
+        draw(PairingState.KeyUnusable(again = true))
+        val startOver = node(R.string.pairing_start_over).performScrollTo()
+        val place = startOver.fetchSemanticsNode().boundsInRoot.center
+        compose.mainClock.autoAdvance = false
+
+        fun tapThere() {
+            compose.onRoot().performTouchInput { click(place) }
+            repeat(2) { compose.mainClock.advanceTimeByFrame() }
+        }
+        tapThere()
+        val remove = node(R.string.pairing_remove).assertIsNotEnabled()
+        assertTrue("another place", place in remove.fetchSemanticsNode().boundsInRoot)
+        tapThere()
+        compose.mainClock.advanceTimeBy(350)
+        tapThere()
+        assertEquals("removed by a quick tap", emptyList<String>(), called)
+
+        // It waits for the first of the two answers only, and again each time it is asked.
+        node(R.string.common_cancel).performScrollTo().performClick()
+        repeat(2) { compose.mainClock.advanceTimeByFrame() }
+        node(R.string.pairing_remove_question).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(1_000)
+        tapThere()
+        tapThere()
+        assertEquals("removed by a quick tap", emptyList<String>(), called)
+
+        compose.mainClock.advanceTimeBy(500)
+        remove.assertIsEnabled()
+        tapThere()
         assertEquals(listOf("start over"), called)
     }
 
