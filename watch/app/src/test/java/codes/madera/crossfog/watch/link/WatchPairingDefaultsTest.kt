@@ -15,6 +15,9 @@ class WatchPairingDefaultsTest {
     private val strangers = mutableListOf<LoopbackSocket>()
     private val given = CountDownLatch(1)
     private val pins = MemoryPins()
+
+    /** Stands still: the app's limits are short enough for a loaded machine to miss. */
+    private val clock = ManualClock()
     private val identity = LinkIdentity({ true }, { HandOffKeys.watch }, { error("not here") }, { error("not here") })
 
     private val wifi =
@@ -26,7 +29,7 @@ class WatchPairingDefaultsTest {
             override fun release() = given.countDown()
         }
 
-    private var pairing = WatchPairing({ pins }, identity, { _, _ -> wifi }, {}, RealClock, {})
+    private var pairing = WatchPairing({ pins }, identity, { _, _ -> wifi }, {}, clock, {})
 
     @After
     fun after() {
@@ -71,7 +74,7 @@ class WatchPairingDefaultsTest {
                 identity,
                 { _, _ -> wifi },
                 {},
-                RealClock,
+                clock,
                 {},
                 newSession = { raw, identity, offer, pins, clock, config, events ->
                     seen += config
