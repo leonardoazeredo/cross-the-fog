@@ -7,19 +7,33 @@ import codes.madera.crossfog.link.ActivityOutbox
 import codes.madera.crossfog.link.ItemLedger
 import codes.madera.crossfog.link.Messages
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
+
+// Not exists() alone: that is also false when the question itself fails, as under a folder that cannot be searched.
+private fun isThere(file: File): Boolean =
+    when {
+        file.exists() -> true
+        Files.notExists(file.toPath()) -> false
+        else -> throw IOException("cannot tell whether a walk is there")
+    }
 
 /**
  * The walks this watch recorded and the phone has not confirmed, one file per walk named by its id, in
  * the wire form of the offer so what is sent is exactly what was saved. It is separate from the GPX
- * list. A walk leaves the queue in one of two ways: the phone confirms it and it is deleted, or it keeps
- * failing and [WatchLinkEvents] moves it to `aside/`, where it stays readable and is never deleted.
+ * list. A walk leaves the queue in one of two ways: the phone confirms it and it is deleted, or the phone
+ * refuses it or it keeps failing and [WatchLinkEvents] has it moved to `aside/`, where it stays readable and
+ * is never deleted.
  *
  * A confirmed walk whose file will not go has left the queue all the same: offered again it would go out
  * for ever in one session, ahead of the walks behind it. That is remembered in memory only, until the
  * file goes or [add] replaces it, so after a restart it is offered once more, and one the user has since
  * deleted on the phone comes back there.
+ *
+ * A walk that was to be moved aside and cannot be is left where it is and not offered, or it would hold up the
+ * walks behind it. That is remembered in memory only, until a later move works, the file is certainly gone,
+ * the phone confirms it or [add] replaces it.
  */
 internal class WatchOutbox(
     private val dir: File,
@@ -33,6 +47,9 @@ internal class WatchOutbox(
 
     /** Confirmed walks whose file may still be there. */
     private val undeleted = mutableSetOf<String>()
+
+    /** Walks to be set aside that may still be in the queue's folder. */
+    private val unmoved = mutableSetOf<String>()
 
     /**
      * Queues a recording under the id [newId] gives and returns it. A new id per save is what keeps a
@@ -48,15 +65,20 @@ internal class WatchOutbox(
     ): String {
         val id = newId()
         val offer = ActivityOffer(id, routeId, encoderVersion, String(gpx, Charsets.UTF_8))
-        // A remembered delete would remove the new copy unsent. Forgotten only once that copy is in place, so
-        // a failed add leaves the old one unoffered, and before the folder sync, which can throw after it.
-        writeFileAtomically(dir, "$id$SUFFIX", Messages.encode(offer), syncDir) { undeleted -= id }
+        // A remembered delete would remove the new copy unsent, and a remembered move would set it aside. Forgotten
+        // only once that copy is in place, so a failed add leaves the old one unoffered, and before the folder
+        // sync, which can throw after it.
+        writeFileAtomically(dir, "$id$SUFFIX", Messages.encode(offer), syncDir) {
+            undeleted -= id
+            unmoved -= id
+        }
         return id
     }
 
     @Synchronized
     override fun next(): ActivityOffer? {
         undeleted.toList().forEach(::deleteConfirmed)
+        unmoved.toList().forEach(::setAside)
         // Asked again after each file that cannot be read, so one damaged file blocks none behind it and
         // the order among the others is still the ledger's.
         val remaining = queuedIds().toMutableList()
@@ -71,6 +93,8 @@ internal class WatchOutbox(
 
     @Synchronized
     override fun delete(activityId: String) {
+        // The phone has it, so it is no longer a walk that was not sent.
+        unmoved -= activityId
         deleteConfirmed(activityId)
         ledger.confirmed(activityId)
     }
@@ -92,32 +116,51 @@ internal class WatchOutbox(
         }
     }
 
-    /** Moves a walk out of the queue without deleting it, and forgets its counts. */
+    /**
+     * Moves a walk out of the queue without deleting it, and forgets its counts. A move that fails does not
+     * throw: the walk is remembered, its counts stay, and [next] tries again. A confirmed walk is not
+     * remembered for that, since it has left the queue already.
+     */
     @Synchronized
     fun setAside(activityId: String) {
         val file = File(dir, "$activityId$SUFFIX")
-        if (file.isFile) {
-            asideDir.mkdirs()
-            if (!file.renameTo(File(asideDir, "$activityId$SUFFIX"))) throw java.io.IOException("cannot set the walk aside")
-            syncDir(asideDir)
-            syncDir(dir)
+        try {
+            if (!Files.notExists(file.toPath())) {
+                asideDir.mkdirs()
+                if (file.renameTo(File(asideDir, file.name))) {
+                    syncDir(asideDir)
+                    syncDir(dir)
+                }
+            }
+        } catch (e: Exception) {
+            // Where the file is now says whether the move worked: a sync can throw after it did.
         }
-        ledger.forget(activityId)
+        if (Files.notExists(file.toPath())) {
+            unmoved -= activityId
+            ledger.forget(activityId)
+        } else if (activityId !in undeleted && unmoved.add(activityId)) {
+            // Once per walk, not per retry. A fixed line: the id and the file name stay out of the log.
+            log("a walk could not be set aside")
+        }
     }
 
-    /** Whether this id's file is in the outbox or set aside, which is what tells a failed [add] from one that got through. */
+    /**
+     * Whether this id's file is in the outbox or set aside, which is what tells a failed [add] from one that
+     * got through. Throws [IOException] when that cannot be told.
+     */
     @Synchronized
     fun holds(activityId: String): Boolean =
-        ID_PATTERN.matches(activityId) && (File(dir, "$activityId$SUFFIX").isFile || File(asideDir, "$activityId$SUFFIX").isFile)
+        ID_PATTERN.matches(activityId) && (isThere(File(dir, "$activityId$SUFFIX")) || isThere(File(asideDir, "$activityId$SUFFIX")))
 
     @Synchronized
     fun queuedCount(): Int = queuedIds().size
 
+    /** The walks not sent: those set aside and those still to be moved there, each id once. */
     @Synchronized
-    fun asideCount(): Int = idsIn(asideDir).size
+    fun asideCount(): Int = (idsIn(asideDir) + unmoved).toSet().size
 
     private fun queuedIds(): List<String> =
-        (idsIn(dir) - undeleted).sortedWith(compareBy({ File(dir, "$it$SUFFIX").lastModified() }, { it }))
+        (idsIn(dir) - undeleted - unmoved).sortedWith(compareBy({ File(dir, "$it$SUFFIX").lastModified() }, { it }))
 
     private fun idsIn(folder: File): List<String> =
         folder
