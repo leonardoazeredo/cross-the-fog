@@ -132,7 +132,7 @@ class GpxRenameStepTest {
             val walks = walks(repository)
             walks.put(UnqueuedWalk("walk.gpx", sha256Hex("old walk.gpx".toByteArray()), WALK_ID, "1.4.2"))
             repository.rename("walk.gpx", "Walk.gpx", walks).getOrThrow()
-            val outbox = WatchOutbox(File(tmp.root, "outbox"), ItemLedger(MemoryLedger(), ItemKind.ACTIVITY)) {}
+            val outbox = WatchOutbox(File(tmp.root, "outbox"), ItemLedger(MemoryLedger(), ItemKind.ACTIVITY), {})
             walks.retry { outbox }
             val offer = outbox.next()!!
             assertEquals(listOf(WALK_ID, "new title"), listOf(offer.activityId, offer.gpx))
