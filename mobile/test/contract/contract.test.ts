@@ -59,6 +59,7 @@ it("names each CrossfogPage field the page stopped setting", async () => {
       "CrossfogPage.exportStatus is not a function",
       "CrossfogPage.lastImport is not an object",
       "CrossfogPage.lastImport.corrupt is not a number",
+      "CrossfogPage.lastImport.failed is not a string",
     ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -1,5 +1,6 @@
-// corrupt: tile files were present but none could be decoded, or the archive's structure is broken. On success, corrupt counts the tile files that were
-// damaged beside the ones that decoded, which the phone app needs to keep such a copy from replacing the saved one.
+// corrupt: tile files were present but none could be decoded, or the archive's structure is broken. On success,
+// corrupt counts the tile files that were damaged beside the ones that decoded, which the phone app needs to keep
+// such a copy from replacing the saved one.
 export type LoadOutcome =
   | { ok: true; tiles: number; corrupt?: number }
   | { ok: false; reason: "unzip" | "noTiles" | "corrupt" | "memory" | "unknown" };
@@ -8,6 +9,8 @@ export interface OutcomeHooks {
   // arm(): arms the hook for one load cycle and returns a promise that
   // settles when unzip completes or timeoutMs elapses.
   arm(): Promise<LoadOutcome>;
+  /** Drops the armed cycle, so its timeout cannot end a later one. */
+  disarm(): void;
 }
 
 export type AssignFiles = (input: HTMLInputElement, file: File) => void;
@@ -24,6 +27,13 @@ export const assignFilesWithDataTransfer: AssignFiles = (input, file) => {
 function damagedTiles(win: Window): number {
   const n: unknown = win.CrossfogPage?.lastImport?.corrupt;
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+// What the page says stopped its latest import, other than the files themselves. Without it a load that ran out of
+// memory partway would read as a success with the tiles so far.
+function failedImport(win: Window): "memory" | "unknown" | null {
+  const failed: unknown = win.CrossfogPage?.lastImport?.failed;
+  return failed === "memory" || failed === "unknown" ? failed : null;
 }
 
 // Only the two reasons unzip.ts puts on its own errors are passed on: any other error is not the file's fault, and a
@@ -86,9 +96,12 @@ export function installOutcomeHooks(win: Window, timeoutMs = 30_000): OutcomeHoo
       throw e;
     }
     setTimeout(() => {
+      const failed = failedImport(win);
       const n = added - start;
       const corrupt = damagedTiles(win);
-      if (n > 0) doSettle(corrupt > 0 ? { ok: true, tiles: n, corrupt } : { ok: true, tiles: n });
+      if (failed) doSettle({ ok: false, reason: failed });
+      else if (n > 0)
+        doSettle(corrupt > 0 ? { ok: true, tiles: n, corrupt } : { ok: true, tiles: n });
       else doSettle({ ok: false, reason: corrupt > 0 ? "corrupt" : "noTiles" });
     }, 0);
     return entries;
@@ -102,20 +115,27 @@ export function installOutcomeHooks(win: Window, timeoutMs = 30_000): OutcomeHoo
     s(outcome);
   }
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
   return {
     arm(): Promise<LoadOutcome> {
       armed = true;
       return new Promise<LoadOutcome>((resolve) => {
-        settle = resolve;
-        const timer = setTimeout(() => {
-          doSettle({ ok: false, reason: "unknown" });
+        timer = setTimeout(() => {
+          // a file the page could not read never reaches unzip, so only this timeout ends its load
+          doSettle({ ok: false, reason: failedImport(win) ?? "unknown" });
         }, timeoutMs);
-        const origSettle = settle;
+        const mine = timer;
         settle = (outcome) => {
-          clearTimeout(timer);
-          origSettle(outcome);
+          clearTimeout(mine);
+          resolve(outcome);
         };
       });
+    },
+    disarm(): void {
+      armed = false;
+      settle = null;
+      clearTimeout(timer);
     },
   };
 }
@@ -130,10 +150,15 @@ export function loadCopy(
   },
 ): Promise<LoadOutcome> {
   const p = deps.hooks.arm();
-  deps.assignFiles(
-    deps.zipInput,
-    new File([bytes as Uint8Array<ArrayBuffer>], name, { type: "application/zip" }),
-  );
-  deps.zipInput.dispatchEvent(new Event("change", { bubbles: true }));
+  try {
+    deps.assignFiles(
+      deps.zipInput,
+      new File([bytes as Uint8Array<ArrayBuffer>], name, { type: "application/zip" }),
+    );
+    deps.zipInput.dispatchEvent(new Event("change", { bubbles: true }));
+  } catch (e) {
+    deps.hooks.disarm();
+    throw e;
+  }
   return p;
 }

@@ -1,6 +1,11 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AssignFiles, OutcomeHooks } from "../../web-adapter/loader.js";
+import { encodeBase64 } from "../../src/bridge/base64.js";
+import type { FogCache } from "../../web-adapter/fogCache.js";
+import type { AssignFiles, LoadOutcome, OutcomeHooks } from "../../web-adapter/loader.js";
 import { installOutcomeHooks, loadCopy } from "../../web-adapter/loader.js";
+import { createSession, type SessionDeps } from "../../web-adapter/session.js";
+import type { Status } from "../../web-adapter/status.js";
 import {
   backupWithDamagedTiles,
   makeBackup,
@@ -246,4 +251,114 @@ it("does not forward a reason unzip.ts does not give", async () => {
   hooks = installOutcomeHooks(window);
   expect(await load(standardBackup())).toEqual({ ok: false, reason: "unknown" });
   vi.restoreAllMocks();
+});
+
+const fiveTiles = () =>
+  makeBackup([0, 1, 2, 3, 4].map((x) => ({ x, y: 256, blocks: [{ bx: 0, by: 0, fill: 0xff }] })));
+
+function outOfMemoryOnThirdTile(): void {
+  const pako = (window as unknown as { pako: { inflate(data: Uint8Array): Uint8Array } }).pako;
+  const { inflate } = pako;
+  let calls = 0;
+  pako.inflate = (data) => {
+    if (++calls === 3) throw new RangeError("Array buffer allocation failed");
+    return inflate(data);
+  };
+}
+
+it("reports memory, not a success with damage, for a RangeError on the third of five tiles", async () => {
+  outOfMemoryOnThirdTile();
+  expect(await load(fiveTiles())).toEqual({ ok: false, reason: "memory" });
+});
+
+it("does not cache a copy that ran out of memory on the way", async () => {
+  outOfMemoryOnThirdTile();
+  const bytes = fiveTiles();
+  const fingerprint = createHash("sha256").update(bytes).digest("hex");
+  const sent: unknown[] = [];
+  const putOnly = vi.fn(async () => {});
+  const session = createSession({
+    send: (m: unknown) => sent.push(m),
+    cache: { get: async () => null, putOnly } as unknown as FogCache,
+    status: { showProgress() {}, showSaved() {}, showRetry() {} } as unknown as Status,
+    load: (b: Uint8Array, name: string): Promise<LoadOutcome> =>
+      loadCopy(b, name, { zipInput, hooks, assignFiles }),
+    sha256Hex: async (b: Uint8Array) => createHash("sha256").update(b).digest("hex"),
+  } as unknown as SessionDeps);
+  const copy = { name: "fog.zip", savedAt: "2026-01-01T00:00:00.000Z", size: bytes.length };
+  await session.onMessage({ v: 1, type: "reload", fingerprint, role: "pending", ...copy });
+  const data = encodeBase64(bytes);
+  await session.onMessage({ v: 1, type: "chunk", fingerprint, index: 0, total: 1, data });
+
+  expect(sent.at(-1)).toEqual({ v: 1, type: "loaded", fingerprint, ok: false, reason: "memory" });
+  expect(putOnly).not.toHaveBeenCalled();
+});
+
+it.each([
+  [new RangeError("x"), "memory"],
+  [new Error("x"), "unknown"],
+])("reads at the timeout what stopped a file that could not be read (%s)", async (e, reason) => {
+  vi.useFakeTimers();
+  const assign: AssignFiles = (input) =>
+    Object.defineProperty(input, "files", {
+      value: [{ arrayBuffer: async () => Promise.reject(e) }],
+      configurable: true,
+    });
+  const outcome = loadCopy(standardBackup(), "fog.zip", { zipInput, hooks, assignFiles: assign });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(await outcome).toEqual({ ok: false, reason });
+});
+
+it("takes no other value of failed for a failure", async () => {
+  const page = (window as unknown as { CrossfogPage: { lastImport: object } }).CrossfogPage;
+  page.lastImport = Object.defineProperty({ corrupt: 0 }, "failed", {
+    get: () => "Sync/name",
+    set() {},
+  });
+  expect(await load(standardBackup())).toEqual({ ok: true, tiles: 2 });
+});
+
+it("leaves no timer behind a hand-over that threw, to end the next load", async () => {
+  vi.useFakeTimers();
+  const thrown: AssignFiles = () => {
+    throw new Error("no DataTransfer");
+  };
+  expect(() =>
+    loadCopy(standardBackup(), "fog.zip", { zipInput, hooks, assignFiles: thrown }),
+  ).toThrow("no DataTransfer");
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  // an input nothing listens to: the load ends only by its own timeout
+  let outcome: LoadOutcome | null = null;
+  void loadCopy(standardBackup(), "fog.zip", {
+    zipInput: document.createElement("input"),
+    hooks,
+    assignFiles,
+  }).then((o) => {
+    outcome = o;
+  });
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(outcome).toBeNull();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(outcome).toEqual({ ok: false, reason: "unknown" });
+});
+
+it("leaves no timer behind a finished load, to end a later one", async () => {
+  vi.useFakeTimers();
+  const first = load(standardBackup());
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await first).toMatchObject({ ok: true });
+
+  let outcome: LoadOutcome | null = null;
+  void loadCopy(standardBackup(), "fog.zip", {
+    zipInput: document.createElement("input"),
+    hooks,
+    assignFiles,
+  }).then((o) => {
+    outcome = o;
+  });
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(outcome).toBeNull();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(outcome).toEqual({ ok: false, reason: "unknown" });
 });

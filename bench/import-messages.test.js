@@ -99,6 +99,14 @@ const env = () => ({ fogMap: new FogParser.FogMap(), inflate: (b) => zlib.inflat
   assert.equal(t.added, 0);
 }
 
+{ // lack of memory is not damage: decode lets it through, from the inflater and from the parser
+  for (const broken of [{ inflate: () => { throw new RangeError("allocation"); } }, { fogMap: { addTile: () => { throw new RangeError("allocation"); } } }]) {
+    const t = ImportMessages.tally();
+    assert.throws(() => ImportMessages.decode(t, good[0], goodBytes(good[0]), { ...env(), ...broken }), RangeError);
+    assert.equal(t.corrupt, 0);
+  }
+}
+
 // ---- the page's loaders, lifted out of main.js
 const src = fs.readFileSync(path.join(__dirname, "..", "app", "src", "main.js"), "utf8");
 function fnText(name) {
@@ -110,7 +118,7 @@ const realPako = require("../app/vendor/pako.min.js"); // the inflater the page 
 function loaders(files, unzip) {
   const shown = [], warns = [];
   const fogMap = new FogParser.FogMap();
-  const importStats = { corrupt: 0 };
+  const importStats = { corrupt: 0, failed: "" };
   const calls = { fog: 0 };
   const scope = {
     fogMap, importStats, ImportMessages, FogParser,
@@ -127,7 +135,10 @@ function loaders(files, unzip) {
   assert.ok(envLine, "main.js declares decodeEnv");
   const refusals = src.match(/^ {2}const ZIP_REFUSALS = .*$/m);
   assert.ok(refusals, "main.js declares ZIP_REFUSALS");
+  const failure = src.match(/^ {2}const importFailure = .*$/m);
+  assert.ok(failure, "main.js declares importFailure");
   const make = new Function(...names, `
+    ${failure[0]}
     ${refusals[0]}
     ${envLine[0]}
     ${warnLine[0]}
@@ -178,6 +189,7 @@ const last = (r) => r.shown[r.shown.length - 1];
     { // some damaged: the good ones show, the count is beside them, one log line with classes only
       const r = await run([goodTile(good[0]), cut(nameOf(1)), junkTile(nameOf(2))]);
       assert.equal(last(r), "1 tiles loaded ✓, but 2 tiles could not be read (damaged files).", source);
+      assert.equal(r.importStats.failed, "", "damage is not a failed import");
       assert.equal(r.calls.fog, 1, "the decoded fog is still shown");
       assert.equal(r.fogMap.tileCount, 1);
       assert.equal(r.importStats.corrupt, 2);
@@ -243,6 +255,44 @@ const last = (r) => r.shown[r.shown.length - 1];
     assert.equal(last(r), "1 tiles loaded ✓, but 1 tile could not be read (damaged files).");
     assert.equal(r.importStats.corrupt, 1);
   }
+  for (const source of ["folder", "zip"]) { // out of memory on the third of five tiles stops the import, which says so at once
+    const five = [1, 2, 3, 4, 5].map((id) => ({ name: nameOf(id), bytes: goodBytes(good[0]) }));
+    const r = loaders(five);
+    const addTile = r.fogMap.addTile.bind(r.fogMap);
+    let calls = 0;
+    r.fogMap.addTile = (...a) => { if (++calls === 3) throw new RangeError("allocation of " + nameOf(3)); return addTile(...a); };
+    const load = () => (source === "folder" ? r.api.loadFromInput(five.map(asFile)) : r.api.loadFromZip(zipFile));
+    await load();
+    assert.equal(r.importStats.failed, "memory", source);
+    assert.equal(r.importStats.corrupt, 0);
+    assert.equal(calls, 3, "nothing is decoded after it");
+    assert.equal(r.calls.fog, 0);
+    assert.equal(last(r), source === "zip" ? "Couldn't open that .zip." : "Couldn't open that folder.");
+    assert.doesNotMatch(JSON.stringify(r.warns), leaked, "no tile or file name in the log");
+    await load();
+    assert.equal(r.importStats.failed, "", "the next load starts clean");
+  }
+  { // a .zip that fails on the way says which kind, for the phone, whose hook may have only the timeout to read it in
+    for (const [file, failed] of [
+      [{ arrayBuffer: async () => { throw new RangeError("allocation"); } }, "memory"],
+      [{ arrayBuffer: async () => { throw new Error(nameOf(1)); } }, "unknown"],
+    ]) {
+      const r = loaders([]);
+      await r.api.loadFromZip(file);
+      assert.equal(r.importStats.failed, failed);
+    }
+    const r = loaders([], () => [{ name: null }]); // a fault of our own inside the decode loop
+    await r.api.loadFromZip(zipFile);
+    assert.equal(r.importStats.failed, "unknown");
+    assert.equal(last(r), "Couldn't open that .zip.");
+    assert.deepEqual(r.warns, [["import stopped:", "unknown", "TypeError"]]);
+    const folder = loaders([]);
+    await folder.api.loadFromInput([{ get name() { throw new TypeError(nameOf(1)); }, arrayBuffer: async () => new ArrayBuffer(0) }]);
+    assert.deepEqual(folder.warns, [["import stopped:", "unknown", "TypeError"]]);
+    const r2 = loaders([]);
+    await r2.api.loadFromInput([{ name: "x", arrayBuffer: async () => { throw new RangeError("allocation"); } }]);
+    assert.equal(r2.importStats.failed, "memory", "a folder file too big to read is not a cloud placeholder");
+  }
   { // folder only: a file that could not be read beside damaged ones
     const unreadable = { name: "cloud-only", arrayBuffer: async () => { throw new Error("not downloaded"); } };
     const r = loaders([]);
@@ -262,6 +312,7 @@ const last = (r) => r.shown[r.shown.length - 1];
   }
   { // main.js exposes the count to the phone adapter, and logs through the helper's tally only
     assert.match(src, /lastImport: importStats/);
+    assert.match(src, /^ {2}const importStats = \{ corrupt: 0, failed: "" \};$/m, "failed is there before any load");
     for (const f of ["loadFromInput", "loadFromZip"]) {
       assert.doesNotMatch(fnText(f), /catch \(e\) \{\}/, `${f} counts a failed tile instead of dropping it`);
       assert.doesNotMatch(fnText(f), /console\.\w+\([^)]*(\.name|\bf\b|\bent\b|\bbase\b)/, `${f} logs no file or tile name`);

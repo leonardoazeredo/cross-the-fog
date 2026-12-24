@@ -71,9 +71,10 @@ export function isTileName(
 
 // Decodes one file into env.fogMap and counts it in t. A file whose name is no tile's is not a tile (a .DS_Store, a
 // plist, a file called "Snapshot") and is left alone, so it never counts as damage; a tile's own file that cannot be
-// unpacked (bytes is null), inflated or parsed is counted as corrupt, and only its error's class is kept (a thrown string counts as "string"):
-// the error's message can hold detail of the file. pako returns nothing, rather than throwing, for a stream cut short, which is
-// the usual shape of a half-copied file, so no data is damage too.
+// unpacked (bytes is null), inflated or parsed is counted as corrupt, and only its error's class is kept (a thrown
+// string counts as "string"): the error's message can hold detail of the file. pako returns nothing, rather than
+// throwing, for a stream cut short, which is the usual shape of a half-copied file, so no data is damage too.
+// A RangeError passes through: it is lack of memory, which no damaged tile raises.
 // env: {fogMap, inflate(bytes) -> Uint8Array | undefined, parseTileId(name) -> id | null, tileName(id) -> name}
 export function decode(t: Tally, name: string, bytes: Uint8Array | null, env: DecodeEnv): void {
   if (!isTileName(name, env)) return;
@@ -87,6 +88,7 @@ export function decode(t: Tally, name: string, bytes: Uint8Array | null, env: De
     if (!data) throw new TypeError("inflate returned no data");
     if (env.fogMap.addTile(name, data)) t.added++;
   } catch (e) {
+    if (e instanceof RangeError) throw e;
     t.corrupt++;
     t.classes.add(
       e && typeof e === "object" && (e as { name?: unknown }).name
