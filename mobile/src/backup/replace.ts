@@ -12,8 +12,11 @@ export const REPLACED_DB = "crossfog.replaced.db";
 /** The SQLite directory, by file name. A database may have `-wal` and `-shm` sidecars next to it. */
 export interface DatabaseFiles {
   pathOf(name: string): string;
+  /** Also false when the look itself fails, so a "no" alone must never lead to a delete. */
   exists(name: string): boolean;
+  /** Looks first, as `exists` does: a file it wrongly finds missing stays. */
   remove(name: string): void;
+  /** Throws, changing nothing, when `to` is there. */
   move(from: string, to: string): void;
 }
 
@@ -27,7 +30,7 @@ function removeWithSidecars(files: DatabaseFiles, name: string): void {
 /**
  * Puts back the old file when a swap left no live one, and removes a staged RESTORING_DB. Safe at
  * any time: swap() runs its moves with no await between them, so a running process never sees that
- * state; only a killed one leaves it.
+ * state; only a killed one, or a rollback that failed, leaves it.
  * The replaced copy is not deleted here: with both files present the new one is unproven.
  */
 export function recoverInterruptedReplace(files: DatabaseFiles): void {
@@ -86,6 +89,14 @@ export interface ReplaceDeps {
   verifyLive(): Promise<"intact" | "damaged" | "unknown">;
 }
 
+/** The moves of one swap that returned. A rollback goes by them and never by a look at what is there. */
+interface SwapMoves {
+  /** The old file is at REPLACED_DB. */
+  setAside: boolean;
+  /** The new file is at LIVE_DB. */
+  movedIn: boolean;
+}
+
 /** The key a restore builds with: the device's own, or a new one that replaces a lost one after the swap. */
 type DeviceKey =
   | { kind: "existing"; hex: DatabaseKeyHex }
@@ -100,11 +111,15 @@ async function count(db: { all<T>(sql: string): Promise<T[]> }, table: string): 
  * Makes the opened backup the history database: a new file keyed with the device key, checked
  * against the backup, then swapped in. The old file is kept until the new one opens, so a failure
  * before the swap, during it, or when the new file does not open or is damaged, leaves the phone as
- * it was (except once a lost or unreadable key is replaced, below): the old file is live again, or,
- * with none before the swap, the new one is removed, since the next start must not take the file of a
- * restore that was reported as failed for the history. A process killed between the two
- * moves in swap() is undone by `recoverInterruptedReplace`; killed after the second, the new file
- * stays live and the next first open decides.
+ * it was (except once a lost or unreadable key is replaced, below). Only what this run did is undone:
+ * an old file it set aside is live again; with none set aside, a file it moved in is removed, since the
+ * next start must not take the file of a restore that was reported as failed for the history; and a live
+ * file it did not move is not touched. A process killed between the two moves in swap() is undone by
+ * `recoverInterruptedReplace`; killed after the second, the new file stays live and the next first open
+ * decides.
+ *
+ * The error thrown is always the one that ended the restore. When the clean-up after it fails too, that
+ * failure is on its `cleanUpError`, and the files stay as they are for the next open.
  *
  * When the device key was lost or is unreadable for good, the new file is built with a new key that
  * is kept only after the swap, so a restore that fails before then leaves the old key as well as
@@ -172,19 +187,49 @@ export function createDatabaseReplacer(
       if (files.exists(RESTORING_DB + s)) throw new Error("journal left behind");
   }
 
-  function swap(hadLive: boolean): void {
+  function swap(moves: SwapMoves): void {
+    // Asked before anything is deleted, so a look that throws leaves an older copy too.
+    const found = files.exists(LIVE_DB);
     removeWithSidecars(files, REPLACED_DB);
-    if (hadLive) files.move(LIVE_DB, REPLACED_DB);
-    for (const s of SIDECARS) files.remove(LIVE_DB + s);
+    if (found) {
+      files.move(LIVE_DB, REPLACED_DB);
+      moves.setAside = true;
+    }
     files.move(RESTORING_DB, LIVE_DB);
+    moves.movedIn = true;
+    // Only now: a live file that the look missed has made the move throw, and its log may hold rows.
+    for (const s of SIDECARS) files.remove(LIVE_DB + s);
   }
 
-  // `hadLive` is what swap() was told, not what is there now: when the swap failed before the old file
-  // moved, the live file is the old one and stays. The new file goes first, because a copy that is put
-  // back takes its place. Also removes a staged RESTORING_DB.
-  function rollback(hadLive: boolean): void {
-    if (!hadLive) removeWithSidecars(files, LIVE_DB);
-    putBackReplacedCopy(files);
+  function rollback(moves: SwapMoves): void {
+    if (moves.movedIn) {
+      // Moved out of the way and not removed: a remove that wrongly finds no file would leave the new
+      // one live, and the next start would drop the old one for it.
+      files.move(LIVE_DB, RESTORING_DB);
+      for (const s of SIDECARS) files.remove(LIVE_DB + s);
+    } else if (moves.setAside) {
+      // A move that failed can have left part of the new file.
+      files.remove(LIVE_DB);
+    }
+    if (moves.setAside) files.move(REPLACED_DB, LIVE_DB);
+    removeWithSidecars(files, RESTORING_DB);
+    // A copy that is still there is from before this run, so it goes back only where no file is live.
+    if (!moves.setAside && files.exists(REPLACED_DB) && !files.exists(LIVE_DB)) {
+      files.move(REPLACED_DB, LIVE_DB);
+    }
+  }
+
+  /**
+   * Runs the clean-up after `first`. When it throws, `first` is thrown with that failure on it, and the
+   * caller does not reopen: the old file can still be set aside with none live, and an open that misses it
+   * would create an empty history beside it, which the next start could keep, dropping the old one.
+   */
+  async function cleanUpAfter(first: unknown, cleanUp: () => void | Promise<void>): Promise<void> {
+    try {
+      await cleanUp();
+    } catch (cleanUpError) {
+      throw first instanceof Error ? Object.assign(first, { cleanUpError }) : first;
+    }
   }
 
   return (backup) =>
@@ -195,16 +240,14 @@ export function createDatabaseReplacer(
         key = await deviceKey();
         await build(backup, key.hex);
       } catch (e) {
-        removeWithSidecars(files, RESTORING_DB);
+        await cleanUpAfter(e, () => removeWithSidecars(files, RESTORING_DB));
         await deps.reopen().catch(() => undefined);
         throw e;
       }
       let keyKept = false;
-      // True until asked, so a rollback after a failed question removes nothing.
-      let hadLive = true;
+      const moves: SwapMoves = { setAside: false, movedIn: false };
       try {
-        hadLive = files.exists(LIVE_DB);
-        swap(hadLive);
+        swap(moves);
         deps.markSwapped();
         // Kept before reopen, which reads the key from the device.
         if (key.kind === "replacement") {
@@ -213,23 +256,28 @@ export function createDatabaseReplacer(
         }
         await deps.reopen();
       } catch (e) {
-        // Neither key opens the old file once the new one is kept, so the new file is the only one
-        // worth keeping.
-        if (keyKept) discardReplacedCopy(files);
-        else rollback(hadLive);
+        await cleanUpAfter(e, async () => {
+          // An open that answered "key lost" is kept and handed to every later one until it is closed.
+          await deps.closeLive();
+          // Neither key opens the old file once the new one is kept, so the new file is the only one
+          // worth keeping.
+          if (keyKept) discardReplacedCopy(files);
+          else rollback(moves);
+        });
         await deps.reopen().catch(() => undefined);
         throw e;
       }
       const verdict = await deps.verifyLive();
       if (verdict === "damaged") {
-        // With a replacement key kept the old file cannot be opened, so the new one stays whatever it is.
-        if (keyKept) discardReplacedCopy(files);
-        else {
+        const damaged = new Error("the restored database failed its integrity check");
+        await cleanUpAfter(damaged, async () => {
+          // With a replacement key kept the old file cannot be opened, so the new one stays whatever it is.
+          if (keyKept) return discardReplacedCopy(files);
           await deps.closeLive();
-          rollback(hadLive);
-          await deps.reopen().catch(() => undefined);
-        }
-        throw new Error("the restored database failed its integrity check");
+          rollback(moves);
+        });
+        if (!keyKept) await deps.reopen().catch(() => undefined);
+        throw damaged;
       }
       // With no verdict the old file stays beside the new one so the next first open checks again, unless
       // its key is gone: then no open can read it and a later put-back would only trade the new file for
