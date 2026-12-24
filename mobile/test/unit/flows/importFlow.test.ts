@@ -565,7 +565,7 @@ describe("import flow failures", () => {
     const { flow, busy, queued } = setup({ pending: fail });
     await flow.pick();
 
-    await expect(flow.processGone()).resolves.toBeUndefined();
+    await expect(flow.processGone(false)).resolves.toBeUndefined();
 
     expect(flow.active()).toBe(false);
     expect(busy.at(-1)).toBe(false);
@@ -610,7 +610,7 @@ describe("import flow failures", () => {
     });
     await flow.pick();
 
-    await flow.processGone();
+    await flow.processGone(false);
 
     expect(discarded).toEqual(["d"]);
     expect(flow.active()).toBe(false);
@@ -623,7 +623,7 @@ describe("import flow failures", () => {
     const { flow, queued } = setup({ pending: fail, discardPending: fail });
     await flow.pick();
 
-    await expect(flow.processGone()).resolves.toBeUndefined();
+    await expect(flow.processGone(false)).resolves.toBeUndefined();
 
     expect(flow.active()).toBe(false);
     expect(queued).toEqual([COPY.importFailed]);
@@ -631,18 +631,39 @@ describe("import flow failures", () => {
     onlyNamesLogged();
   });
 
-  it("says nothing when the page dies with no pending copy", async () => {
+  it("says nothing when the page dies before a copy was staged", async () => {
     const discarded: string[] = [];
-    const { flow, queued } = setup({
-      pending: async () => null,
-      discardPending: async () => void discarded.push("d"),
-    });
-    await flow.pick();
+    let choose: (file: SourceFile | null) => void = () => undefined;
+    const { flow, queued } = setup(
+      { pending: async () => null, discardPending: async () => void discarded.push("d") },
+      undefined,
+      undefined,
+      () =>
+        new Promise((resolve) => {
+          choose = resolve;
+        }),
+    );
+    const picking = flow.pick();
 
-    await flow.processGone();
+    await flow.processGone(false);
 
     expect(queued).toEqual([]);
     expect(discarded).toEqual([]);
+    choose(null);
+    await picking;
+  });
+
+  it("says once that a staged copy the store no longer gives failed when the page dies", async () => {
+    const discardPending = vi.fn(async () => undefined);
+    const { flow, queued, busy } = setup({ pending: async () => null, discardPending });
+    await flow.pick();
+
+    await flow.processGone(false);
+    await flow.processGone(false);
+
+    expect(queued).toEqual([COPY.importFailed]);
+    expect(discardPending).toHaveBeenCalledOnce();
+    expect(busy).toEqual([true, false]);
   });
 
   it("releases the cached file of a share queued behind an import when the page dies", async () => {
@@ -651,19 +672,19 @@ describe("import flow failures", () => {
     await flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" });
     expect(released).toEqual(["file:///cache/a.zip"]);
 
-    await flow.processGone();
+    await flow.processGone(false);
 
     expect(released).toEqual(["file:///cache/a.zip", "file:///cache/b.zip"]);
     expect(flow.active()).toBe(false);
     expect(busy.at(-1)).toBe(false);
-    expect(queued).toEqual([]);
+    expect(queued).toEqual([COPY.importFailed]);
   });
 
   it("releases nothing more when the page dies with no share queued", async () => {
     const { flow, released } = setup({ pending: async () => null });
     await flow.pick();
 
-    await flow.processGone();
+    await flow.processGone(false);
 
     expect(released).toEqual(["file:///cache/a.zip"]);
   });
@@ -672,7 +693,7 @@ describe("import flow failures", () => {
     const { flow, released, remounts } = setup({ pending: async () => null });
     await flow.pick();
     await flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" });
-    await flow.processGone();
+    await flow.processGone(false);
     const before = remounts();
 
     await flow.pick();
@@ -694,12 +715,12 @@ describe("import flow failures", () => {
     await flow.pick();
     await flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" });
 
-    await expect(flow.processGone()).resolves.toBeUndefined();
+    await expect(flow.processGone(false)).resolves.toBeUndefined();
 
     expect(released).toContain("file:///cache/b.zip");
     expect(flow.active()).toBe(false);
     expect(busy.at(-1)).toBe(false);
-    expect(queued).toEqual([]);
+    expect(queued).toEqual([COPY.importFailed]);
     expect(warn).toHaveBeenCalledTimes(1);
     onlyNamesLogged();
   });
@@ -865,29 +886,52 @@ describe("an import whose staged copy is gone", () => {
     expect(busy).toEqual([true, false]);
   });
 
-  it("leaves the next import alone when the page died meanwhile", async () => {
-    const { flow, queued, waiting, ended, finish } = await endingImport({
+  it("stays the running import when the page dies meanwhile, until it has ended", async () => {
+    const { flow, notified, queued, busy, ended, finish } = await endingImport({
       pending: async () => null,
     });
-    await flow.processGone();
-    await flow.pick();
+    await flow.processGone(false);
+    expect(flow.active()).toBe(true);
     finish();
     await ended;
-    await flow.copyGone(waiting);
-    expect(flow.active()).toBe(true);
+    expect(flow.active()).toBe(false);
+    expect(busy).toEqual([true, false]);
+    expect(notified).toEqual([COPY.importFailed]);
     expect(queued).toEqual([]);
+  });
+
+  it("is not told a second time while a dead page's import is being dropped", async () => {
+    let finish: () => void = () => undefined;
+    const discarding = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const { flow, notified, queued } = setup({
+      pending: async () => null,
+      discardPending: () => discarding,
+    });
+    await flow.pick();
+    const waiting = flow.waiting();
+    const gone = flow.processGone(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    if (waiting) await Promise.race([flow.copyGone(waiting), Promise.resolve()]);
+    finish();
+    await gone;
+    expect(waiting).not.toBeNull();
+    expect(notified).toEqual([]);
+    expect(queued).toEqual([COPY.importFailed]);
   });
 
   it("touches nothing of the import that came after the one it was asked about", async () => {
     const discardPending = vi.fn(async () => undefined);
-    const { flow, notified } = setup({ pending: async () => null, discardPending });
+    const { flow, notified } = setup({ discardPending });
     await flow.pick();
     const first = flow.waiting();
-    await flow.processGone();
+    await flow.fail();
     await flow.pick();
     if (first) await flow.copyGone(first);
     expect(first).not.toBeNull();
-    expect(notified).toEqual([]);
+    expect(notified).toEqual([COPY.importFailed]); // the first one's
     expect(discardPending).not.toHaveBeenCalled();
     expect(flow.active()).toBe(true);
   });
@@ -1253,7 +1297,7 @@ describe("one file shared twice", () => {
     await t.tick();
     await t.share("b.zip");
 
-    await t.flow.processGone();
+    await t.flow.processGone(false);
     expect(t.released).toEqual([]);
 
     held.open();

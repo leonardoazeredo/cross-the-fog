@@ -285,6 +285,66 @@ describe("an open connection that blocks the upgrade", () => {
   });
 });
 
+describe("an open that is slow, or never answers", () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    warn.mockRestore();
+  });
+
+  type Request = Record<"onsuccess" | "onerror" | "onblocked", () => void> & { result: unknown };
+  function opening() {
+    const close = vi.fn();
+    const transaction = vi.fn();
+    const req = { result: { close, transaction } } as unknown as Request;
+    const opened = vi.fn();
+    void openFogCache({ open: () => req } as unknown as IDBFactory, true).then(opened);
+    return { req, close, transaction, opened };
+  }
+
+  it("goes on without a cache after the limit, logged once by a fixed name", async () => {
+    const { opened, transaction } = opening();
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(opened).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(opened).toHaveBeenCalledOnce();
+    const cache = opened.mock.calls[0]?.[0];
+    await cache.putOnly(A, a);
+    expect(await cache.get(A)).toBeNull();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([["crossfog: fog cache not opened (timeout)"]]);
+  });
+
+  it("closes a late open and does nothing else with it", async () => {
+    const { req, close, transaction, opened } = opening();
+    await vi.advanceTimersByTimeAsync(10_000);
+    req.onsuccess();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).toHaveBeenCalledOnce();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(opened).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it.each(["onsuccess", "onerror", "onblocked"] as const)(
+    "takes %s just inside the limit and leaves no timer behind",
+    async (on) => {
+      const { req, close, opened } = opening();
+      await vi.advanceTimersByTimeAsync(9_999);
+      req[on]();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(opened).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("a store that fails after it opened", () => {
   type Handler = ((e?: unknown) => void) | null;
   interface StubTx {
