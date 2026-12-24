@@ -27,6 +27,7 @@ internal class WatchOutbox(
     private val syncDir: (File) -> Unit,
     private val deleteFile: (File) -> Boolean = File::delete,
     private val log: (String) -> Unit = {},
+    private val readFile: (File) -> ByteArray = File::readBytes,
 ) : ActivityOutbox {
     private val asideDir get() = File(dir, WatchLinkNames.ASIDE_DIR)
 
@@ -130,7 +131,7 @@ internal class WatchOutbox(
         id: String,
     ): ActivityOffer? =
         try {
-            (Messages.parse(file.readBytes()) as? ActivityOffer)?.takeIf { it.activityId == id }
+            (Messages.parse(readFile(file)) as? ActivityOffer)?.takeIf { it.activityId == id }
         } catch (e: Exception) {
             null
         }

@@ -27,6 +27,7 @@ internal class OutboxRoutes(
   private val ledger: ItemLedger,
   private val setAsides: SetAsideCounts,
   private val log: (String) -> Unit,
+  private val read: (String) -> ByteArray? = store::read,
   private val onDelivered: (routeId: String, revision: String) -> Unit,
 ) : PhoneRouteStore {
   /**
@@ -90,7 +91,7 @@ internal class OutboxRoutes(
         // page removes through discardUnreadableRoutes those still unreadable when it loads. Any other failure is
         // the key's, which hits every route alike, so it goes up and closes the session.
         val offer = try {
-          store.read(id)?.let { Frames.parseRouteOffer(it) }
+          read(id)?.let { Frames.parseRouteOffer(it) }
         } catch (e: UnreadableItemException) {
           null
         } catch (e: IOException) {
@@ -140,7 +141,7 @@ internal class OutboxRoutes(
       // already, and the queue offers whatever can still be read. A throw for a failed read would end as one
       // for a failed delete would.
       val current = try {
-        store.read(routeId)?.let { Frames.parseRouteOffer(it) }
+        read(routeId)?.let { Frames.parseRouteOffer(it) }
       } catch (e: UnreadableItemException) {
         null
       } catch (e: IOException) {
@@ -173,7 +174,7 @@ internal class OutboxRoutes(
     synchronized(store) {
       // Whatever keeps the copy from being read must not keep it in the queue.
       val revision = try {
-        store.read(id)?.let { Frames.parseRouteOffer(it) }?.takeIf { it.routeId == id }?.revision
+        read(id)?.let { Frames.parseRouteOffer(it) }?.takeIf { it.routeId == id }?.revision
       } catch (e: Exception) {
         null
       }
@@ -207,7 +208,7 @@ internal class OutboxRoutes(
       var current: String? = null
       try {
         current = try {
-          store.read(id)?.let { Frames.parseRouteOffer(it) }?.takeIf { it.routeId == id }?.revision
+          read(id)?.let { Frames.parseRouteOffer(it) }?.takeIf { it.routeId == id }?.revision
         } catch (e: UnreadableItemException) {
           null
         } catch (e: FrameException) {
