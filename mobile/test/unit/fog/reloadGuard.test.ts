@@ -31,9 +31,11 @@ it("stays suspended after the app restarts", async () => {
   expect(await guard2.beforeReload(A)).toBe("suspended");
 });
 
-it("a load clears the count", async () => {
+it("a load clears the count, its own only", async () => {
   await guard.beforeReload(A);
-  await guard.onLoaded();
+  await guard.onLoaded(B);
+  expect(fs.files.has("restoring.json")).toBe(true);
+  await guard.onLoaded(A);
   expect(await guard.beforeReload(A)).toBe("reload");
   expect(await guard.beforeReload(A)).toBe("reload");
 });

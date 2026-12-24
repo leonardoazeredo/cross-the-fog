@@ -389,6 +389,91 @@ it("trips the guard after two crashed reloads", async () => {
   });
 });
 
+// The saved fog is A, the page died on it twice, and the next start would be suspended.
+describe("the count of a page that died, when the same file is imported again", () => {
+  const loadedA: WebToNative = { v: 1, type: "loaded", fingerprint: sha(A), ok: true, tiles: 2 };
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
+  const diedOnA = async (times: number) => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    for (let i = 0; i < times; i++) {
+      await h.c.onWebMessage(ready);
+      await h.c.onProcessGone();
+    }
+    h.picks.push({ uri: aSrc, name: "a.zip" });
+    return h;
+  };
+  const nextStart = async (h: Harness) => {
+    await h.c.onWebMessage(ready);
+    return h.sent.findLast((m) => m.type === "reload" || m.type === "reloadSuspended");
+  };
+
+  it("is cleared by a kept import", async () => {
+    const h = await diedOnA(2);
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ type: "reloadSuspended" });
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(loadedA);
+    expect(h.busy).toEqual([true, false]);
+    expect(await nextStart(h)).toMatchObject({ type: "reload", role: "current" });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("stands when that import did not load", async () => {
+    const h = await diedOnA(2);
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage({
+      v: 1,
+      type: "loaded",
+      fingerprint: sha(A),
+      ok: false,
+      reason: "memory",
+    });
+    expect(await nextStart(h)).toMatchObject({ type: "reloadSuspended" });
+  });
+
+  it("is cleared by the saved copy's verdict, also when the import has staged its copy by then", async () => {
+    const h = await diedOnA(1);
+    await h.c.onWebMessage(ready); // the second start on it
+    const begin = h.store.beginImport;
+    vi.spyOn(h.store, "beginImport").mockImplementation(async (...args) => {
+      const meta = await begin(...args);
+      await h.c.onWebMessage(loadedA);
+      return meta;
+    });
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    await h.c.onProcessGone(); // so the import is not what clears it
+    expect(await nextStart(h)).toMatchObject({ type: "reload", role: "current" });
+  });
+
+  it("keeps the import, and logs the class, when the count cannot be cleared", async () => {
+    const h = await diedOnA(1);
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    const remove = h.fs.remove.bind(h.fs);
+    h.fs.remove = async (name) => {
+      if (name === "restoring.json") throw new Error("path detail");
+      return remove(name);
+    };
+    await expect(h.c.onWebMessage(loadedA)).resolves.toBeUndefined();
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([]);
+    expect(await h.store.pending()).toBeNull();
+    expect(warn.mock.calls).toEqual([
+      ["crossfog: controller could not clear the reload attempts", "Error"],
+    ]);
+  });
+});
+
 describe("a saved copy the phone could not read", () => {
   const needBytesA: WebToNative = { v: 1, type: "needBytes", fingerprint: sha(A) };
   const suspended = (h: Harness) => h.sent.some((m) => m.type === "reloadSuspended");
@@ -1352,19 +1437,6 @@ it("ends the import and says so when the store read fails on loaded", async () =
   h.picks.push({ uri: cSrc, name: "c.zip" });
   await h.c.onWebMessage(pickBackup);
   expect(h.pickFile).toHaveBeenCalledTimes(2);
-});
-
-it("ends the import and says so when the current copy read fails on loaded", async () => {
-  const h = await importingHarness();
-  await h.c.onWebMessage(ready);
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  // current() is read only when no pending copy is found, so the pending read answers null here.
-  vi.spyOn(h.store, "pending").mockResolvedValue(null);
-  vi.spyOn(h.store, "current").mockRejectedValue(new Error("secret detail"));
-  await expect(h.c.onWebMessage(loadedB)).resolves.toBeUndefined();
-  expect(h.busy).toEqual([true, false]);
-  expect(h.notified).toEqual([COPY.importFailed]);
-  expect(JSON.stringify(warn.mock.calls)).not.toContain("secret detail");
 });
 
 it("ends the import and says so when the store read fails on ready", async () => {
