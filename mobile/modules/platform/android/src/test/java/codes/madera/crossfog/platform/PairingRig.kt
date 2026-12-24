@@ -89,6 +89,20 @@ internal class TestClock : Clock {
   override fun nowMillis() = System.nanoTime() / 1_000_000 + ahead
 }
 
+/** The only client socket of these tests. Whatever broken code makes of an address, no test may reach out of this machine. */
+internal open class LoopbackSocket : Socket() {
+  override fun connect(endpoint: SocketAddress, timeout: Int) {
+    if (!(endpoint as InetSocketAddress).address.isLoopbackAddress) throw IOException("not a loopback address")
+    super.connect(endpoint, timeout)
+  }
+}
+
+/** A log line may hold a role and a class name, or be the driver's one fixed line of [fixed]. */
+internal fun assertClassesOnly(role: String, logged: List<String>, fixed: List<String> = emptyList()) {
+  val classOnly = Regex("($role|link (session|reader|writer)): [A-Z][A-Za-z]+")
+  assertEquals("log lines that say more than a class", emptyList<String>(), logged.filterNot { classOnly.matches(it) || it in fixed }.map { "a line" })
+}
+
 /** Listens on 127.0.0.1 and gives each connection to [serve], one after the other, until it is closed. */
 internal class Listener(private val serve: (Socket) -> Unit) : AutoCloseable {
   private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
@@ -214,16 +228,12 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
     }
   }
 
-  inner class HookedSocket : Socket() {
+  inner class HookedSocket : LoopbackSocket() {
     override fun connect(endpoint: SocketAddress, timeout: Int) {
       notUnderLock("connect")
       steps += "connect"
       connects += endpoint to timeout
-      onConnect {
-        // Whatever a broken pairing makes of an address, no test may reach out of this machine.
-        if (!(endpoint as InetSocketAddress).address.isLoopbackAddress) throw IOException("not a loopback address")
-        super.connect(endpoint, timeout)
-      }
+      onConnect { super.connect(endpoint, timeout) }
     }
 
     override fun getInputStream() = onStreams().let { super.getInputStream() }
@@ -359,8 +369,7 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
     calls.forEach { it.assertReportedOnce() }
     assertEquals("ran under the lock", emptyList<String>(), underLock.toList())
     assertEquals("open sockets", 0, sockets.count { !it.isClosed })
-    val classOnly = Regex("(pairing|link (session|reader|writer)): [A-Z][A-Za-z]+")
-    assertEquals("log lines that say more than a class", emptyList<String>(), logged.filterNot(classOnly::matches).map { "a line" })
+    assertClassesOnly("pairing", logged)
   }
 
   companion object {

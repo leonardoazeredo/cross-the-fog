@@ -64,6 +64,10 @@ internal enum class PairFailureKind(val code: String, val text: String) {
   FAILED("ERR_PAIR_FAILED", "the pairing failed"),
 }
 
+internal object MonotonicClock : Clock {
+  override fun nowMillis() = System.nanoTime() / 1_000_000
+}
+
 internal typealias NewPairingSession = (ByteStream, Identity, QrPayload, PinStore, Clock, LinkConfig, LinkEvents) -> SecureSession
 
 /**
@@ -291,10 +295,6 @@ internal class PhonePairing(
     }
 
     private fun note(t: Throwable) = log("pairing: ${t.javaClass.simpleName}")
-  }
-
-  private object MonotonicClock : Clock {
-    override fun nowMillis() = System.nanoTime() / 1_000_000
   }
 
   private companion object {
