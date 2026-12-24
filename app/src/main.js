@@ -387,7 +387,7 @@
   }
 
   // The History tab and Send to watch; the phone app's adapter feeds them through CrossfogPage.
-  const { panel: history, send: sendControl } = HistoryPanel.install({
+  const { panel: history, send: sendControl, linkStatus } = HistoryPanel.install({
     doc: document, map,
     getUnits: () => units,
     getRecord: () => route.routeRecord(),
@@ -672,11 +672,11 @@
       try { step(); } catch (e) { console.warn(`[fog] refresh step ${i} failed:`, e && e.name); }
     });
   }
-  // `history` is the History tab the adapter feeds; `routeStatus` and `linkStatus` carry the phone's answers to the Send button,
-  // `exportStatus` its answers to the Fog of World export.
+  // `history` is the History tab the adapter feeds; `routeStatus` and `linkStatus` carry the phone's answers to the Send button
+  // (`linkStatus` to the tab's pairing row too), `exportStatus` its answers to the Fog of World export.
   window.CrossfogPage = {
     fogMap, fogChanged, reveal: window.Reveal, history, lastImport: importStats,
-    routeStatus: sendControl.routeStatus, linkStatus: sendControl.linkStatus,
+    routeStatus: sendControl.routeStatus, linkStatus,
     exportStatus: fowExport.onStatus
   };
 })();

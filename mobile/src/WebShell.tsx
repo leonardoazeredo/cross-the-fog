@@ -184,6 +184,9 @@ function buildController(
     openAbout() {
       router.push("/about");
     },
+    openPairing() {
+      router.push("/pair");
+    },
     exitApp: BackHandler.exitApp,
     releaseSource,
     setBusy,
