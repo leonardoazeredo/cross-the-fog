@@ -483,8 +483,30 @@ class KeysTest {
     File(sqliteDir, "waiting.bin").writeBytes(blob)
     reads.mode = Reads.Mode.NO_KEY_ONCE
     reads.looks = 0
-    keys.stagingKey(listOf(sqliteDir))
+    val took = millisOf { keys.stagingKey(listOf(sqliteDir)) }
     assertEquals(2, reads.looks)
+    assertTrue("a pause between the looks, not $took ms", took >= 200)
+    assertTrue(opens(keys, blob))
+  }
+
+  private fun millisOf(block: () -> Unit): Long {
+    val start = System.nanoTime()
+    block()
+    return (System.nanoTime() - start) / 1_000_000
+  }
+
+  @Test
+  fun onTheMainThreadTheSecondLookComesWithoutAPause() {
+    val reads = Reads()
+    val keys = keysWith(reads)
+    val blob = sealedUnder(keys.stagingKey())
+    File(sqliteDir, "waiting.bin").writeBytes(blob)
+    reads.mode = Reads.Mode.NO_KEY_ONCE
+    reads.looks = 0
+    var took = 0L
+    InstrumentationRegistry.getInstrumentation().runOnMainSync { took = millisOf { keys.stagingKey(listOf(sqliteDir)) } }
+    assertEquals(2, reads.looks)
+    assertTrue("no pause, so not $took ms", took < 200)
     assertTrue(opens(keys, blob))
   }
 

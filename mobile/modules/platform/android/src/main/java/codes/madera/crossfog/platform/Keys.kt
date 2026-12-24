@@ -1,6 +1,7 @@
 package codes.madera.crossfog.platform
 
 import android.content.Context
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -171,12 +172,14 @@ class Keys(
    * Keystore that fails at both looks and works again right after still loses those items.
    *
    * The pause holds the lock, so every other call on a key waits for it, and so do the callers of a store or a link
-   * that is being made with this key. The module calls this on Expo's queue; do not call it on the main thread.
+   * that is being made with this key. On the main thread there is no pause, only the second look; the module's own
+   * calls run on Expo's queue and `Dispatchers.IO`, never there.
    */
   fun stagingKey(sealedDirs: List<File> = emptyList()): SecretKey = synchronized(LOCK) {
     findOrMakeStagingKey(
       read = { look(STAGING_ALIAS) },
       itemsWait = { sealedDirs.any { dir -> dir.listFiles().orEmpty().any { it.name.endsWith(".bin") } } },
+      pause = { if (!Looper.getMainLooper().isCurrentThread) Thread.sleep(KEYSTORE_RETRY_PAUSE_MS) },
     ) { itemsLost ->
       if (itemsLost) Log.w(TAG, "staging alias was missing; items staged before it cannot be read")
       generateKey(STAGING_ALIAS)
@@ -299,7 +302,7 @@ internal fun presenceOf(file: Boolean, read: () -> SecretKey?): KeyState {
 internal fun findOrMakeStagingKey(
   read: () -> SecretKey?,
   itemsWait: () -> Boolean,
-  pause: () -> Unit = { Thread.sleep(KEYSTORE_RETRY_PAUSE_MS) },
+  pause: () -> Unit,
   make: (itemsLost: Boolean) -> SecretKey,
 ): SecretKey {
   read()?.let { return it }
