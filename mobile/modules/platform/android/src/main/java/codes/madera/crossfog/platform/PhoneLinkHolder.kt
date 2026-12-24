@@ -16,7 +16,7 @@ internal class PhoneLinkHolder(private val log: (String) -> Unit) {
   // Its own lock: a module registering or leaving must not wait while a link is being made.
   private val receivers = mutableListOf<LinkEmit>()
 
-  /** The link, made by [make] on the first call. [make] must hold on to nothing of the module calling. */
+  /** The link, made by the [make] of the first call that succeeds. [make] must hold on to nothing of the module calling. */
   @Synchronized
   fun link(make: (LinkEmit) -> PhoneLink): PhoneLink = link ?: make(::emit).also { link = it }
 

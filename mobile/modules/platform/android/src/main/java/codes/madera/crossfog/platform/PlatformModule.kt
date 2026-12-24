@@ -28,11 +28,12 @@ class PlatformModule : Module() {
   private val outbox by lazy { processStagingStores.forDir(outboxDir, StoreKind.OUTBOX, { stagingKey }, ::fsyncDirectory) }
 
   // What this module hears of the process's one PhoneLink, while it is the newest. An event sent with no
-  // page is lost. The stores make good activityStaged and linkStatus when the page starts, but nothing
-  // repeats routeSaved or routeSetAside.
+  // page is lost. The stores make good activityStaged when the app's JS starts and linkStatus at each page load, but
+  // nothing repeats routeSaved or routeSetAside.
   private val receiver: LinkEmit = { name, payload -> sendEvent(name, payload) }
 
-  // A getter, so it is made inside the block of the call that uses it and a failure keeps that call's code.
+  // A getter, so it is made inside the call that uses it. Every one that does makes it in `coded`, so a
+  // failure to make it is answered like any other staging failure.
   private val link: PhoneLink
     get() = processPhoneLink.link { emit ->
       PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, KeystoreIdentity::exists, log, emit)
@@ -46,7 +47,7 @@ class PlatformModule : Module() {
 
     Events("activityStaged", "linkStatus", "routeSaved", "routeSetAside")
 
-    // Nothing is made here: a throw would stop the modules after this one from being created.
+    // Nothing is made here: a throw would keep the modules after this one from getting their OnCreate.
     OnCreate { processPhoneLink.register(receiver) }
 
     OnDestroy { processPhoneLink.unregister(receiver) }
@@ -129,8 +130,8 @@ class PlatformModule : Module() {
     // count the page would never learn it exists.
     AsyncFunction("unreadableActivities") { unreadableActivitiesCall(log, stagingDir) { staging } }
 
-    // Removes the outbox routes that can never be opened (sealed before a lost staging alias) and
-    // returns how many it removed, so the page can tell the user to send them again.
+    // Removes the outbox routes that cannot be opened (sealed before a lost staging alias, say) or that cannot be
+    // read or looked up now, and returns how many it removed, so the page can tell the user to send them again.
     AsyncFunction("discardUnreadableRoutes") { discardUnreadableRoutesCall(log) { outbox } }
 
     AsyncFunction("readActivity") { id: String ->

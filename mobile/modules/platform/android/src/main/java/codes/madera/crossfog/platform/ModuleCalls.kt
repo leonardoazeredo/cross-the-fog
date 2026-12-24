@@ -3,35 +3,39 @@ package codes.madera.crossfog.platform
 import expo.modules.kotlin.exception.CodedException
 import java.io.File
 
-// The bodies of the module's link and staging calls that have a code of their own to give. They are outside
-// PlatformModule, and take the log as an argument, so that JVM tests see which code a failure gets.
+// The module's link status, pairing and listing calls, and the wrappers that give a failure its code. They are outside
+// PlatformModule, and take the log as an argument, so that a JVM test sees which code a failure gets.
 
-internal fun statusCall(log: (String) -> Unit, state: () -> LinkState): Map<String, Any?> {
+internal fun statusCall(log: (String) -> Unit, state: () -> LinkState): Map<String, Any?> = coded(log) {
   val status = state().status()
-  return mapOf("paired" to status.paired, "reachable" to status.reachable)
+  mapOf("paired" to status.paired, "reachable" to status.reachable)
 }
 
-internal fun pairWatchCall(log: (String) -> Unit, state: () -> LinkState, qr: String) =
-  pairCall { state().pair(qr) }
+// Only the making of the link is a staging call: an IOException of the pairing itself is the transport's, and in
+// `coded` it would read as a storage failure.
+internal fun pairWatchCall(log: (String) -> Unit, state: () -> LinkState, qr: String) {
+  val made = coded(log) { state() }
+  pairCall { made.pair(qr) }
+}
 
 internal fun pendingActivitiesCall(log: (String) -> Unit, dir: File, store: () -> StagingStore): List<Map<String, Any?>> =
-  readStagedActivities(dir, store).readable.map { it.summary() }
+  coded(log) { readStagedActivities(dir, store).readable.map { it.summary() } }
 
 internal fun unreadableActivitiesCall(log: (String) -> Unit, dir: File, store: () -> StagingStore): Int {
-  val unreadable = readStagedActivities(dir, store).unreadable
+  val unreadable = coded(log) { readStagedActivities(dir, store).unreadable }
   // Fixed text: nothing of an item reaches the log.
   if (unreadable > 0) log("staged items that cannot be read: $unreadable")
   return unreadable
 }
 
 internal fun discardUnreadableRoutesCall(log: (String) -> Unit, store: () -> StagingStore): Int {
-  val removed = discardUnreadableRoutes(store, log)
+  val removed = coded(log) { discardUnreadableRoutes(store, log) }
   // Fixed text: nothing of a route reaches the log.
-  if (removed > 0) log("outbox routes that could not be opened were removed: $removed")
+  if (removed > 0) log("outbox routes that could not be read were removed: $removed")
   return removed
 }
 
-internal inline fun <T> pairCall(block: () -> T): T =
+private inline fun <T> pairCall(block: () -> T): T =
   try {
     block()
   } catch (e: Exception) {
