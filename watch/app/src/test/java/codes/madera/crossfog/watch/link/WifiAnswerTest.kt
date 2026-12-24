@@ -1,23 +1,41 @@
 package codes.madera.crossfog.watch.link
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /** What one request for Wi-Fi comes to, as Android tells it. The addresses are from the ranges for documentation. */
 class WifiAnswerTest {
     private val losses = AtomicInteger()
-    private val answer = WifiAnswer<String>(20_000) { losses.incrementAndGet() }
+
+    /** An hour, so that no wait ends by itself within the time a test gives it. */
+    private val answer = WifiAnswer<String>(3_600_000) { losses.incrementAndGet() }
 
     private fun ip(text: String): InetAddress = InetAddress.getByName(text)
 
     private val own = ip("192.0.2.7")
     private val other = ip("192.0.2.8")
+
+    /** Waits on a thread of its own, and is there once it does. */
+    private inner class Waiter(
+        private val on: WifiAnswer<String> = answer,
+    ) {
+        private val got = arrayOf<Any?>("nothing yet")
+        private val thread = thread(isDaemon = true) { got[0] = on.await()?.let { it.network to it.address } }
+
+        fun awaitWaiting() = apply { eventually("the wait") { thread.state == Thread.State.TIMED_WAITING } }
+
+        fun assertGets(what: Pair<String, InetAddress>?) {
+            thread.join(20_000)
+            assertFalse("the wait goes on", thread.isAlive)
+            assertEquals(what, got[0])
+        }
+    }
 
     private fun given() {
         answer.addressesAre("home", listOf(own))
@@ -33,18 +51,11 @@ class WifiAnswerTest {
     }
 
     @Test
-    fun aNetworkWithNoSuchAddressIsWaitedOn() {
+    fun aNetworkWithNoSuchAddressIsWaitedOnUntilItHasOne() {
         answer.addressesAre("home", listOf(ip("fe80::7")))
-        val waiting = CountDownLatch(1)
-        val later =
-            thread {
-                waiting.within("the wait")
-                answer.addressesAre("home", listOf(ip("fe80::7"), own))
-            }
-        waiting.countDown()
-        val got = answer.await()!!
-        assertEquals("home" to own, got.network to got.address)
-        later.join()
+        val waiter = Waiter().awaitWaiting()
+        answer.addressesAre("home", listOf(ip("fe80::7"), own))
+        waiter.assertGets("home" to own)
         assertEquals("nothing was given before", 0, losses.get())
     }
 
@@ -53,31 +64,28 @@ class WifiAnswerTest {
     fun theWaitForAnAddressHasALimitToo() {
         val short = WifiAnswer<String>(30) { losses.incrementAndGet() }
         short.addressesAre("home", emptyList())
-        val got = arrayOf<Any?>("nothing yet")
-        thread(isDaemon = true) { got[0] = short.await() }.join(20_000)
-        assertNull("the wait goes on", got[0])
+        Waiter(short).assertGets(null)
     }
 
+    /** It is waited for again, and the wait gets the next one. */
     @Test
     fun aNetworkThatIsGoneBeforeTheWaitIsNotGiven() {
         answer.addressesAre("home", listOf(own))
         answer.lost("home")
-        answer.cancel()
-        assertNull(answer.await())
-        assertEquals(0, losses.get())
+        val waiter = Waiter().awaitWaiting()
+        answer.addressesAre("work", listOf(other))
+        waiter.assertGets("work" to other)
+        assertEquals("nothing was given before", 0, losses.get())
     }
 
     /** As when Android found none, too: it says so by a cancel. */
     @Test
     fun aCancelEndsTheWaitAndOneThatBeginsLater() {
-        val got = arrayOf<Any?>("nothing yet")
-        val waiter = thread(isDaemon = true) { got[0] = answer.await() }
-        eventually("the wait") { waiter.state == Thread.State.TIMED_WAITING }
+        val waiter = Waiter().awaitWaiting()
         answer.cancel()
-        waiter.join(20_000)
-        assertNull(got[0])
+        waiter.assertGets(null)
         answer.addressesAre("home", listOf(own))
-        assertNull("one that comes later is nobody's", answer.await())
+        Waiter().assertGets(null)
     }
 
     private fun assertLostOnce(change: () -> Unit) {

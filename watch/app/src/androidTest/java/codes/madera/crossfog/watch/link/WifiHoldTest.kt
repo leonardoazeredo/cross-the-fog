@@ -18,7 +18,7 @@ class WifiHoldTest {
     private val losses = AtomicInteger()
 
     @Test
-    fun itGivesTheWatchsOwnAddressOnWifiAndIsGivenBackOnce() {
+    fun itGivesTheWatchsOwnAddressOnWifiAndNothingAfterItsRelease() {
         val wifi = WifiHold(manager, LIMIT_MS) { losses.incrementAndGet() }
         try {
             val got = wifi.awaitNetwork()
