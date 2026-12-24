@@ -423,6 +423,10 @@ async function grid(
     (plan) => restore(before, restored.now, plan).then(ran),
     BUDGET,
     async (during, budgetLeft) => {
+      const { told, waiting }: PhoneState = JSON.parse(during.end);
+      if (budgetLeft === BUDGET && told === "done" && restored.now === FINE && waiting.length > 0) {
+        note("a walk stays waiting after a restore that worked", "restore: nothing");
+      }
       for (const [phone, how] of leftBy(during)) {
         if ((explored.get(phone) ?? -1) >= budgetLeft) continue;
         explored.set(phone, budgetLeft);

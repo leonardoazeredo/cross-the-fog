@@ -811,6 +811,7 @@ describe("database replacer", () => {
       const deps = target.replacerDeps();
       const reopen: ReplaceDeps["reopen"] = async (swappedIn) => {
         if (swappedIn) throw new Error("does not open");
+        expect(target.files.exists(`${LIVE_DB}-wal`)).toBe(false);
         await deps.reopen();
       };
       await expect(
@@ -929,6 +930,24 @@ describe("database replacer", () => {
         recoverInterruptedReplace(target.files);
         await deps.reopen();
         expect(await ids(target)).toEqual([OLD]);
+      });
+
+      it("when the old file cannot be moved back and no look finds it any more", async () => {
+        const deps = target.replacerDeps();
+        const { opens, reopen } = counted(deps, true);
+        const files = {
+          ...target.files,
+          exists: (name: string) => name !== REPLACED_DB && target.files.exists(name),
+          move(from: string, to: string) {
+            if (from === REPLACED_DB) throw busy;
+            target.files.move(from, to);
+          },
+        };
+        const error = await failure({ ...deps, files, reopen }, await openedBackup());
+        expect(error).toEqual(new Error("does not open"));
+        // An open here would make an empty history.
+        expect(opens.count).toBe(1);
+        expect(warn.mock.calls).toEqual([["crossfog: restore clean-up", "Error"]]);
       });
 
       it.each([
@@ -1272,6 +1291,68 @@ describe("interrupted swap recovery", () => {
     putBackReplacedCopy(target.files);
     expect(readFileSync(target.files.pathOf(LIVE_DB), "utf8")).toBe("old");
     expect(target.files.exists(REPLACED_DB)).toBe(false);
+  });
+
+  const wal = (name: string) => `${name}-wal`;
+  const write = (name: string, contents: string) =>
+    writeFileSync(target.files.pathOf(name), contents);
+  const read = (name: string) =>
+    target.files.exists(name) ? readFileSync(target.files.pathOf(name), "utf8") : null;
+
+  it("leaves a log at the live name to the file that comes back, whatever is at the other", () => {
+    target.files.remove(LIVE_DB);
+    write(REPLACED_DB, "old");
+    write(wal(LIVE_DB), "its rows");
+    write(wal(REPLACED_DB), "of no file");
+    recoverInterruptedReplace(target.files);
+    expect(read(LIVE_DB)).toBe("old");
+    expect(read(wal(LIVE_DB))).toBe("its rows");
+  });
+
+  it("takes no log to a live file that no look finds", () => {
+    write(REPLACED_DB, "old");
+    write(wal(REPLACED_DB), "its rows");
+    const files = {
+      ...target.files,
+      exists: (name: string) => name !== LIVE_DB && target.files.exists(name),
+    };
+    expect(() => recoverInterruptedReplace(files)).toThrow("already exists");
+    expect(read(wal(LIVE_DB))).toBeNull();
+    expect(read(wal(REPLACED_DB))).toBe("its rows");
+  });
+
+  it.each([
+    ["the live file", LIVE_DB, putBackReplacedCopy],
+    ["the replaced copy", REPLACED_DB, discardReplacedCopy],
+    ["a half-built file", RESTORING_DB, recoverInterruptedReplace],
+  ])("deletes the logs of %s before the file, so none is left for another one", (_, name, run) => {
+    write(REPLACED_DB, "old");
+    write(name, "goes");
+    write(wal(name), "rows");
+    write(`${name}-shm`, "index");
+    const files = {
+      ...target.files,
+      remove(file: string) {
+        if (file === name) throw new Error("killed here");
+        target.files.remove(file);
+      },
+    };
+    expect(() => run(files)).toThrow("killed here");
+    expect(read(name)).toBe("goes");
+    expect([read(wal(name)), read(`${name}-shm`)]).toEqual([null, null]);
+  });
+
+  it("says so when the copy does not come back and no look finds it any more", () => {
+    write(REPLACED_DB, "old");
+    let looks = 0;
+    const files = {
+      ...target.files,
+      exists: (name: string) => (name === REPLACED_DB ? looks++ === 0 : target.files.exists(name)),
+      move() {
+        throw new Error("cannot move");
+      },
+    };
+    expect(() => putBackReplacedCopy(files)).toThrow("not back");
   });
 
   it("refuses to put back a copy that no look finds, and leaves the live file alone", () => {
