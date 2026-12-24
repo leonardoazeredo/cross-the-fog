@@ -1979,6 +1979,98 @@ it("ends the import when the copy cannot be sent to the page", async () => {
   warn.mockRestore();
 });
 
+describe("a page that asks for a copy the store no longer has", () => {
+  const ASKED = ["crossfog: controller the page asked for a copy the store no longer has"];
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
+  it("ends the import as failed, once, and logs it", async () => {
+    const h = await savedThenImportingB();
+    h.fs.files.set("pending.json", new TextEncoder().encode("{"));
+
+    await h.c.onWebMessage(needBytesB);
+    expect(h.busy).toEqual([true, false]);
+    await h.c.onWebMessage(needBytesB);
+    await h.c.onWebMessage(ready);
+
+    expect(warn.mock.calls[0]).toEqual(ASKED);
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([COPY.importFailed]);
+    expect((await h.store.current())?.sha256).toBe(sha(A));
+    expect(await h.store.recover()).toEqual({ discardedPending: false });
+  });
+
+  it("takes the share queued behind it", async () => {
+    const h = await importingWithShareQueued(true);
+    h.fs.files.delete("pending.json");
+    await h.c.onWebMessage(needBytesB);
+    expect(h.busy).toEqual([true, false, true]);
+    expect((await h.store.pending())?.sha256).toBe(sha(C));
+  });
+
+  it("says and ends nothing when the request was stopped during the read", async () => {
+    const h = await savedThenImportingB();
+    const gate = holdNextRead(h);
+    const asking = h.c.onWebMessage(needBytesB);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    h.fs.files.delete("pending.json");
+    await h.c.onWebMessage({ v: 1, type: "retryReload" });
+    gate.resolve();
+    await asking;
+    expect(warn).not.toHaveBeenCalled();
+    expect(h.busy).toEqual([true]);
+    expect(h.notified).toEqual([]);
+  });
+
+  it("only logs it for the saved copy, and leaves an import that waits on another copy alone", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    // A `ready` whose read began before the staging serves the saved copy after the import has begun to wait.
+    const read = deferred<null>();
+    vi.spyOn(h.store, "pending").mockReturnValueOnce(read.promise);
+    const readying = h.c.onWebMessage(ready);
+    await vi.waitFor(() => expect(h.store.pending).toHaveBeenCalled());
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup);
+    read.resolve(null);
+    await readying;
+    expect(h.sent.at(-1)).toMatchObject({ role: "current", fingerprint: sha(A) });
+    vi.spyOn(h.store, "current").mockResolvedValueOnce(null);
+
+    await h.c.onWebMessage({ v: 1, type: "needBytes", fingerprint: sha(A) });
+
+    expect(warn.mock.calls).toEqual([ASKED]);
+    expect(h.busy).toEqual([true]);
+    expect((await h.store.pending())?.sha256).toBe(sha(B));
+  });
+
+  it("clears nothing while a restore runs", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    const question = deferred<boolean>();
+    h.confirmReplace.mockReturnValueOnce(question.promise);
+    const sharing = h.c.onIncoming({ uri: bSrc, name: "b.zip" });
+    await vi.waitFor(() => expect(h.confirmReplace).toHaveBeenCalled());
+    const restoring = deferred<boolean>();
+    h.flows.restore.mockReturnValueOnce(restoring.promise);
+    const running = h.c.onWebMessage({ v: 1, type: "restore" });
+    question.resolve(true);
+    await sharing;
+    await h.c.onWebMessage(ready);
+    await h.store.beginImport({ uri: cSrc, name: "c.zip" }, "picker"); // the restore stages over the import's copy
+    await h.c.onWebMessage(needBytesB);
+    expect(warn.mock.calls).toEqual([ASKED]);
+    expect((await h.store.pending())?.sha256).toBe(sha(C));
+    restoring.resolve(true);
+    await running;
+  });
+});
+
 it("leaves the import alone when a stream a reload stopped fails", async () => {
   const h = await savedThenImportingB();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
