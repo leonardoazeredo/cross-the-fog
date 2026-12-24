@@ -59,4 +59,7 @@ internal interface AddressStore {
     fun get(): InetSocketAddress?
 
     fun put(address: InetSocketAddress)
+
+    /** One that is not there is no error. */
+    fun clear()
 }
