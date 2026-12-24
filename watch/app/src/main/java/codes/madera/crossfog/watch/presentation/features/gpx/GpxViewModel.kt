@@ -1224,7 +1224,6 @@ class GpxViewModel internal constructor(
         }
 
         val bytes = renameGpxXmlTitle(sourceFile.readText(), normalizedTitle)
-        // A rename that keeps the file name deletes the file before the new one is in place.
         return unqueuedWalks.renaming(
             fileName = sourceFile.name,
             newFileName = targetFileName,

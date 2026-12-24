@@ -160,9 +160,9 @@ class UnqueuedWalksTest {
         walks.put(walk("a.gpx", save("a.gpx", "old title"), ID_A))
         val box = outbox()
         walks.whileRenaming("a.gpx") {
-            File(gpxDir, "a.gpx").delete()
+            val gpx = save("a.gpx", "new title")
             walks.retry { box }
-            walks.renamed("a.gpx", "a.gpx", save("a.gpx", "new title"))
+            walks.renamed("a.gpx", "a.gpx", gpx)
         }
         walks.retry { box }
         assertEquals(ID_A, box.next()!!.activityId)
@@ -252,9 +252,8 @@ class UnqueuedWalksTest {
                 newFileName = "a.gpx",
                 gpx = "new title".toByteArray(),
                 write = {
-                    File(gpxDir, "a.gpx").delete()
-                    walks.retry { box }
                     save("a.gpx", "new title")
+                    walks.retry { box }
                 },
             ) {}
             walks.retry { box }
