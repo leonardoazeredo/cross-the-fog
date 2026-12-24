@@ -2,6 +2,7 @@ package codes.madera.crossfog.platform
 
 import androidx.camera.core.CameraState
 import androidx.camera.core.CameraState.ERROR_CAMERA_DISABLED
+import androidx.camera.core.CameraState.ERROR_CAMERA_FATAL_ERROR
 import androidx.camera.core.CameraState.ERROR_CAMERA_IN_USE
 import androidx.camera.core.CameraState.ERROR_OTHER_RECOVERABLE_ERROR
 import androidx.camera.core.CameraState.Type
@@ -230,6 +231,18 @@ class ScanSessionTest {
       told(Step(100, PENDING_OPEN, ERROR_CAMERA_IN_USE), Step(500, CLOSING, ERROR_CAMERA_DISABLED)),
     )
     assertEquals(listOf("camera: error 5", "failed at 9000"), told(Step(400, OPEN), Step(9_000, CLOSED, ERROR_CAMERA_DISABLED)))
+  }
+
+  /** CameraX tells an error with OPENING only when it tries again. */
+  @Test
+  fun aCriticalErrorOfACameraThatIsStillOpeningLeavesTheRestOfTheTime() {
+    val failedTry = Step(300, OPENING, ERROR_CAMERA_FATAL_ERROR)
+    assertEquals(emptyList<String>(), told(Step(100, OPENING), failedTry, Step(900, OPENING), Step(1_200, OPEN)))
+    assertEquals(listOf("camera: not open in time, error 6", "failed at 10000"), told(Step(100, OPENING), failedTry))
+    assertEquals(
+      listOf("camera: error 6", "failed at 800"),
+      told(Step(100, OPENING), failedTry, Step(800, CLOSING, ERROR_CAMERA_FATAL_ERROR)),
+    )
   }
 
   @Test
