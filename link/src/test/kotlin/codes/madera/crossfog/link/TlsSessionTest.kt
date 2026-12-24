@@ -240,4 +240,16 @@ class TlsSessionTest {
     assertThrows(java.io.IOException::class.java) { n.phone.session.write(byteArrayOf(1)) }
     assertEquals(writes, n.phone.out.writes)
   }
+
+  @Test
+  fun aCloseWhoseCloseNotifyThrowsStillClosesTheTransport() {
+    for (thrown in listOf(java.io.IOException("gone"), OutOfMemoryError("secret"))) {
+      val n = NormalRig()
+      n.rig.run()
+      n.phone.out.onWrite = { throw thrown }
+      n.phone.session.close()
+      assertTrue("${thrown.javaClass}", n.phone.out.closed)
+      assertThrows(java.io.IOException::class.java) { n.phone.session.write(byteArrayOf(1)) }
+    }
+  }
 }

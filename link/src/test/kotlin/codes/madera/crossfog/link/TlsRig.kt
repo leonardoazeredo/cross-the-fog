@@ -9,8 +9,12 @@ class QueueStream : ByteStream {
   var closed = false
   var writes = 0
 
+  /** Runs ahead of each write: a throw stands in for one that failed. */
+  var onWrite: () -> Unit = {}
+
   override fun write(bytes: ByteArray) {
     check(!closed) { "closed" }
+    onWrite()
     writes++
     queue.addLast(bytes.copyOf())
   }

@@ -116,22 +116,29 @@ class TlsSession(
     }
   }
 
-  /** Sends close_notify, then closes the transport. */
+  /**
+   * Sends close_notify, then closes the transport. The transport is closed, and this session over, whatever the
+   * close_notify throws, an `Error` too: that close is how the caller's side hears that the session ended. What
+   * the transport's own close throws goes out. The listener is not called.
+   */
   override fun close() {
     if (!ended && !closeSent) {
       closeSent = true
       try {
         engine.closeOutbound()
-        wrap(ByteBuffer.allocate(0))
-      } catch (e: Exception) {
-        // the transport may already be gone; the close below is what matters
+        seal(ByteBuffer.allocate(0))
+      } catch (t: Throwable) {
+        // the transport may already be gone, or memory with it; the close below is what matters
       }
     }
     ended = true
     raw.close()
   }
 
-  private fun wrap(src: ByteBuffer): SSLEngineResult {
+  private fun wrap(src: ByteBuffer): SSLEngineResult = seal(src).also { noteHandshake(it) }
+
+  /** One wrap whose bytes go to the transport and nothing else: it neither makes the session secure nor calls the listener, so a session on its way out can use it. */
+  private fun seal(src: ByteBuffer): SSLEngineResult {
     while (true) {
       netOut.clear()
       val r = engine.wrap(src, netOut)
@@ -145,7 +152,6 @@ class TlsSession(
         netOut.get(out)
         raw.write(out)
       }
-      noteHandshake(r)
       return r
     }
   }

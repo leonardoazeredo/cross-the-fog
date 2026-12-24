@@ -573,6 +573,19 @@ class SessionDriverTest {
   }
 
   @Test
+  fun aCloseNotifyThatRunsOutOfMemoryDoesNotHoldBackTheEnd() {
+    DriverPair().start().use { p ->
+      p.awaitReady()
+      p.phone.awaitBlockedRead()
+      p.onPhoneRecord = { throw OutOfMemoryError("secret") }
+      p.phone.driver.close()
+      assertEquals(CloseReason.LOCAL, p.phone.end(onlyThis = true))
+      assertTrue(p.phone.logged.isEmpty())
+      assertEquals("no close_notify came", CloseReason.TLS_TRUNCATED, p.watch.end())
+    }
+  }
+
+  @Test
   fun aLogAndAStreamCloseThatThrowDoNotStopTheEnd() {
     val p = DriverPair()
     p.phone.onLog = { throw OutOfMemoryError("secret") }
