@@ -396,8 +396,8 @@ describe("a saved copy the phone could not read", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   });
   afterEach(() => warn.mockRestore());
-  const started = async () => {
-    const h = createHarness();
+  const started = async (opts?: { chunkBytes: number }) => {
+    const h = createHarness(opts);
     await saveToStore(h.store, aSrc, "a.zip");
     await h.c.start();
     return h;
@@ -420,23 +420,29 @@ describe("a saved copy the phone could not read", () => {
     h.fs.readBytes = unreadable;
   };
 
-  it.each<[string, (h: Harness) => void]>([
-    ["the file cannot be read", noRead],
-    ["the file is missing", (h) => h.fs.files.delete(`${sha(A)}.zip`)],
+  const NOT_SENT = ["crossfog: controller could not send the saved fog to the page", "Error"];
+  it.each<[string, (h: Harness) => void, string[]]>([
+    ["the file cannot be read", noRead, NOT_SENT],
+    ["the file is missing", (h) => h.fs.files.delete(`${sha(A)}.zip`), NOT_SENT],
     [
       "its pointer cannot be read",
       (h) => {
         h.fs.list = unreadable;
       },
+      ["crossfog: controller could not read the saved fog for the page", "Error"],
     ],
-    ["its pointer is gone", (h) => h.fs.files.delete("current-000001.json")],
-  ])("does not count towards the guard when %s", async (_w, damage) => {
+    [
+      "its pointer is gone",
+      (h) => h.fs.files.delete("current-000001.json"),
+      ["crossfog: controller the page asked for a copy the store no longer has"],
+    ],
+  ])("does not count towards the guard when %s", async (_w, damage, line) => {
     const h = await started();
     for (let i = 0; i < 4; i++) await failedStart(h, damage);
     expect(h.sent.filter((m) => m.type === "reload")).toHaveLength(4);
     expect(suspended(h)).toBe(false);
     expect(h.fs.files.has("restoring.json")).toBe(false);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain("path detail");
+    expect(warn.mock.calls).toEqual(Array(8).fill(line)); // four starts that ask twice each
   });
 
   it("keeps a dead page's count when the same file, imported next, cannot be read", async () => {
@@ -461,7 +467,23 @@ describe("a saved copy the phone could not read", () => {
     expect(suspended(h)).toBe(true);
   });
 
-  it("still counts a start whose page got some of the copy", async () => {
+  it("still counts a start whose page got a part of the copy before the sending failed", async () => {
+    const h = await started({ chunkBytes: 1 });
+    const push = h.sent.push.bind(h.sent);
+    h.sent.push = (msg) => {
+      if (msg.type === "chunk" && msg.index === 1) throw new Error("path detail");
+      return push(msg);
+    };
+    for (let i = 0; i < 2; i++) {
+      await h.c.onWebMessage(ready);
+      await h.c.onWebMessage(needBytesA);
+    }
+    expect(h.sent.flatMap((m) => (m.type === "chunk" ? [m.index] : []))).toEqual([0, 0]);
+    await h.c.onWebMessage(ready);
+    expect(suspended(h)).toBe(true);
+  });
+
+  it("still counts a start whose page got the whole copy and asked again in vain", async () => {
     const h = await started();
     for (let i = 0; i < 2; i++) {
       await h.c.onWebMessage(ready);
@@ -499,11 +521,10 @@ describe("a saved copy the phone could not read", () => {
     h.fs.readBytes = unreadable;
     h.fs.remove = unreadable;
     await expect(h.c.onWebMessage(needBytesA)).resolves.toBeUndefined();
-    expect(warn.mock.calls).toContainEqual([
-      "crossfog: controller could not take back a reload attempt",
-      "Error",
+    expect(warn.mock.calls).toEqual([
+      NOT_SENT,
+      ["crossfog: controller could not take back a reload attempt", "Error"],
     ]);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain("path detail");
   });
 });
 
@@ -1415,6 +1436,37 @@ it("still runs the flows' ready, and sends no verdict, when the store read fails
   await h.c.onWebMessage(ready);
   expect(h.flows.ready).toHaveBeenCalledTimes(1);
   expect(h.sent.filter((m) => m.type === "none" || m.type === "reload")).toEqual([]);
+});
+
+it("says once that an import failed when a ready's read fails while the dead page's copy is dropped", async () => {
+  const h = await importingHarness();
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const read = deferred<never>();
+  vi.spyOn(h.store, "pending").mockImplementationOnce(() => read.promise);
+  const readying = h.c.onWebMessage(ready);
+  await vi.waitFor(() => expect(h.store.pending).toHaveBeenCalled());
+  const drop = deferred<void>();
+  const discard = h.store.discardPending;
+  vi.spyOn(h.store, "discardPending").mockImplementationOnce(async () => {
+    await drop.promise;
+    await discard();
+  });
+  const gone = h.c.onProcessGone();
+  await vi.waitFor(() => expect(h.store.discardPending).toHaveBeenCalled());
+  read.reject(new Error("x"));
+  await readying;
+  drop.resolve();
+  await gone;
+  h.sent.length = 0;
+  await h.c.onWebMessage(ready);
+
+  expect(h.notified).toEqual([]);
+  expect(h.sent).toEqual([
+    { v: 1, type: "none" },
+    { v: 1, type: "notice", text: COPY.importFailed },
+  ]);
+  expect(h.busy).toEqual([true, false]);
+  vi.restoreAllMocks();
 });
 
 describe("a ready that finds no pending copy", () => {
