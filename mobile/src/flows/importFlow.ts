@@ -65,9 +65,10 @@ export interface ImportFlow {
    * The page died: an import that waits for its verdict is abandoned, and a share queued behind it is dropped. One whose
    * file is still being picked or copied goes on, since the page never had its copy, and so does one that is already
    * ending; the share queued behind either is taken when it ends. While a restore runs, a pending copy that seems to be
-   * missing may be the one it is staging.
+   * missing may be the one it is staging. `dying` is the import that waited when the page died; left out, the one that
+   * waits now.
    */
-  processGone(restoring: boolean): Promise<void>;
+  processGone(restoring: boolean, dying?: RunningImport | null): Promise<void>;
   /**
    * A store read failed while the page was being served this import's copy (null: some other copy, or none): if it still
    * waits for the verdict it is ended and the user told. Another import is left alone.
@@ -402,8 +403,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       await endImport();
     },
 
-    async processGone(restoring) {
-      const dying = waiting();
+    async processGone(restoring, dying = waiting()) {
       if (!dying) return;
       // While a restore runs a missing copy may be its own, staged after this look. One that cannot be read may still be
       // on disk, and the next `ready` would serve it with no import running, so it is dropped unread.
