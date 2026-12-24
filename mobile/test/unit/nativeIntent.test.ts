@@ -38,15 +38,18 @@ describe("redirectSystemPath", () => {
         ? [vi.spyOn(console, method).mockImplementation(() => {})]
         : [];
     });
-    for (const initial of [true, false]) {
-      expect(redirectSystemPath({ path, initial }) === "/").toBe(true);
-    }
+    expect(redirectSystemPath({ path, initial: true }) === "/").toBe(true);
+    expect(redirectSystemPath({ path, initial: false }) === null).toBe(true);
     expect(logs.some((log) => log.mock.calls.length > 0)).toBe(false);
     expect(queued.length).toBe(0);
     vi.restoreAllMocks();
   });
 
-  it.each(["/about", "crossfog://about", "crossfog://pair", "/pair"])("leaves %s alone", (path) =>
-    expect(redirectSystemPath({ path, initial: false })).toBe(path),
-  );
+  it.each([
+    "/about",
+    "crossfog://about",
+    "crossfog://pair",
+    "/pair",
+    "crossfog://about?from=crossfog:1:made-up",
+  ])("leaves %s alone", (path) => expect(redirectSystemPath({ path, initial: false })).toBe(path));
 });

@@ -83,10 +83,19 @@ it("asks for the camera alone, leads to the settings and looks again on the retu
 it("goes back when there is a screen beneath, and to the map when there is none", async () => {
   native.check.mockResolvedValue(true);
   let view: View | undefined;
-  const leave = openNativePairScreen(ways, (next) => {
-    view = next;
-  });
+  let latest: ReturnType<typeof ways> = {
+    navigation: { canGoBack: vi.fn(() => true), goBack: vi.fn() },
+    router: { replace: vi.fn() },
+  };
+  const leave = openNativePairScreen(
+    () => latest,
+    (next) => {
+      view = next;
+    },
+  );
   await settled();
+  // A later render brought other objects, and theirs is the way out.
+  latest = ways();
   for (const [beneath, back, replaced] of [
     [true, 1, []],
     [false, 1, [["/"]]],
@@ -110,7 +119,7 @@ it("the route reads no parameter, and gives each scan a view of its own", () => 
   const route = read("pair.tsx");
   expect(route).not.toMatch(/Params|usePathname|useSegments|useURL|Linking/);
   expect(route).toMatch(
-    /useFocusEffect\(useCallback\(\(\) => openNativePairScreen\(.*\), \[\]\)\)/,
+    /\n {2}latest\.current = ways;\n {2}useFocusEffect\(useCallback\(\(\) => openNativePairScreen\(\(\) => latest\.current, setView\), \[\]\)\);/,
   );
   expect(route).toMatch(/<QrScanView\n[^<]*\bkey=\{camera\.id\}/);
   expect(route.match(/nativeEvent/g)).toHaveLength(1);
