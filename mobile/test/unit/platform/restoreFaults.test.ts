@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { LIVE_DB, REPLACED_DB } from "../../../src/backup/replace.js";
+import { LIVE_DB, REPLACED_DB, RESTORING_DB } from "../../../src/backup/replace.js";
 import type { HistoryDatabase } from "../../../src/db/openHistory.js";
 import type { ParsedGpx } from "../../../src/history/gpx.js";
 import {
@@ -482,5 +482,33 @@ describe.each(Object.keys(BEFORE))("a restore on a phone with %s", (phone) => {
       expect(phones).toBeGreaterThan(10);
     },
     60_000,
+  );
+});
+
+describe("a start that finds what is left of a file that a restore was building", () => {
+  const left = JSON.stringify({
+    disk: {
+      [LIVE_DB]: old(),
+      [RESTORING_DB]: old({ of: "restored" }),
+      [WAL(RESTORING_DB)]: { log: "restored", walks: [] },
+    },
+    arrived: [],
+    waiting: [],
+    told: "nothing",
+    key: KEY,
+  } satisfies PhoneState);
+  const startWith = async (name: string, fault: Fault) => {
+    const { steps } = await start(left, FINE, []);
+    const at = steps.findIndex(({ call }) => call === `delete ${name}`);
+    const { opens, end } = await start(left, FINE, [{ at, fault }]);
+    return [opens, Object.keys((JSON.parse(end) as PhoneState).disk).includes(name)];
+  };
+
+  it.each([RESTORING_DB, WAL(RESTORING_DB)])(
+    "opens the history although the delete of %s misses it once, and not when that is refused",
+    async (name) => {
+      expect(await startWith(name, "wrong")).toEqual([true, false]);
+      expect(await startWith(name, "throws")).toEqual([false, true]);
+    },
   );
 });

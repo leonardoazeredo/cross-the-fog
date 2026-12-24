@@ -18,11 +18,12 @@ export function createDatabaseFiles(): DatabaseFiles {
     pathOf: (name) => toPath(fileAt(name).uri),
     exists: (name) => fileAt(name).exists,
     remove(name) {
-      // Tried first, since a look that finds nothing does not mean that nothing is there; Expo's delete also throws for that.
+      // Tried first, since a look that finds nothing does not mean that nothing is there.
       try {
         fileAt(name).delete();
-      } catch (e) {
-        if (isThere(files, name)) throw e;
+      } catch {
+        // Expo's delete looks too and throws when that finds nothing, also wrongly. What is refused is refused here again.
+        if (isThere(files, name)) fileAt(name).delete();
       }
     },
     // Not `moveSync`: where a rename does not work that copies and then deletes, and dies with a part of the file or with

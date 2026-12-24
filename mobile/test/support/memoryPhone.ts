@@ -1,8 +1,8 @@
 import type { AttachedBackup, SqlDriver, SqlTx } from "../../src/db/driver.js";
 
 /**
- * What can go wrong at one call. `wrong` is a look that finds nothing where a file is; `part` and `copy` are moves that
- * die in a fallback that copies and then deletes.
+ * What can go wrong at one call. `wrong` is a look that finds nothing where a file is, also the one a delete begins with;
+ * `part` and `copy` are moves that die in a fallback that copies and then deletes.
  */
 export type Fault = "wrong" | "throws" | "part" | "copy";
 
@@ -68,6 +68,7 @@ export class MemoryPhone {
   replaceKeyFails = false;
   private plan: Plan = [];
   private readonly connections = new Set<DbFile>();
+  private readonly refused = new Set<string>();
 
   constructor(readonly state: PhoneState) {}
 
@@ -100,9 +101,13 @@ export class MemoryPhone {
 
   delete(name: string): void {
     const there = name in this.state.disk;
-    // Expo's own look inside has no fault here: a wrong one ends as a failed delete does, in a throw with the file left.
-    const fault = this.step(`delete ${name}`, there ? ["throws"] : []);
-    if (!there || fault) throw new Error("not deleted");
+    // Expo looks first. A wrong look there spoils one call; a delete that is refused is refused again.
+    const fault = this.step(
+      `delete ${name}`,
+      there && !this.refused.has(name) ? ["wrong", "throws"] : [],
+    );
+    if (fault === "throws") this.refused.add(name);
+    if (!there || fault || this.refused.has(name)) throw new Error("not deleted");
     this.notOpen(name);
     delete this.state.disk[name];
   }
