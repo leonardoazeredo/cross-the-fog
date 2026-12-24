@@ -202,7 +202,7 @@ class WatchPairingStartOverTest {
 
     /** Nothing but its use says so, and starting over must not end with the same key. */
     @Test
-    fun aRealKeyThatLoadsAndCannotSignIsReplaced() = assertReplaced { DeadKey }
+    fun aRealKeyThatLoadsAndCannotSignIsReplaced() = assertReplaced { DeadKey() }
 
     /** The real identity over a Keystore that fails as Android's does. Only the making of a key is left out. */
     private fun assertReplaced(broken: () -> Key) {

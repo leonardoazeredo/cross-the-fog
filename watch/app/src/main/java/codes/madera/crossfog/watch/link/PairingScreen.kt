@@ -195,7 +195,7 @@ private fun DrawScope.drawSquares(
     }
 }
 
-/** The same size at every font size of the system: a larger one leaves the circle, and a smaller one is hard to read. */
+/** The same size at every font size of the system: a larger one leaves the circle, a smaller one is hard to read. */
 @Composable
 private fun Line(
     @StringRes text: Int,

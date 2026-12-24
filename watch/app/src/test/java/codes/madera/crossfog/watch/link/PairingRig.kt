@@ -554,7 +554,8 @@ internal class PairingRig(
         // Whatever else let the test pass, a hook that ran out of its time was not held as long as the test says.
         assertEquals("hooks that were let go by the time limit", 0, logged.count { "AssertionError" in it })
         val classOnly = Regex("(pairing( key not usable)?|link (session|reader|writer)): [A-Z][A-Za-z]+")
-        val fixed = Regex("pairing (ended: [A-Za-z]+(\\(again=[a-z]+\\))?|(never ready|ready, then): [A-Z_]+|$CLEARED)|$UNSENT")
+        val ends = "ended: [A-Za-z]+(\\(again=[a-z]+\\))?"
+        val fixed = Regex("pairing ($ends|(never ready|ready, then): [A-Z_]+|$CLEARED)|$UNSENT")
         assertEquals("log lines that say more", 0, logged.count { !classOnly.matches(it) && !fixed.matches(it) })
         assertFalse("a state that prints its code", states.any { "crossfog" in it.toString() })
     }

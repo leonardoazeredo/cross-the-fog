@@ -300,7 +300,11 @@ internal class WatchPairing(
         }
 
         private fun keyBesideAPin(pins: PinStore): Identity? =
-            identity.besideAPin(pins, cleared = { say { "pairing cleared: its key is gone" } }, notUsable = ::keyNotUsable)
+            identity.besideAPin(
+                pins,
+                cleared = { say { "pairing cleared: its key is gone" } },
+                notUsable = ::keyNotUsable,
+            )
 
         /** The socket can fail before Android says that the address is gone, so this waits as long as one accept. */
         private fun isLostSoon(): Boolean =
@@ -561,7 +565,7 @@ internal class WatchPairing(
  * a broken one would be found out by each phone's handshake alone, with the code still up. Also with no pin stored, or
  * starting over would end with the same key.
  */
-private fun LinkIdentity.loadAndTry(): Identity =
+internal fun LinkIdentity.loadAndTry(): Identity =
     load().also {
         Signature.getInstance("SHA256withECDSA").run {
             initSign(it.key)
@@ -588,10 +592,11 @@ private inline fun LinkIdentity.withoutAPin(notUsable: (Exception) -> Unit): Ide
 }
 
 /**
- * The key when a pin is stored, or null when the look for it, its load or its first use throws. From Android 12 on the look throws for
- * a key that is there and broken, as it does for a Keystore that is down, so the two cannot be told apart. Only an
- * "absent" may lead to a new key here. A load that finds none after a "present" is a Keystore that failed, and a new
- * key would replace a good one and leave the old pin reading as paired. An [Error] says nothing of the key.
+ * The key when a pin is stored, or null when the look for it, its load or its first use throws. From Android 12 on the
+ * look throws for a key that is there and broken, as it does for a Keystore that is down, so the two cannot be told
+ * apart. Only an "absent" may lead to a new key here. A load that finds none after a "present" is a Keystore that
+ * failed, and a new key would replace a good one and leave the old pin reading as paired. An [Error] says nothing of
+ * the key.
  *
  * An old pin whose key is absent is cleared: without the key it is a pairing in name only, and the key made next would
  * make it read as a working one. Throws, and so ends the attempt before a key is made, when the clear fails. On Android

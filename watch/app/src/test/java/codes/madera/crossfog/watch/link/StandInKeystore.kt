@@ -88,9 +88,7 @@ private class Keystore(
 }
 
 /** A key that is there and cannot be used: no provider signs with it, as Android's does not with a broken one. */
-internal object DeadKey : PrivateKey {
-    private fun readResolve(): Any = DeadKey
-
+internal class DeadKey : PrivateKey {
     override fun getAlgorithm() = "EC"
 
     override fun getFormat(): String? = null

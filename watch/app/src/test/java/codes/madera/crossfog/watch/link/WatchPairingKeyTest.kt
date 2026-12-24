@@ -108,7 +108,7 @@ class WatchPairingKeyTest {
         rig.close()
         val dead =
             object : Identity by HandOffKeys.watch {
-                override val key = DeadKey
+                override val key = DeadKey()
             }
         rig = PairingRig(tmp.newFolder(), keys = LinkIdentity({ true }, { dead }, { dead }, { HandOffKeys.watch }))
         assertPairs("get", "key?", "load", "replace")
