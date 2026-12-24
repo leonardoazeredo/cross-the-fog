@@ -10,9 +10,17 @@ const { TileStore } = global;
 
 const HOUR = 3600 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A case that expects no timeout must not fail on a loaded machine; one that expects a timeout asks for a short one.
+const LONG_MS = 60000;
+const SHORT_MS = 60;
 const openIdb = async (fake, opts) => {
   global.indexedDB = fake;
-  return TileStore.open("db", "tiles", Object.assign({ maxEntries: 3, timeoutMs: 60 }, opts));
+  return TileStore.open("db", "tiles", Object.assign({ maxEntries: 3, timeoutMs: LONG_MS }, opts));
+};
+// The touch behind a read is a chain of timers that a fixed sleep can lose against.
+const settled = async (fake) => {
+  do await sleep(1);
+  while (fake.transactions.some((t) => !t.done));
 };
 
 (async () => {
@@ -43,12 +51,12 @@ const openIdb = async (fake, opts) => {
       for (const k of ["a", "b", "c"]) { await s.put(k, k); clock += 10; }
       clock += 2 * HOUR;
       assert.equal(await s.get("a"), "a");
-      await sleep(20); // the touch runs behind the read
+      await settled(fake); // the touch runs behind the read
       await s.put("d", "d");
       assert.deepEqual((await s.keys()).sort(), ["a", "c", "d"]);
       const writes = fake.transactions.filter((t) => t.mode === "readwrite").length;
       await s.get("a");
-      await sleep(20);
+      await settled(fake);
       assert.equal(fake.transactions.filter((t) => t.mode === "readwrite").length, writes, "a read just made writes nothing");
     }
     { // a read is readonly: a failed usedAt touch cannot take the answer with it
@@ -60,7 +68,7 @@ const openIdb = async (fake, opts) => {
       const before = fake.transactions.length;
       assert.equal(await s.get("a"), "a");
       assert.equal(fake.transactions[before].mode, "readonly");
-      await sleep(20);
+      await settled(fake);
       assert.equal(await s.get("a"), "a", "still there, and still readable");
     }
     { // a full disk: the put evicts the oldest entry and tries once more
@@ -103,7 +111,7 @@ const openIdb = async (fake, opts) => {
     { // an open that never answers falls back to memory instead of hanging the page
       const fake = createFakeIDB();
       fake.hangOpen = true;
-      const s = await openIdb(fake);
+      const s = await openIdb(fake, { timeoutMs: SHORT_MS });
       assert.equal(s.backend, "memory");
       await s.put("a", 1);
       assert.equal(await s.get("a"), 1);
@@ -113,7 +121,19 @@ const openIdb = async (fake, opts) => {
       const s = await openIdb(fake);
       await s.put("a", "a");
       fake.hang = true;
-      await assert.rejects(() => s.get("a"), (e) => e.name === "TimeoutError");
+      // The store has one timeout for every call, and the calls around this one must not time out: only the
+      // hung request's timer is cut short.
+      const realTimeout = global.setTimeout;
+      let cut = 0;
+      global.setTimeout = (fn, ms) => {
+        if (ms !== LONG_MS) return realTimeout(fn, ms);
+        cut++;
+        return realTimeout(fn, SHORT_MS);
+      };
+      try {
+        await assert.rejects(() => s.get("a"), (e) => e.name === "TimeoutError");
+      } finally { global.setTimeout = realTimeout; }
+      assert.equal(cut, 1, "the request timed out on the store's own timeout");
       fake.hang = false;
       assert.equal(await s.get("a"), "a");
       assert.equal(fake.opens, 2);
