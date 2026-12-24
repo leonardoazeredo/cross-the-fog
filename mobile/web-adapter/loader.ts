@@ -6,9 +6,11 @@ export type LoadOutcome =
   | { ok: false; reason: "unzip" | "noTiles" | "corrupt" | "memory" | "unknown" };
 
 export interface OutcomeHooks {
-  // arm(): arms the hook for one load cycle and returns a promise that
-  // settles when unzip completes or timeoutMs elapses.
+  // arm(): arms the hook for one load cycle and returns a promise that settles with what the unzip and the page made
+  // of the file, however long they take, or as a failure when unzip is not called within timeoutMs.
   arm(): Promise<LoadOutcome>;
+  /** The armed load's promise; null when none is. */
+  running(): Promise<LoadOutcome> | null;
   /** Drops the armed cycle, so its timeout cannot end a later one. */
   disarm(): void;
 }
@@ -64,8 +66,10 @@ export function installOutcomeHooks(win: Window, timeoutMs = 30_000): OutcomeHoo
   }
 
   let added = 0;
-  let armed = false;
+  // The armed load's; null when none is.
   let settle: ((outcome: LoadOutcome) => void) | null = null;
+  let running: Promise<LoadOutcome> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   const origUnzip = FogZip.unzip as (buf: ArrayBuffer) => unknown[];
   const origAddTile = FogParser.FogMap.prototype.addTile as (
@@ -85,56 +89,54 @@ export function installOutcomeHooks(win: Window, timeoutMs = 30_000): OutcomeHoo
   };
 
   FogZip.unzip = (buf: ArrayBuffer): unknown[] => {
-    if (!armed) return origUnzip(buf);
+    const mine = settle;
+    if (mine == null) return origUnzip(buf);
+    // The unzip and the decoding hold the page, so a slow good file would leave the timeout due before its outcome.
+    clearTimeout(timer);
     const start = added;
     let entries: unknown[];
     try {
       entries = origUnzip(buf);
     } catch (e) {
       console.warn("crossfog: zip not opened", e instanceof Error ? e.name : typeof e);
-      doSettle({ ok: false, reason: unzipFailure(e) });
+      doSettle(mine, { ok: false, reason: unzipFailure(e) });
       throw e;
     }
     setTimeout(() => {
       const failed = failedImport(win);
       const n = added - start;
       const corrupt = damagedTiles(win);
-      if (failed) doSettle({ ok: false, reason: failed });
+      if (failed) doSettle(mine, { ok: false, reason: failed });
       else if (n > 0)
-        doSettle(corrupt > 0 ? { ok: true, tiles: n, corrupt } : { ok: true, tiles: n });
-      else doSettle({ ok: false, reason: corrupt > 0 ? "corrupt" : "noTiles" });
+        doSettle(mine, corrupt > 0 ? { ok: true, tiles: n, corrupt } : { ok: true, tiles: n });
+      else doSettle(mine, { ok: false, reason: corrupt > 0 ? "corrupt" : "noTiles" });
     }, 0);
     return entries;
   };
 
-  function doSettle(outcome: LoadOutcome): void {
-    if (settle == null) return;
-    armed = false;
-    const s = settle;
+  // Only the load it was meant for: a second unzip call's outcome would otherwise end the next load.
+  function doSettle(mine: (outcome: LoadOutcome) => void, outcome: LoadOutcome): void {
+    if (settle !== mine) return;
     settle = null;
-    s(outcome);
+    running = null;
+    mine(outcome);
   }
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
 
   return {
     arm(): Promise<LoadOutcome> {
-      armed = true;
-      return new Promise<LoadOutcome>((resolve) => {
+      running = new Promise<LoadOutcome>((resolve) => {
+        settle = resolve;
         timer = setTimeout(() => {
           // a file the page could not read never reaches unzip, so only this timeout ends its load
-          doSettle({ ok: false, reason: failedImport(win) ?? "unknown" });
+          doSettle(resolve, { ok: false, reason: failedImport(win) ?? "unknown" });
         }, timeoutMs);
-        const mine = timer;
-        settle = (outcome) => {
-          clearTimeout(mine);
-          resolve(outcome);
-        };
       });
+      return running;
     },
+    running: () => running,
     disarm(): void {
-      armed = false;
       settle = null;
+      running = null;
       clearTimeout(timer);
     },
   };
@@ -149,6 +151,10 @@ export function loadCopy(
     assignFiles: AssignFiles;
   },
 ): Promise<LoadOutcome> {
+  // The hooks cannot tell whose unzip they see, so a second load waits: with the first one's outcome a good backup
+  // could be dropped, or a bad one kept.
+  const before = deps.hooks.running();
+  if (before) return before.then(() => loadCopy(bytes, name, deps));
   const p = deps.hooks.arm();
   try {
     deps.assignFiles(
