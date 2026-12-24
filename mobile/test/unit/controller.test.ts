@@ -67,6 +67,7 @@ function createHarness(
   opts: {
     devHandler?: boolean;
     releaseFails?: boolean;
+    releasing?: (uri: string) => Promise<void>;
     bareFlows?: boolean;
     chunkBytes?: number;
   } = {},
@@ -128,7 +129,7 @@ function createHarness(
       released.push(uri);
       return opts.releaseFails
         ? Promise.reject(new Error(`cannot delete ${uri} under /data/user/0`))
-        : Promise.resolve();
+        : (opts.releasing?.(uri) ?? Promise.resolve());
     },
     now: () => clock.value,
     setBusy: (on) => busy.push(on),
@@ -1467,6 +1468,91 @@ it("says once that an import failed when a ready's read fails while the dead pag
   ]);
   expect(h.busy).toEqual([true, false]);
   vi.restoreAllMocks();
+});
+
+// `pending.json` does not parse, and the page dies at each file operation that its `ready` makes.
+describe("a page that dies while its ready is handled", () => {
+  // Holds the nth file operation from now on; `undefined` once there are fewer.
+  function holdOperation(h: Harness, n: number) {
+    const reached = deferred<true>();
+    const gate = deferred<void>();
+    let left = n;
+    for (const op of ["list", "readText", "createText", "remove"] as const) {
+      const real = h.fs[op].bind(h.fs) as (...args: string[]) => Promise<unknown>;
+      h.fs[op] = (async (...args: string[]) => {
+        if (--left === 0) {
+          reached.resolve(true);
+          await gate.promise;
+        }
+        return real(...args);
+      }) as never;
+    }
+    return { reached: reached.promise, release: () => gate.resolve() };
+  }
+
+  it.each([
+    ["before the ready goes on", false],
+    ["while the ready goes on", true],
+  ])("tells the next page, once, that the import failed (cleaned up %s)", async (_w, beside) => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let steps = 0;
+    for (let n = 1; ; n++) {
+      const h = createHarness();
+      await saveToStore(h.store, aSrc, "a.zip");
+      h.picks.push({ uri: bSrc, name: "b.zip" });
+      await h.c.start();
+      await h.c.onWebMessage(pickBackup);
+      h.fs.files.set("pending.json", new TextEncoder().encode("{"));
+      const { reached, release } = holdOperation(h, n);
+      const readying = h.c.onWebMessage(ready);
+      if (!(await Promise.race([reached, readying]))) break;
+      steps++;
+
+      const gone = h.c.onProcessGone();
+      if (!beside) await gone;
+      release();
+      await Promise.all([gone, readying]);
+      // What the dead page was sent is lost. Once the ready itself had claimed the import, a toast has said it.
+      h.sent.length = 0;
+      await h.c.onWebMessage(ready);
+      await h.c.onWebMessage(ready);
+
+      const notices = h.sent.flatMap((m) => (m.type === "notice" ? [m.text] : []));
+      expect([...h.notified, ...notices], `step ${n}`).toEqual([COPY.importFailed]);
+      expect(h.busy, `step ${n}`).toEqual([true, false]);
+      expect((await h.store.current())?.sha256).toBe(sha(A));
+    }
+    expect(steps).toBeGreaterThan(6); // past the notices and into the clean-up of `copyGone`
+    vi.restoreAllMocks();
+  });
+
+  it("does not hand the notice to the dead page's ready while a queued share is being released", async () => {
+    const gate = deferred<void>();
+    const h = createHarness({
+      releasing: async (uri) => (uri === cSrc ? gate.promise : undefined),
+    });
+    const pick = deferred<SourceFile | null>();
+    h.pickFile.mockReturnValueOnce(pick.promise);
+    await h.c.start();
+    const picking = h.c.onWebMessage(pickBackup);
+    await h.c.onIncoming({ uri: cSrc, name: "c.zip" });
+    pick.resolve({ uri: bSrc, name: "b.zip" });
+    await picking;
+    const { reached, release } = holdOperation(h, 1);
+    const readying = h.c.onWebMessage(ready);
+    await reached;
+
+    const gone = h.c.onProcessGone();
+    await vi.waitFor(() => expect(h.released).toContain(cSrc)); // the notice is queued by then
+    release();
+    await readying;
+    expect(noNotice(h)).toEqual([]);
+    gate.resolve();
+    await gone;
+    await h.c.onWebMessage(ready);
+    expect(noNotice(h)).toEqual([{ v: 1, type: "notice", text: COPY.importFailed }]);
+    expect(h.notified).toEqual([]);
+  });
 });
 
 describe("a ready that finds no pending copy", () => {

@@ -70,7 +70,9 @@ export function createController(deps: ControllerDeps): Controller {
     noticeQueue.push(text);
   }
 
+  // A page that died or is being reloaded cannot show them, so they wait for the next one's `ready`.
   function flushNotices(): void {
+    if (!pageReady) return;
     for (const text of noticeQueue.splice(0)) {
       deps.send({ v: 1, type: "notice", text });
     }
@@ -390,6 +392,8 @@ export function createController(deps: ControllerDeps): Controller {
       await started;
       // First: a stream failing while the import is being dropped would end it a second time.
       stopPageRequests();
+      // Before the notice is queued: the dead page's `ready` may still be running, and would send it to nobody.
+      pageReady = false;
       await importFlow.processGone(restoring);
       await doRemount();
     },
