@@ -160,9 +160,9 @@ class UnqueuedWalksTest {
         walks.put(walk("a.gpx", save("a.gpx", "old title"), ID_A))
         val box = outbox()
         walks.whileRenaming("a.gpx") {
-            File(gpxDir, "a.gpx").delete()
+            val gpx = save("a.gpx", "new title")
             walks.retry { box }
-            walks.renamed("a.gpx", "a.gpx", save("a.gpx", "new title"))
+            walks.renamed("a.gpx", "a.gpx", gpx)
         }
         walks.retry { box }
         assertEquals(ID_A, box.next()!!.activityId)
@@ -252,13 +252,29 @@ class UnqueuedWalksTest {
                 newFileName = "a.gpx",
                 gpx = "new title".toByteArray(),
                 write = {
-                    File(gpxDir, "a.gpx").delete()
-                    walks.retry { box }
                     save("a.gpx", "new title")
+                    walks.retry { box }
                 },
             ) {}
             walks.retry { box }
             assertEquals("new title", box.queuedGpx())
+        }
+
+    @Test
+    fun aRenameWhoseWriteFailsLeavesTheWalkWithItsOldFile() =
+        runBlocking {
+            listOf("a.gpx" to ID_A, "b.gpx" to ID_B).forEach { (newName, id) ->
+                val walks = walks()
+                walks.put(walk("a.gpx", save("a.gpx", "old title $id"), id))
+                val rename =
+                    runCatching {
+                        walks.renaming("a.gpx", newName, "new title".toByteArray(), write = { error("no room") }) {}
+                    }
+                assertEquals("no room", rename.exceptionOrNull()?.message)
+                val box = WatchOutbox(File(tmp.root, "outbox-$id"), ItemLedger(MemoryLedger(), ItemKind.ACTIVITY), {})
+                walks.retry { box }
+                assertEquals("old title $id", box.queuedGpx())
+            }
         }
 
     @Test

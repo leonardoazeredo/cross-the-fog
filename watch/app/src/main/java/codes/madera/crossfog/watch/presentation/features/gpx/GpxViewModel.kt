@@ -42,7 +42,6 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mapsforge.core.model.LatLong
-import java.io.ByteArrayInputStream
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -1217,45 +1216,14 @@ class GpxViewModel internal constructor(
         val parsed = parseGpxData(sourceFile)
         require(parsed.points.isNotEmpty()) { resources.getString(R.string.gpx_the_gpx_does_not_contain_any_points) }
 
-        val targetFileName = buildRenamedGpxFileName(normalizedTitle)
-        val targetMatchesSource = targetFileName.equals(sourceFile.name, ignoreCase = true)
-        if (!targetMatchesSource && gpxRepository.fileExists(targetFileName)) {
-            error(resources.getString(R.string.gpx_a_gpx_with_that_name_already_exists))
-        }
-
-        val bytes = renameGpxXmlTitle(sourceFile.readText(), normalizedTitle)
-        // A rename that keeps the file name deletes the file before the new one is in place.
-        return unqueuedWalks.renaming(
-            fileName = sourceFile.name,
-            newFileName = targetFileName,
-            gpx = bytes,
-            write = {
-                gpxRepository.saveGpxFileAtomic(
-                    fileName = targetFileName,
-                    inputStream = ByteArrayInputStream(bytes),
-                    onProgress = {},
-                    expectedSize = bytes.size.toLong(),
-                )
-            },
-        ) {
-            val savedFile =
-                gpxRepository
-                    .listGpxFiles()
-                    .firstOrNull { it.name.equals(targetFileName, ignoreCase = true) }
-                    ?: error(resources.getString(R.string.gpx_the_renamed_gpx_was_not_found_after_saving))
-
-            val currentActive = gpxRepository.getActiveGpxFiles().first()
-            if (filePath in currentActive || savedFile.absolutePath in currentActive) {
-                val updatedActive = (currentActive - filePath) + savedFile.absolutePath
-                gpxRepository.setActiveGpxFiles(updatedActive)
-            }
-
-            if (!sourceFile.absolutePath.equals(savedFile.absolutePath, ignoreCase = true)) {
-                gpxRepository.deleteGpxFile(sourceFile.absolutePath)
-            }
-
-            savedFile
-        }
+        return replaceRenamedGpx(
+            sourceFile = sourceFile,
+            newFileName = buildRenamedGpxFileName(normalizedTitle),
+            gpx = renameGpxXmlTitle(sourceFile.readText(), normalizedTitle),
+            gpxRepository = gpxRepository,
+            unqueuedWalks = unqueuedWalks,
+            text = resources::getString,
+        )
     }
 
     fun renameGpxFile(

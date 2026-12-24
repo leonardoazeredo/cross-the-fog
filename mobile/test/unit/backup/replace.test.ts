@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBackupFlow } from "../../../src/backup/backup.js";
 import {
   createDatabaseReplacer,
+  type DatabaseFiles,
   discardReplacedCopy,
   LIVE_DB,
   putBackReplacedCopy,
@@ -12,6 +13,7 @@ import {
   type ReplaceDeps,
   recoverInterruptedReplace,
 } from "../../../src/backup/replace.js";
+import type { AttachedBackup } from "../../../src/db/driver.js";
 import { checkedKeyHex } from "../../../src/db/keyHex.js";
 import { type HistoryDatabase, openHistory } from "../../../src/db/openHistory.js";
 import { migrate } from "../../../src/db/schema.js";
@@ -356,41 +358,47 @@ describe("database replacer", () => {
     expect(failed).toEqual([]);
   });
 
-  it("closes the reopened new file before the old one is put back, since the next open would return the cached connection", async () => {
-    const deps = target.replacerDeps();
-    const order: string[] = [];
-    const { closeLive, reopen } = deps;
-    await expect(
-      createDatabaseReplacer({
-        ...deps,
-        files: {
-          ...deps.files,
-          move(from, to) {
-            order.push(`move ${from}`);
-            deps.files.move(from, to);
+  it.each(["does not open", "failed its integrity check"])(
+    "closes the new file before the old one is put back, since the next open would return the cached answer (%s)",
+    async (end) => {
+      const deps = target.replacerDeps();
+      const order: string[] = [];
+      const { closeLive, reopen } = deps;
+      await expect(
+        createDatabaseReplacer({
+          ...deps,
+          files: {
+            ...deps.files,
+            move(from, to) {
+              order.push(`move ${from}`);
+              deps.files.move(from, to);
+            },
           },
-        },
-        closeLive: async () => {
-          order.push("close");
-          await closeLive();
-        },
-        reopen: async () => {
-          order.push("reopen");
-          await reopen();
-        },
-        verifyLive: async () => "damaged",
-      })(await openedBackup()),
-    ).rejects.toThrow("integrity");
-    expect(order).toEqual([
-      "close",
-      `move ${LIVE_DB}`,
-      `move ${RESTORING_DB}`,
-      "reopen",
-      "close",
-      `move ${REPLACED_DB}`,
-      "reopen",
-    ]);
-  });
+          closeLive: async () => {
+            order.push("close");
+            await closeLive();
+          },
+          reopen: async () => {
+            order.push("reopen");
+            if (end === "does not open" && order.at(-2) !== `move ${REPLACED_DB}`)
+              throw new Error(end);
+            await reopen();
+          },
+          verifyLive: async () => "damaged",
+        })(await openedBackup()),
+      ).rejects.toThrow(end);
+      expect(order).toEqual([
+        "close",
+        `move ${LIVE_DB}`,
+        `move ${RESTORING_DB}`,
+        "reopen",
+        "close",
+        `move ${LIVE_DB}`,
+        `move ${REPLACED_DB}`,
+        "reopen",
+      ]);
+    },
+  );
 
   it("drops the old file once the check passes, with the existing device key", async () => {
     const deps = target.replacerDeps();
@@ -539,7 +547,10 @@ describe("database replacer", () => {
     expect(target.files.exists(REPLACED_DB)).toBe(false);
   });
 
-  it("puts the old file back when moving the new one into place fails", async () => {
+  it.each([
+    ["leaving nothing", false],
+    ["leaving part of it", true],
+  ])("puts the old file back when moving the new one into place fails, %s", async (_, part) => {
     await createActivityStore(target.db).add(
       activity({ id: "33333333-3333-4333-8333-333333333333" }),
     );
@@ -547,7 +558,11 @@ describe("database replacer", () => {
     const files = {
       ...target.files,
       move(from: string, to: string) {
-        if (from === RESTORING_DB && to === LIVE_DB) throw new Error("rename failed");
+        if (from === RESTORING_DB && to === LIVE_DB) {
+          // Expo copies when a rename does not work.
+          if (part) writeFileSync(target.files.pathOf(LIVE_DB), "half");
+          throw new Error("rename failed");
+        }
         target.files.move(from, to);
       },
     };
@@ -643,6 +658,266 @@ describe("database replacer", () => {
     expect((await createActivityStore(target.db).list()).map((a) => a.id)).toEqual([
       "33333333-3333-4333-8333-333333333333",
     ]);
+  });
+
+  describe("when a look, a delete or the clean-up itself fails", () => {
+    const OLD = "33333333-3333-4333-8333-333333333333";
+    const ids = async (phone: Harness) =>
+      (await createActivityStore(phone.db).list()).map((a) => a.id);
+    const contents = (name: string) => readFileSync(target.files.pathOf(name), "utf8");
+
+    /** The files as the app has them: `remove` looks first, so a wrong answer reaches it too. */
+    const seenThrough = (files: DatabaseFiles, exists: DatabaseFiles["exists"]): DatabaseFiles => ({
+      ...files,
+      exists,
+      remove(name) {
+        if (exists(name)) files.remove(name);
+      },
+    });
+
+    beforeEach(() => createActivityStore(target.db).add(activity({ id: OLD })));
+
+    it.each(["does not open", "is damaged"])(
+      "keeps the old history whichever look wrongly finds no file, when the new file %s",
+      async (end) => {
+        let wrongAt = 0;
+        for (let wasWrong = true; wasWrong; ) {
+          wrongAt++;
+          const phone = await createHarness();
+          try {
+            await createActivityStore(phone.db).add(activity({ id: OLD }));
+            let looks = 0;
+            const files = seenThrough(phone.files, (name) => {
+              const there = phone.files.exists(name);
+              return there && ++looks !== wrongAt;
+            });
+            const deps = phone.replacerDeps();
+            let swapped = false;
+            let opens = 0;
+            const replace = createDatabaseReplacer({
+              ...deps,
+              files,
+              markSwapped() {
+                swapped = true;
+              },
+              reopen: async () => {
+                opens++;
+                // Every open of the app starts with it.
+                recoverInterruptedReplace(files);
+                if (end === "does not open" && swapped && opens === 1) throw new Error(end);
+                await deps.reopen();
+              },
+              verifyLive: async () => (end === "is damaged" ? "damaged" : "intact"),
+            });
+            await expect(replace(await openedBackup())).rejects.toThrow();
+            expect(await ids(phone), `wrong at look ${wrongAt}`).toEqual([OLD]);
+            wasWrong = looks >= wrongAt;
+          } finally {
+            phone.cleanup();
+          }
+        }
+        // The live file alone is looked for more than once.
+        expect(wrongAt).toBeGreaterThan(2);
+      },
+    );
+
+    it("puts back the old file it set aside although no look ever finds it there", async () => {
+      const deps = target.replacerDeps();
+      const files = seenThrough(
+        target.files,
+        (name) => name !== REPLACED_DB && target.files.exists(name),
+      );
+      let opens = 0;
+      const reopen = async () => {
+        recoverInterruptedReplace(files);
+        if (++opens === 1) throw new Error("does not open");
+        await deps.reopen();
+      };
+      await expect(
+        createDatabaseReplacer({ ...deps, files, reopen })(await openedBackup()),
+      ).rejects.toThrow("does not open");
+      expect(await ids(target)).toEqual([OLD]);
+    });
+
+    it("keeps the live file when an older replaced copy cannot be deleted", async () => {
+      writeFileSync(target.files.pathOf(REPLACED_DB), "older");
+      let refused = false;
+      const files = {
+        ...target.files,
+        remove(name: string) {
+          if (name === REPLACED_DB && !refused) {
+            refused = true;
+            throw new Error("cannot delete");
+          }
+          target.files.remove(name);
+        },
+      };
+      await expect(
+        createDatabaseReplacer(target.replacerDeps({ files }))(await openedBackup()),
+      ).rejects.toThrow("cannot delete");
+      expect(await ids(target)).toEqual([OLD]);
+      expect(contents(REPLACED_DB)).toBe("older");
+      expect(target.files.exists(RESTORING_DB)).toBe(false);
+    });
+
+    it.each([
+      ["once", 1],
+      ["every time", Number.POSITIVE_INFINITY],
+    ])(
+      "keeps the live file beside an older replaced copy when the look for it throws %s",
+      async (_, times) => {
+        writeFileSync(target.files.pathOf(REPLACED_DB), "older");
+        let throws = 0;
+        const files = seenThrough(target.files, (name) => {
+          if (name === LIVE_DB && throws++ < times) throw new Error("cannot look");
+          return target.files.exists(name);
+        });
+        const deps = target.replacerDeps({ files });
+        await expect(createDatabaseReplacer(deps)(await openedBackup())).rejects.toThrow(
+          "cannot look",
+        );
+        // A clean-up that could not look either leaves the open to the next caller.
+        if (times > 1) await deps.reopen();
+        expect(await ids(target)).toEqual([OLD]);
+        expect(contents(REPLACED_DB)).toBe("older");
+        expect(target.files.exists(RESTORING_DB)).toBe(false);
+      },
+    );
+
+    it.each([
+      ["stays with a live file the look missed", false, "rows"],
+      ["does not stay beside the new file", true, null],
+    ])("a write-ahead log %s", async (_, found, expected) => {
+      const wal = target.files.pathOf(`${LIVE_DB}-wal`);
+      let left = false;
+      const seen: Array<string | null> = [];
+      const deps = target.replacerDeps();
+      const files = seenThrough(target.files, (name) => {
+        const there = target.files.exists(name);
+        return name === LIVE_DB && !found ? false : there;
+      });
+      await createDatabaseReplacer({
+        ...deps,
+        files,
+        closeLive: async () => {
+          await deps.closeLive();
+          // A clean close leaves none; a process killed before a start that failed does.
+          if (!left) writeFileSync(wal, "rows");
+          left = true;
+        },
+        reopen: async () => {
+          seen.push(target.files.exists(`${LIVE_DB}-wal`) ? readFileSync(wal, "utf8") : null);
+          target.files.remove(`${LIVE_DB}-wal`);
+          await deps.reopen();
+        },
+      })(await openedBackup()).catch(() => undefined);
+      expect(seen).toEqual([expected]);
+      expect(await ids(target)).toEqual([found ? activity().id : OLD]);
+    });
+
+    describe("throws the first error with the clean-up's failure on it, and opens nothing", () => {
+      const busy = new Error("busy");
+      const failure = (deps: ReplaceDeps, backup: AttachedBackup) =>
+        createDatabaseReplacer(deps)(backup).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      /** Counts the opens; the first one fails when `fails` says so. */
+      function counted(deps: ReplaceDeps, fails: boolean) {
+        const opens = { count: 0 };
+        const reopen = async () => {
+          if (++opens.count === 1 && fails) throw new Error("does not open");
+          await deps.reopen();
+        };
+        return { opens, reopen };
+      }
+
+      it("when the old file cannot be moved back, which the next start does", async () => {
+        const deps = target.replacerDeps();
+        const { opens, reopen } = counted(deps, true);
+        const files = {
+          ...target.files,
+          move(from: string, to: string) {
+            if (from === REPLACED_DB) throw busy;
+            target.files.move(from, to);
+          },
+        };
+        const error = await failure({ ...deps, files, reopen }, await openedBackup());
+        expect(error).toMatchObject({ message: "does not open", cleanUpError: busy });
+        expect(opens.count).toBe(1);
+        expect(target.files.exists(LIVE_DB)).toBe(false);
+        recoverInterruptedReplace(target.files);
+        await deps.reopen();
+        expect(await ids(target)).toEqual([OLD]);
+      });
+
+      it.each([
+        ["does not open", true],
+        ["the restored database failed its integrity check", false],
+      ])("when the new file cannot be closed (%s)", async (message, fails) => {
+        const deps = target.replacerDeps({ verifyLive: async () => "damaged" });
+        const { opens, reopen } = counted(deps, fails);
+        let closes = 0;
+        const closeLive = async () => {
+          if (++closes === 2) throw busy;
+          await deps.closeLive();
+        };
+        const error = await failure({ ...deps, closeLive, reopen }, await openedBackup());
+        expect(error).toMatchObject({ message, cleanUpError: busy });
+        expect(opens.count).toBe(1);
+        expect(target.files.exists(LIVE_DB)).toBe(true);
+        expect(target.files.exists(REPLACED_DB)).toBe(true);
+      });
+
+      it.each([
+        ["does not open", true],
+        ["the restored database failed its integrity check", false],
+      ])(
+        "when the old file cannot be dropped after its key was replaced (%s)",
+        async (message, fails) => {
+          let kept = false;
+          const files = {
+            ...target.files,
+            remove(name: string) {
+              if (name === REPLACED_DB && kept) throw busy;
+              target.files.remove(name);
+            },
+          };
+          const { deps } = lostKeyDeps({
+            files,
+            verifyLive: async () => "damaged",
+            replaceLostDatabaseKey: async () => {
+              kept = true;
+            },
+          });
+          const { opens, reopen } = counted(deps, fails);
+          const error = await failure({ ...deps, reopen }, await openedBackup());
+          expect(error).toMatchObject({ message, cleanUpError: busy });
+          expect(opens.count).toBe(1);
+        },
+      );
+
+      it("when a file that was not built cannot be removed", async () => {
+        const deps = target.replacerDeps();
+        const { opens, reopen } = counted(deps, false);
+        const backup = await openedBackup();
+        let failed = false;
+        backup.exportTo = async () => {
+          failed = true;
+          throw new Error("no space");
+        };
+        const files = {
+          ...target.files,
+          remove(name: string) {
+            if (name === RESTORING_DB && failed) throw busy;
+            target.files.remove(name);
+          },
+        };
+        const error = await failure({ ...deps, files, reopen }, backup);
+        expect(error).toMatchObject({ message: "no space", cleanUpError: busy });
+        expect(opens.count).toBe(0);
+      });
+    });
   });
 
   describe("on a phone with no history", () => {
@@ -747,6 +1022,25 @@ describe("database replacer", () => {
         createDatabaseReplacer(withoutHistory(deps))(await openedBackup()),
       ).rejects.toThrow("integrity");
       expect(atStart).toEqual([[LIVE_DB]]);
+      expect((await createActivityStore(target.db).list()).map((a) => a.id)).toEqual([
+        activity().id,
+      ]);
+    });
+
+    it("keeps the new file when it does not reopen after its replacement key was kept", async () => {
+      const { deps } = lostKeyDeps();
+      let opens = 0;
+      const replace = createDatabaseReplacer(
+        withoutHistory({
+          ...deps,
+          reopen: async () => {
+            if (++opens === 1) throw new Error("does not open");
+            await deps.reopen();
+          },
+        }),
+      );
+      await expect(replace(await openedBackup())).rejects.toThrow("does not open");
+      expect(atStart).toEqual([[LIVE_DB], [LIVE_DB]]);
       expect((await createActivityStore(target.db).list()).map((a) => a.id)).toEqual([
         activity().id,
       ]);

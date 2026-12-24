@@ -372,7 +372,7 @@ internal fun unwrapDatabaseKey(kek: SecretKey, alias: String, blob: ByteArray): 
   return dek
 }
 
-private const val KEYSTORE_RETRY_PAUSE_MS = 200L
+internal const val KEYSTORE_RETRY_PAUSE_MS = 200L
 
 /**
  * The key-encryption key `read` returns, or KeyLostException. UnrecoverableKeyException may also

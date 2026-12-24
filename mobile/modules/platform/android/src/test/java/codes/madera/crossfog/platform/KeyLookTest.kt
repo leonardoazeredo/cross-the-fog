@@ -89,6 +89,11 @@ class KeyLookTest {
   }
 
   @Test
+  fun thePauseBeforeTheSecondLookIs200Ms() {
+    assertEquals("a longer one holds up every other key call, a shorter one gives the Keystore less time", 200L, KEYSTORE_RETRY_PAUSE_MS)
+  }
+
+  @Test
   fun withNothingWaitingTheFirstLookDecides() {
     assertSame(made, stagingKey({ null }, itemsWait = false))
     assertEquals(listOf("look", "make, items lost: false"), steps)
