@@ -40,8 +40,8 @@ class ItemLedgerTest {
   }
 
   @Test
-  fun everyKindOfWeakRadioEndCountsTheSameAndNoneSetsAnythingAside() {
-    for (reason in listOf(CloseReason.TIMEOUT, CloseReason.PEER_CLOSED, CloseReason.CUT_MID_FRAME, CloseReason.TLS_TRUNCATED, CloseReason.WRITE_FAILED)) {
+  fun everyUnconfirmedEndCountsTheSameAndNoneSetsAnythingAside() {
+    for (reason in listOf(CloseReason.TIMEOUT, CloseReason.PEER_CLOSED, CloseReason.CUT_MID_FRAME, CloseReason.TLS_TRUNCATED, CloseReason.WRITE_FAILED, CloseReason.CALL_FAILED)) {
       val l = ledger()
       val actions = (1..5).flatMap { l.onClosed(unconfirmed(a, reason)) }
       assertTrue("$reason", actions.none { it is LedgerAction.SetAside })

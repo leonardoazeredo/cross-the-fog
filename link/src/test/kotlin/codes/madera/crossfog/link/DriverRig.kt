@@ -222,13 +222,23 @@ class DriverPair(
   val outbox: DriverOutbox = DriverOutbox(),
   sink: ActivitySink = FakeSink(),
   watchRoutes: WatchRouteStore = FakeWatchRoutes(),
+  phoneRoutes: PhoneRouteStore = routes,
   phonePins: PinStore = MemoryPins(TestKeys.watch.spkiHash()),
   watchPins: PinStore = MemoryPins(TestKeys.phone.spkiHash()),
 ) : AutoCloseable {
   private val loopback = Loopback()
 
+  /** Runs on the phone's session thread ahead of each TLS record it hands to its driver: a throw stands in for a write that failed there. */
+  @Volatile var onPhoneRecord: (ByteArray) -> Unit = {}
+
   val phone = DriverEnd(loopback.phone, phoneConfig) { raw, events ->
-    Sessions.normalPhone(raw, TestKeys.phone, phonePins, routes, sink, RealClock, phoneConfig, events)
+    val watched = object : ByteStream by raw {
+      override fun write(bytes: ByteArray) {
+        onPhoneRecord(bytes)
+        raw.write(bytes)
+      }
+    }
+    Sessions.normalPhone(watched, TestKeys.phone, phonePins, phoneRoutes, sink, RealClock, phoneConfig, events)
   }
   val watch = DriverEnd(loopback.watch, watchConfig) { raw, events ->
     Sessions.normalWatch(raw, TestKeys.watch, watchPins, watchRoutes, outbox, RealClock, watchConfig, events)

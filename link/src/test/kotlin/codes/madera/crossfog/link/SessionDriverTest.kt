@@ -516,6 +516,30 @@ class SessionDriverTest {
   }
 
   @Test
+  fun aClosedWithThatThrowsFromThePeersCloseNotifyIsLogged() {
+    val p = DriverPair()
+    p.phone.onClosed = { throw IllegalStateException("secret") }
+    p.start().use {
+      p.awaitReady()
+      p.watch.driver.close()
+      assertEquals(CloseReason.PEER_CLOSED, p.phone.end())
+      assertEquals(listOf("link session: IllegalStateException"), p.phone.logged.toList())
+      assertEquals(CloseReason.LOCAL, p.watch.end())
+    }
+  }
+
+  @Test
+  fun aReadyThatThrowsIsLoggedAndEndsTheSession() {
+    val p = DriverPair()
+    p.phone.onReady = { throw IllegalStateException("secret") }
+    p.start().use {
+      assertEquals(CloseReason.CALL_FAILED, p.phone.end())
+      assertEquals(listOf("link session: IllegalStateException"), p.phone.logged.toList())
+      assertEquals("the phone said close_notify", CloseReason.PEER_CLOSED, p.watch.end())
+    }
+  }
+
+  @Test
   fun aReadThatThrowsIsTheEndOfTheStream() {
     val p = DriverPair()
     val seenWhileLogging = seenWhileLogging(p.phone, p.phone.closed)
@@ -539,11 +563,67 @@ class SessionDriverTest {
       override fun store(offer: ActivityOffer): SaveResult = throw OutOfMemoryError("secret")
     }
     DriverPair(outbox = DriverOutbox(activity()), sink = sink).start().use { p ->
-      assertEquals(CloseReason.LOCAL, p.phone.end())
+      assertEquals(CloseReason.CALL_FAILED, p.phone.end())
       assertEquals(listOf("link session: OutOfMemoryError"), p.phone.logged.toList())
       assertEquals(CloseReason.PEER_CLOSED, p.watch.end())
       assertEquals(walk, p.watch.infos.single().inFlight)
     }
+  }
+
+  @Test
+  fun anErrorInTheHandshakeEndsTheSessionAlsoWhenNothingCanBeSent() {
+    val p = DriverPair()
+    p.onPhoneRecord = { throw OutOfMemoryError("secret") }
+    p.start().use {
+      assertEquals(CloseReason.CALL_FAILED, p.phone.end(onlyThis = true))
+      assertEquals(listOf("link session: OutOfMemoryError"), p.phone.logged.toList())
+      assertEquals(CloseReason.TLS_FAILED, p.watch.end())
+    }
+  }
+
+  @Test
+  fun anExceptionFromTheTransportInTheHandshakeIsATlsFailure() {
+    val p = DriverPair()
+    p.onPhoneRecord = { throw IOException("secret") }
+    p.start().use {
+      assertEquals(CloseReason.TLS_FAILED, p.phone.end(onlyThis = true))
+      assertTrue(p.phone.logged.isEmpty())
+      assertEquals(CloseReason.TLS_FAILED, p.watch.end())
+    }
+  }
+
+  @Test
+  fun anItemThatRunsOutOfMemoryInEverySessionLetsTheOneBehindItGoOut() {
+    val ledger = ItemLedger(MemoryLedgerStore(), ItemKind.ROUTE)
+    val queue = FakePhoneRoutes()
+    val big = route(ROUTE_A, gpx = "g".repeat(10_000))
+    queue.queue(big)
+    queue.queue(route(ROUTE_B))
+    var refusals = 0
+
+    fun session(): CloseInfo {
+      val p = DriverPair(phoneRoutes = LedgerRoutes(queue) { ledger })
+      p.phone.onClosed = { ledger.onClosed(p.phone.infos.last()) }
+      // Only the big route fills a record this long, so what closes the session still goes out.
+      p.onPhoneRecord = { if (it.size > 8_000) throw OutOfMemoryError("secret").also { refusals++ } }
+      return p.start().use {
+        p.phone.end(onlyThis = true)
+        p.watch.end()
+        assertEquals(listOf("link session: OutOfMemoryError"), p.phone.logged.toList())
+        p.phone.infos.single()
+      }
+    }
+    val first = ItemRef(ItemKind.ROUTE, ROUTE_A)
+    repeat(3) {
+      assertEquals(first, session().inFlight)
+      assertTrue("nothing went out before the third end", queue.delivered.isEmpty())
+    }
+    // This one sends the second route, then tries the first again.
+    val fourth = session()
+    assertEquals(listOf(ROUTE_B), queue.delivered.map { it.first })
+    assertEquals(CloseInfo(CloseReason.CALL_FAILED, null, first), fourth)
+    assertEquals("the first is still queued", setOf(ROUTE_A), queue.queued.keys)
+    assertEquals("each session tried the first once", 4, refusals)
   }
 
   @Test
@@ -569,6 +649,19 @@ class SessionDriverTest {
       }.start()
       phone.ended.within("the end of the driver")
       assertEquals(listOf(listOf("closedWith was not heard")), phone.atEnd.toList())
+    }
+  }
+
+  @Test
+  fun aCloseNotifyThatRunsOutOfMemoryDoesNotHoldBackTheEnd() {
+    DriverPair().start().use { p ->
+      p.awaitReady()
+      p.phone.awaitBlockedRead()
+      p.onPhoneRecord = { throw OutOfMemoryError("secret") }
+      p.phone.driver.close()
+      assertEquals(CloseReason.LOCAL, p.phone.end(onlyThis = true))
+      assertTrue(p.phone.logged.isEmpty())
+      assertEquals("no close_notify came", CloseReason.TLS_TRUNCATED, p.watch.end())
     }
   }
 
@@ -619,8 +712,12 @@ class SessionDriverTest {
   @Test
   fun anEndOfTheOutputCutShortByTheDriversOwnCloseIsNotNews() {
     val p = DriverPair(phoneConfig = PATIENT.copy(closeTimeoutMs = 200))
+    val atTheEndOfTheOutput = CountDownLatch(1)
     val closing = CountDownLatch(1)
+    // The limit for the end runs from here on, and a writer that still had something to send by then would rightly leave a line.
+    p.phone.onClosed = { atTheEndOfTheOutput.within("the end of the output") }
     p.phone.endOutput = {
+      atTheEndOfTheOutput.countDown()
       closing.within("the close of the streams")
       throw IOException("secret")
     }
@@ -707,7 +804,35 @@ class SessionDriverTest {
     }
   }
 
+  // ---- a peer that is refused ----
+
+  @Test
+  fun aWatchThePhoneDoesNotPinIsToldSoEveryTime() {
+    repeat(20) {
+      DriverPair(phonePins = MemoryPins(TestKeys.attacker.spkiHash()), outbox = DriverOutbox(activity())).start().use { p ->
+        assertEquals("time $it", CloseReason.TLS_REFUSED, p.watch.end(onlyThis = true))
+        assertEquals(CloseReason.TLS_FAILED, p.phone.end())
+        assertEquals("the phone was never ready", 1L, p.phone.ready.count)
+        assertEquals("the watch was never ready", 1L, p.watch.ready.count)
+      }
+    }
+  }
+
   // ---- a send that fails ----
+
+  @Test
+  fun aWriteTheTransportRefusesOnAHealthySessionEndsItOnce() {
+    DriverPair().start().use { p ->
+      p.awaitReady()
+      p.phone.awaitBlockedRead()
+      p.onPhoneRecord = { throw IOException("secret") }
+      p.routes.late = route()
+      p.phone.driver.wake()
+      assertEquals(CloseReason.WRITE_FAILED, p.phone.end(onlyThis = true))
+      assertTrue(p.phone.logged.isEmpty())
+      assertEquals(CloseReason.TLS_TRUNCATED, p.watch.end())
+    }
+  }
 
   @Test
   fun aSendThatFailsWhileTheReadIsBlockedEndsTheSession() {

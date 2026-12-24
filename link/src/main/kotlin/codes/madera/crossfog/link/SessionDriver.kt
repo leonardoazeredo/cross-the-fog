@@ -24,7 +24,8 @@ import kotlin.concurrent.withLock
  * them. A write past the limit throws, which ends the session with [CloseReason.WRITE_FAILED].
  *
  * They are daemon threads: a link never keeps a process alive. Nothing thrown on them reaches the
- * thread's end, because on Android that ends the process, and the watch's may be recording a walk.
+ * thread's end, because on Android that ends the process, and the watch's may be recording a walk. What a
+ * call into the session throws ends the session with [CloseReason.CALL_FAILED].
  *
  * [LinkEvents.closedWith] is not the end: the last message may still be in the queue then. After it the
  * driver sends what is queued, says [endOutput], and reads and discards until the peer's end of stream,
@@ -121,7 +122,10 @@ class SessionDriver(
    */
   fun start() = sessionThread.start()
 
-  /** An item was queued. From any thread, also from inside a store or [LinkEvents]; returns at once. Does nothing once the session is over: the next one finds the item queued. */
+  /**
+   * An item was queued. From any thread, also from inside a store or [LinkEvents]; returns at once. Does nothing once the session is over: the next one finds the item queued.
+   * A store must not call it when a look at its queue found nothing: each wake is another look, so such a session would never be idle and never reach [LinkConfig.silenceTimeoutMs].
+   */
   fun wake() = lock.withLock {
     wakeAsked = true
     changed.signalAll()
@@ -155,7 +159,7 @@ class SessionDriver(
     } catch (t: Throwable) {
       note("session", t)
       // Does nothing if the session was already over, so closedWith is not heard twice.
-      session.close()
+      session.closeWith(CloseReason.CALL_FAILED)
     }
   }
 
@@ -175,7 +179,8 @@ class SessionDriver(
       Event.STREAM_ENDED -> session.onTransportClosed()
       Event.CLOSE -> session.close()
     }
-    // After every event, so that neither a steady stream of bytes nor of wakes can hold off a timeout.
+    // After every event, so that neither a steady stream of bytes nor of wakes can hold off a deadline of the session's own.
+    // The silence limit is not one of them: it is looked at only when no wake is waiting.
     val deadline = session.nextDeadline() ?: return
     if (clock.nowMillis() >= deadline) session.tick()
   }
