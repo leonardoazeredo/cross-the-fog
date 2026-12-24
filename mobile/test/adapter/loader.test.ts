@@ -362,3 +362,92 @@ it("leaves no timer behind a finished load, to end a later one", async () => {
   await vi.advanceTimersByTimeAsync(10_000);
   expect(outcome).toEqual({ ok: false, reason: "unknown" });
 });
+
+type Unzip = (buf: ArrayBuffer) => unknown[];
+
+// Puts a stand-in for the page's own unzip under the hooks.
+function unzipWith(standIn: (real: Unzip, buf: ArrayBuffer) => unknown[]): void {
+  const zip = (window as unknown as { FogZip: { unzip: Unzip } }).FogZip;
+  const real = zip.unzip;
+  zip.unzip = (buf) => standIn(real, buf);
+  hooks = installOutcomeHooks(window);
+}
+
+// The page is held by the unzip, so its timers only come due; advancing them inside it is the worst order.
+const holdPage = () => vi.advanceTimersByTime(31_000);
+
+it("takes a backup that needs over 30 s to unzip", async () => {
+  vi.useFakeTimers();
+  unzipWith((real, buf) => {
+    holdPage();
+    return real(buf);
+  });
+  const outcome = load(standardBackup());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await outcome).toEqual({ ok: true, tiles: 2 });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("says what an unzip that throws after 30 s threw", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  unzipWith(() => {
+    holdPage();
+    throw new RangeError("Array buffer allocation failed");
+  });
+  const outcome = load(standardBackup());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await outcome).toEqual({ ok: false, reason: "memory" });
+  expect(vi.getTimerCount()).toBe(0);
+  vi.restoreAllMocks();
+});
+
+it("lets a second unzip in one load end neither that load twice nor the next one", async () => {
+  vi.useFakeTimers();
+  const zip = (window as unknown as { FogZip: { unzip: Unzip } }).FogZip;
+  const again = (buf: ArrayBuffer) => zip.unzip(buf);
+  const page = document.createElement("input");
+  page.addEventListener("change", () => {
+    again(new Uint8Array(notABackup()).buffer);
+    again(new Uint8Array(notABackup()).buffer);
+  });
+  const first = loadCopy(notABackup(), "fog.zip", { zipInput: page, hooks, assignFiles });
+  let next: LoadOutcome | null = null;
+  const second = first.then(() => {
+    void loadCopy(standardBackup(), "fog.zip", {
+      zipInput: document.createElement("input"),
+      hooks,
+      assignFiles,
+    }).then((o) => {
+      next = o;
+    });
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await first).toEqual({ ok: false, reason: "noTiles" });
+  await second;
+  await vi.advanceTimersByTimeAsync(29_000);
+  expect(next).toBeNull();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(next).toEqual({ ok: false, reason: "unknown" });
+});
+
+it("gives each of three loads started together its own outcome", async () => {
+  const outcomes = [load(notABackup()), load(standardBackup()), load(backupWithDamagedTiles(1))];
+  expect(await Promise.all(outcomes)).toEqual([
+    { ok: false, reason: "noTiles" },
+    { ok: true, tiles: 2 },
+    { ok: true, tiles: 2, corrupt: 1 },
+  ]);
+});
+
+it("gives a load its own 30 s when the one before it never reached unzip", async () => {
+  vi.useFakeTimers();
+  const deaf = { zipInput: document.createElement("input"), hooks, assignFiles };
+  const first = loadCopy(standardBackup(), "fog.zip", deaf);
+  await vi.advanceTimersByTimeAsync(20_000);
+  const second = load(standardBackup());
+  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(100); // the second load begins only now
+  expect(await first).toEqual({ ok: false, reason: "unknown" });
+  expect(await second).toEqual({ ok: true, tiles: 2 });
+});

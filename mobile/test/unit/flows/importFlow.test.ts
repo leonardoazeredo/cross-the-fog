@@ -841,6 +841,58 @@ function racing(opts: {
   };
 }
 
+describe("an import whose staged copy is gone", () => {
+  // Starts an import and holds the discard of its end open until `finish`.
+  async function endingImport(over: Partial<FogStore> = {}) {
+    let finish!: () => void;
+    const discarding = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const s = setup({ discardPending: () => discarding, ...over });
+    await s.flow.pick();
+    const waiting = s.flow.waiting();
+    if (!waiting) throw new Error("no import is waiting");
+    return { ...s, waiting, ended: s.flow.copyGone(waiting), finish };
+  }
+
+  it("is not ended a second time by a store read that fails meanwhile", async () => {
+    const { flow, notified, busy, ended, finish } = await endingImport();
+    expect(flow.waiting()).toBeNull();
+    await flow.fail();
+    finish();
+    await ended;
+    expect(notified).toEqual([COPY.importFailed]);
+    expect(busy).toEqual([true, false]);
+  });
+
+  it("leaves the next import alone when the page died meanwhile", async () => {
+    const { flow, queued, waiting, ended, finish } = await endingImport({
+      pending: async () => null,
+    });
+    await flow.processGone();
+    await flow.pick();
+    finish();
+    await ended;
+    await flow.copyGone(waiting);
+    expect(flow.active()).toBe(true);
+    expect(queued).toEqual([]);
+  });
+
+  it("touches nothing of the import that came after the one it was asked about", async () => {
+    const discardPending = vi.fn(async () => undefined);
+    const { flow, notified } = setup({ pending: async () => null, discardPending });
+    await flow.pick();
+    const first = flow.waiting();
+    await flow.processGone();
+    await flow.pick();
+    if (first) await flow.copyGone(first);
+    expect(first).not.toBeNull();
+    expect(notified).toEqual([]);
+    expect(discardPending).not.toHaveBeenCalled();
+    expect(flow.active()).toBe(true);
+  });
+});
+
 describe("a share that waits while a pick starts", () => {
   it("queues the share when the user confirms, then asks again after the pick ends", async () => {
     const t = racing({ current: "saved" });

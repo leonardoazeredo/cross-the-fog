@@ -203,8 +203,11 @@
   // classes and the count only: a tile's name, or the parser's message, would say which ground the person has been to
   const warnDamaged = (t) => { if (t.corrupt) console.warn("[import] tiles could not be read (damaged files):", t.corrupt, [...t.classes].join(",")); };
   function finishLoad() {
-    const b = fogMap.latLngBounds();
-    if (b) map.fitBounds(b, { padding: [20, 20] });
+    // the tiles are in the map by now, so a view that cannot move must not keep the fog from being drawn
+    try {
+      const b = fogMap.latLngBounds();
+      if (b) map.fitBounds(b, { padding: [20, 20] });
+    } catch (e) { console.warn("[import] map not moved:", (e && e.name) || typeof e); }
     setLoad(`${fogMap.tileCount} tiles loaded ✓`);
     fogChanged();
   }

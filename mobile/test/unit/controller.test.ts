@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RestoreFailedAfterStagingError } from "../../src/backup/restore.js";
 import type { NativeToWeb, WebToNative } from "../../src/bridge/protocol.js";
 import type { Controller } from "../../src/controller.js";
@@ -1289,6 +1289,201 @@ it("still runs the flows' ready, and sends no verdict, when the store read fails
   await h.c.onWebMessage(ready);
   expect(h.flows.ready).toHaveBeenCalledTimes(1);
   expect(h.sent.filter((m) => m.type === "none" || m.type === "reload")).toEqual([]);
+});
+
+describe("a ready that finds no pending copy", () => {
+  const damagePending = (h: Harness) =>
+    h.fs.files.set("pending.json", new TextEncoder().encode('{"name":"b.zi'));
+  const GONE = ["crossfog: import the staged copy is missing or cannot be read"];
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("ends a waiting import as failed, once, when its pending.json does not parse", async () => {
+    const h = await savedThenImportingB();
+    damagePending(h);
+    h.sent.length = 0;
+
+    await h.c.onWebMessage(ready);
+    expect(h.busy).toEqual([true, false]);
+    expect(h.sent).toEqual([expect.objectContaining({ role: "current", fingerprint: sha(A) })]);
+    await h.c.onWebMessage({ v: 1, type: "loaded", fingerprint: sha(A), ok: true, tiles: 2 });
+    await h.c.onWebMessage(ready);
+
+    expect(h.notified).toEqual([COPY.importFailed]);
+    expect(warn.mock.calls).toEqual([GONE]);
+    expect((await h.store.current())?.sha256).toBe(sha(A));
+    // nothing is left for the next start to report a second time
+    expect(await h.store.recover()).toEqual({ discardedPending: false });
+    await h.c.onWebMessage(pickBackup);
+    expect(h.pickFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("ends it when the file is missing and nothing is saved", async () => {
+    const h = await importingHarness();
+    h.fs.files.delete("pending.json");
+    await h.c.onWebMessage(ready);
+    expect(h.sent).toEqual([{ v: 1, type: "none" }]);
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([COPY.importFailed]);
+  });
+
+  it("ends it once for two readys whose reads overlap", async () => {
+    const h = await importingHarness();
+    damagePending(h);
+    await Promise.all([h.c.onWebMessage(ready), h.c.onWebMessage(ready)]);
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([COPY.importFailed]);
+  });
+
+  it("takes the queued share, and keeps its copy", async () => {
+    const h = await importingHarness();
+    await h.c.onIncoming({ uri: cSrc, name: "c.zip" });
+    damagePending(h);
+    await h.c.onWebMessage(ready);
+    expect(h.busy).toEqual([true, false, true]);
+    expect((await h.store.pending())?.sha256).toBe(sha(C));
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ type: "reload", role: "pending", fingerprint: sha(C) });
+    expect(h.notified).toEqual([COPY.importFailed]);
+  });
+
+  it("does not hold the flows up behind the queued share's question", async () => {
+    const h = await savedThenImportingB();
+    await h.c.onIncoming({ uri: cSrc, name: "c.zip" });
+    const question = deferred<boolean>();
+    h.confirmReplace.mockReturnValueOnce(question.promise);
+    damagePending(h);
+    h.flows.ready.mockClear();
+    const readying = h.c.onWebMessage(ready);
+    await vi.waitFor(() => expect(h.confirmReplace).toHaveBeenCalled());
+    expect(h.flows.ready).toHaveBeenCalledOnce();
+    question.resolve(false);
+    await readying;
+  });
+
+  it("ends it when the flows' ready throws", async () => {
+    const h = await importingHarness();
+    damagePending(h);
+    h.flows.ready.mockRejectedValue(new Error("flow bug"));
+    await expect(h.c.onWebMessage(ready)).rejects.toThrow("flow bug");
+    await vi.waitFor(() => expect(h.busy).toEqual([true, false]));
+  });
+
+  it("still ends it when the damaged file cannot be cleared", async () => {
+    const h = await importingHarness();
+    damagePending(h);
+    failRemovingPending(h);
+    await h.c.onWebMessage(ready);
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([COPY.importFailed]);
+  });
+
+  it("ends nothing during a pick, before anything is staged", async () => {
+    const h = createHarness();
+    await h.c.start();
+    const pick = deferred<SourceFile | null>();
+    h.pickFile.mockReturnValueOnce(pick.promise);
+    const picking = h.c.onWebMessage(pickBackup);
+    await vi.waitFor(() => expect(h.pickFile).toHaveBeenCalled());
+    await h.c.onWebMessage(ready);
+    expect(h.notified).toEqual([]);
+
+    pick.resolve({ uri: bSrc, name: "b.zip" });
+    await picking;
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(loadedB);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect(h.notified).toEqual([]);
+  });
+
+  it("ends nothing when the copy was staged while the store was being read", async () => {
+    const h = createHarness();
+    await h.c.start();
+    const read = deferred<null>();
+    vi.spyOn(h.store, "pending").mockReturnValueOnce(read.promise);
+    const readying = h.c.onWebMessage(ready);
+    await vi.waitFor(() => expect(h.store.pending).toHaveBeenCalled());
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup);
+    read.resolve(null);
+    await readying;
+
+    expect(h.notified).toEqual([]);
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(loadedB);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect(h.busy).toEqual([true, false]);
+  });
+
+  it("leaves the import to the next ready between the staging and the wait for the verdict", async () => {
+    const h = createHarness();
+    await h.c.start();
+    const begin = h.store.beginImport;
+    vi.spyOn(h.store, "beginImport").mockImplementation(async (...args) => {
+      const meta = await begin(...args);
+      damagePending(h);
+      await h.c.onWebMessage(ready);
+      expect(h.notified).toEqual([]);
+      return meta;
+    });
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup);
+    expect(h.remounts.count).toBe(1);
+    await h.c.onWebMessage(ready);
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([COPY.importFailed]);
+  });
+
+  it("says nothing of an import whose good verdict is being kept", async () => {
+    const h = await importingHarness();
+    await h.c.onWebMessage(ready);
+    const promote = h.store.promotePending;
+    vi.spyOn(h.store, "promotePending").mockImplementation(async () => {
+      await promote();
+      await h.c.onWebMessage(ready);
+    });
+    await h.c.onWebMessage(loadedB);
+    expect(h.notified).toEqual([]);
+    expect(h.busy).toEqual([true, false]);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+  });
+
+  it("touches nothing while a restore runs, and ends the import at the ready after it", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    // the one way both run: the share's question was open when the restore began
+    const question = deferred<boolean>();
+    h.confirmReplace.mockReturnValueOnce(question.promise);
+    const sharing = h.c.onIncoming({ uri: bSrc, name: "b.zip" });
+    await vi.waitFor(() => expect(h.confirmReplace).toHaveBeenCalled());
+    const gate = deferred<void>();
+    h.flows.restore.mockImplementationOnce(async () => {
+      await gate.promise;
+      await h.store.beginImport({ uri: cSrc, name: "c.zip" }, "picker");
+      await h.store.promotePending();
+      return true;
+    });
+    const running = h.c.onWebMessage({ v: 1, type: "restore" });
+    question.resolve(true);
+    await sharing;
+    const discard = vi.spyOn(h.store, "discardPending");
+    vi.spyOn(h.store, "pending").mockResolvedValueOnce(null); // the restore is between removing the file and writing it
+    await h.c.onWebMessage(ready);
+    expect(discard).not.toHaveBeenCalled();
+    expect(h.notified).toEqual([]);
+
+    gate.resolve();
+    await running;
+    await h.c.onWebMessage(ready);
+    expect(h.busy).toEqual([true, false]);
+    expect(h.notified).toEqual([COPY.importFailed]);
+    expect((await h.store.current())?.sha256).toBe(sha(C));
+  });
 });
 
 // A promote that failed or a pending copy that cannot be read must not leave a copy the user was told had failed:
