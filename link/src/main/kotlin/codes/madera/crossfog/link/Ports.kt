@@ -206,3 +206,13 @@ data class LinkConfig(
     ) { "timeouts must be positive" }
   }
 }
+
+/**
+ * The limits of a normal session over Wi-Fi, one for each end. [LinkConfig.confirmTimeoutMs] leaves room for the biggest
+ * item each way at about 190 kB/s. The watch waits less long for a quiet peer than the phone, so it is the watch, whose
+ * battery and Wi-Fi the wait costs, that ends a session with nothing more to carry. Guesses until a real device has run them.
+ */
+object WifiLimits {
+  val PHONE = LinkConfig(confirmTimeoutMs = 180_000)
+  val WATCH = PHONE.copy(silenceTimeoutMs = 15_000)
+}
