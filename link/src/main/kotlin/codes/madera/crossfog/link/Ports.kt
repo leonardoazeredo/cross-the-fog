@@ -67,7 +67,7 @@ interface WatchRouteStore {
 
 /** The watch's queue of recorded activities for the phone. */
 interface ActivityOutbox {
-  /** The activity to send next, or null. One whose [delete] returned is not offered again, even while it cannot be removed. */
+  /** The activity to send next, or null. One whose [delete] returned is not offered again while the app runs, even if it cannot be removed; after a restart it may be, once more. */
   fun next(): ActivityOffer?
 
   /**
@@ -173,16 +173,28 @@ interface LinkEvents {
 /**
  * How long an endpoint waits. [handshakeTimeoutMs] covers the TLS handshake until it finishes (the hello
  * wait is [helloTimeoutMs]); [pairingWindowMs] is how long a pairing code can be used (the spec gives none).
+ *
+ * [confirmTimeoutMs] runs from when an item is queued for sending, so it covers the item's whole way out and
+ * the answer's way back. The answer queues behind an item the peer is sending, so with 16 MiB each way the wait
+ * covers both: at the default that needs about 280 kB/s when each direction has its full speed at once, and about
+ * 560 kB/s when the two share it. A slower link would time out every time, so each radio sets it for its own speed.
+ *
+ * The last two are the [SessionDriver]'s: how long a peer may say nothing while no other wait is running, and
+ * how long the last messages and the peer's end of stream may take once the session is over (and how long a peer
+ * may go on sending to an end whose own send failed).
  */
 data class LinkConfig(
   val helloTimeoutMs: Long = 10_000,
   val confirmTimeoutMs: Long = 60_000,
   val handshakeTimeoutMs: Long = 10_000,
   val pairingWindowMs: Long = 5 * 60_000,
+  val silenceTimeoutMs: Long = 60_000,
+  val closeTimeoutMs: Long = 10_000,
 ) {
   init {
-    require(helloTimeoutMs > 0 && confirmTimeoutMs > 0 && handshakeTimeoutMs > 0 && pairingWindowMs > 0) {
-      "timeouts must be positive"
-    }
+    require(
+      helloTimeoutMs > 0 && confirmTimeoutMs > 0 && handshakeTimeoutMs > 0 && pairingWindowMs > 0 &&
+        silenceTimeoutMs > 0 && closeTimeoutMs > 0,
+    ) { "timeouts must be positive" }
   }
 }
