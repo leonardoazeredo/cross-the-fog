@@ -308,4 +308,79 @@ describe("alert owner", () => {
       expect(t.titles()).toEqual(["R"]);
     },
   );
+
+  describe("a notice", () => {
+    it("is read when its button is pressed, once, and not when Android dismisses it", () => {
+      const t = standIn();
+      let reads = 0;
+      t.owner.shell().notice("N", () => reads++);
+      expect(t.titles()).toEqual(["N"]);
+      t.shown[0]?.dismiss();
+      expect(reads).toBe(0);
+      press(t.shown[0], "OK");
+      press(t.shown[0], "OK");
+      expect(reads).toBe(1);
+    });
+
+    it("waits for an open question instead of refusing it", async () => {
+      const t = standIn();
+      const shell = t.owner.shell();
+      const a = ask(shell, "A");
+      let reads = 0;
+      shell.notice("N", () => reads++);
+      await flush();
+      expect(a).toEqual([]);
+      expect(t.titles()).toEqual(["A"]);
+
+      press(t.shown[0], "Yes");
+      await flush();
+      expect(a).toEqual([true]);
+      expect(t.titles()).toEqual(["A", "N"]);
+      press(t.shown[1], "OK");
+      expect(reads).toBe(1);
+    });
+
+    it("comes back after a question that took its place, also when the screen ends that one", () => {
+      const t = standIn();
+      const shell = t.owner.shell();
+      let reads = 0;
+      shell.notice("N", () => reads++);
+      ask(shell, "A");
+      press(t.shown[1], "Cancel");
+      expect(t.titles()).toEqual(["N", "A", "N"]);
+      ask(shell, "B");
+      shell.end();
+      expect(t.titles()).toEqual(["N", "A", "N", "B", "N"]);
+      press(t.shown[4], "OK");
+      expect(reads).toBe(1);
+      ask(t.owner.shell(), "C");
+      press(t.shown[5], "Yes");
+      expect(t.titles()).toEqual(["N", "A", "N", "B", "N", "C"]);
+    });
+
+    it("is shown once when the app comes to the front", () => {
+      const t = standIn();
+      t.leave();
+      let reads = 0;
+      t.owner.shell().notice("N", () => reads++);
+      expect(t.shown).toHaveLength(0);
+      t.back();
+      t.leave();
+      t.back();
+      expect(t.titles()).toEqual(["N"]);
+      press(t.shown[0], "OK");
+      expect(reads).toBe(1);
+    });
+
+    it("gives way to the same notice of a screen that was built anew, and does not come back after it", () => {
+      const t = standIn();
+      const reads: string[] = [];
+      t.owner.shell().notice("N", () => reads.push("old"));
+      t.owner.shell().notice("N", () => reads.push("new"));
+      press(t.shown[0], "OK");
+      press(t.shown[1], "OK");
+      expect(reads).toEqual(["new"]);
+      expect(t.titles()).toEqual(["N", "N"]);
+    });
+  });
 });
