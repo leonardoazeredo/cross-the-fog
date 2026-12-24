@@ -13,6 +13,7 @@ import codes.madera.crossfog.link.PhoneRouteStore
 import codes.madera.crossfog.link.Refusal
 import codes.madera.crossfog.link.RouteOffer
 import codes.madera.crossfog.link.SaveResult
+import java.io.IOException
 
 /**
  * The phone's routes for the watch, kept in the outbox [store]. Compound steps hold the store's own
@@ -72,19 +73,28 @@ internal class OutboxRoutes(
   override fun nextQueued(): RouteOffer? {
     synchronized(store) {
       retryDeletes()
-      val queued = store.listOldestFirst()
-      // An empty listing may be a failed one, and forgetting on it would offer given-up routes again. A count
-      // left over in a queue that is really empty goes when its route is queued.
-      if (queued.isNotEmpty()) setAsides.keepOnly(queued)
+      // A throw would close the session, and the watch's walks would not arrive either. Nothing is forgotten on a
+      // failed listing, or given-up routes would be offered again.
+      val queued = try {
+        store.listOldestFirst()
+      } catch (e: IOException) {
+        log("queued routes not listed: ${e.javaClass.simpleName}")
+        return null
+      }
+      setAsides.keepOnly(queued)
       val remaining = queued.filterTo(mutableListOf()) { it !in undeleted && setAsides.of(it) < GIVEN_UP }
       while (remaining.isNotEmpty()) {
         val id = ledger.prefer(remaining) ?: break
         remaining.remove(id)
-        // An item that can never be opened must not hold up the routes behind it; the page removes
-        // such files through discardUnreadableRoutes.
+        // A route that cannot be opened, or whose file cannot be read now, must not hold up the routes behind it; the
+        // page removes through discardUnreadableRoutes those still unreadable when it loads. Any other failure is
+        // the key's, which hits every route alike, so it goes up and closes the session.
         val offer = try {
           store.read(id)?.let { Frames.parseRouteOffer(it) }
         } catch (e: UnreadableItemException) {
+          null
+        } catch (e: IOException) {
+          log("queued route not read: ${e.javaClass.simpleName}")
           null
         } catch (e: FrameException) {
           null
