@@ -16,7 +16,7 @@ export interface CopyMeta {
 }
 
 /** Whether a copy is saved could not be told, so none may be taken for lost. The message names no file. */
-export class SavedFogUnreadError extends Error {
+class SavedFogUnreadError extends Error {
   override readonly name = "SavedFogUnreadError";
   constructor() {
     super("the saved fog could not be read");
