@@ -32,8 +32,11 @@ export class UnknownRouteError extends Error {
 }
 
 export interface ActivityStore {
-  /** Idempotent by id: a known id changes nothing and reports `stored: false`. */
-  add(activity: Activity): Promise<{ stored: boolean }>;
+  /**
+   * Idempotent by id: a known id changes nothing and reports `stored: false`. With `provisional` a later start can still
+   * put an older history in the place of this one, so the caller keeps its own copy and adds it again then.
+   */
+  add(activity: Activity): Promise<{ stored: boolean; provisional?: boolean }>;
   /** The rows that read; a row whose JSON does not parse is left out (`listReadable` counts it). */
   list(): Promise<ActivitySummary[]>;
   /** `list` plus how many rows could not be read, so the page can say so instead of hiding them. */
