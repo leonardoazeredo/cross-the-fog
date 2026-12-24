@@ -39,13 +39,16 @@ class KeyFileTest {
   private var keystoreAnswers = true
   private var dropFails = false
   private val synced = mutableListOf<File>()
+  private val logged = mutableListOf<String>()
   private var onSync: (File) -> Unit = {}
+
+  private val context = object : ContextWrapper(null) {
+    override fun getNoBackupFilesDir() = noBackup
+  }
 
   private fun keys() = withKeystore({ null }) {
     Keys(
-      object : ContextWrapper(null) {
-        override fun getNoBackupFilesDir() = noBackup
-      },
+      context,
       sqlite,
       // As on Android 10 and 11, where a look that fails answers as for a key that is gone.
       readKek = { entry.takeIf { keystoreAnswers } },
@@ -57,6 +60,7 @@ class KeyFileTest {
         onSync(it)
         synced += it
       },
+      log = { logged += it },
     ) {
       if (dropFails || !keystoreAnswers) throw KeyStoreException("busy")
       entry = null
@@ -71,11 +75,36 @@ class KeyFileTest {
 
   private class Step(val name: String, val breakIt: () -> Unit, val repair: () -> Unit)
 
-  private fun syncOf(folder: File) = Step(
-    "sync of ${folder.name}",
-    { onSync = { if (it == folder) throw ErrnoException("fsync", 5) } },
-    { onSync = {} },
-  )
+  private val syncOfANewFolder =
+    Step("sync of a new folder", { onSync = { if (it == noBackup) throw ErrnoException("fsync", 5) } }, { onSync = {} })
+
+  /** The sync fails with the new file in its place; [first] runs just before. */
+  private fun failSyncAfterTheMove(first: () -> Unit = {}) {
+    onSync = {
+      if (it == dir && file.exists()) {
+        first()
+        throw IOException("sync of $file")
+      }
+    }
+  }
+
+  private val syncAfterTheMove = Step("sync after the move", { failSyncAfterTheMove() }, { onSync = {} })
+
+  /** As [failSyncAfterTheMove], and neither half can be dropped again. */
+  private fun failSyncAndCleanUp() = failSyncAfterTheMove {
+    dropFails = true
+    dir.setWritable(false)
+  }
+
+  private fun repairSyncAndCleanUp() {
+    onSync = {}
+    dropFails = false
+    dir.setWritable(true)
+    synced.clear()
+    logged.clear()
+  }
+
+  private fun aDatabase(name: String = "crossfog.db") = File(sqlite, name).apply { writeBytes(ByteArray(16)) }
 
   /** The steps before the new file is in its place that fail here without a seam; `LinkFilesTest` has the others. */
   private val beforeTheMove = listOf(
@@ -103,8 +132,8 @@ class KeyFileTest {
     assumeFalse("root writes to any folder", System.getProperty("user.name") == "root")
     val steps = listOf(
       Step("folder", { dir.writeBytes(ByteArray(1)) }, { dir.delete() }),
-      syncOf(noBackup),
-      syncOf(dir),
+      syncOfANewFolder,
+      syncAfterTheMove,
     ) + beforeTheMove
     for (step in steps) {
       step.breakIt()
@@ -124,23 +153,16 @@ class KeyFileTest {
   fun aFailedSyncThatLeavesOneHalfReadsAsLostAndCanBeReset() {
     assumeFalse("root deletes from any folder", System.getProperty("user.name") == "root")
     val halves = mapOf<String, () -> Unit>(
-      "the Keystore key stays" to { dropFails = true },
-      "the file stays" to { dir.setWritable(false) },
+      "new Keystore key not dropped: KeyStoreException" to { dropFails = true },
+      "new key file not dropped" to { dir.setWritable(false) },
     )
-    for ((name, stay) in halves) {
-      onSync = {
-        if (it == dir && file.exists()) {
-          stay()
-          throw IOException("sync")
-        }
-      }
-      val failure = assertThrows(name, IOException::class.java) { keys().databaseKey() }
-      assertEquals(name, "sync", failure.message)
-      assertEquals(name, KeyState.LOST, keys().keyState())
-      assertThrows(name, KeyLostException::class.java) { keys().databaseKey() }
-      onSync = {}
-      dropFails = false
-      dir.setWritable(true)
+    for ((line, stay) in halves) {
+      failSyncAfterTheMove(stay)
+      assertThrows(line, IOException::class.java) { keys().databaseKey() }
+      assertEquals(listOf(line), logged)
+      assertEquals(line, KeyState.LOST, keys().keyState())
+      assertThrows(line, KeyLostException::class.java) { keys().databaseKey() }
+      repairSyncAndCleanUp()
       keys().resetKeys()
       assertKept(keys().databaseKey())
       keys().run {
@@ -163,19 +185,11 @@ class KeyFileTest {
   @Test
   fun aKeyFileThatWasNotSyncedAndCouldNotBeDroppedIsSyncedBeforeADatabaseIsMadeWithIt() {
     assumeFalse("root deletes from any folder", System.getProperty("user.name") == "root")
-    onSync = {
-      if (it == dir && file.exists()) {
-        dropFails = true
-        dir.setWritable(false)
-        throw IOException("sync")
-      }
-    }
+    failSyncAndCleanUp()
     assertThrows(IOException::class.java) { keys().databaseKey() }
     assertEquals("both halves are still there", KeyState.EXISTING, keys().keyState())
     assertThrows(IOException::class.java) { keys().databaseKey() }
-    dir.setWritable(true)
-    onSync = {}
-    synced.clear()
+    repairSyncAndCleanUp()
     val key = keys().databaseKey()
     assertEquals(setOf(noBackup, dir), synced.toSet())
     assertKept(key)
@@ -185,12 +199,42 @@ class KeyFileTest {
   fun aDatabaseThatIsThereOpensAlsoWhenNoFolderCanBeSynced() {
     for (name in listOf("crossfog.db", "crossfog.replaced.db")) {
       val key = keys().databaseKey()
-      val database = File(sqlite, name).apply { writeBytes(ByteArray(16)) }
-      onSync = { throw IOException("sync") }
+      val database = aDatabase(name)
+      synced.clear()
       assertArrayEquals(name, key, keys().databaseKey())
-      onSync = {}
+      assertEquals(name, setOf(noBackup, dir), synced.toSet())
+      failSyncAfterTheMove()
+      assertArrayEquals(name, key, keys().databaseKey())
+      assertEquals("the class alone", listOf("key folder not synced: IOException"), logged)
+      repairSyncAndCleanUp()
       database.delete()
     }
+  }
+
+  @Test
+  fun aReplacementThatWasNotSyncedAndCouldNotBeDroppedIsSyncedWhenTheNextRestoreTakesIt() {
+    assumeFalse("root deletes from any folder", System.getProperty("user.name") == "root")
+    aLostKey()
+    aDatabase()
+    failSyncAndCleanUp()
+    assertThrows(IOException::class.java) { keys().replaceLostDatabaseKey(replacement.copyOf()) }
+    assertEquals("both halves are still there", KeyState.EXISTING, keys().keyState())
+    repairSyncAndCleanUp()
+    assertArrayEquals(replacement, keys().databaseKey())
+    assertEquals(setOf(noBackup, dir), synced.toSet())
+  }
+
+  /** On the JVM a call of Android's own shows as a call of the SDK stub. */
+  @Test
+  fun byDefaultTheFoldersAreSyncedAndAFailureIsLogged() {
+    val keys = withKeystore({ null }) {
+      Keys(context, sqlite, readKek = { entry }, makeKek = { SecretKeySpec(ByteArray(32), "AES") })
+    }
+    fun stub() = assertThrows(RuntimeException::class.java) { keys.databaseKey() }.message!!
+    assertTrue(stub().contains("android.system.Os "))
+    keys().databaseKey()
+    aDatabase()
+    assertTrue(stub().contains("android.util.Log "))
   }
 
   /** The bytes of a key file that nothing opens any more. */
@@ -228,15 +272,22 @@ class KeyFileTest {
   }
 
   @Test
-  fun aReplacementWhoseFolderIsNotSyncedIsNoKey() {
+  fun aReplacementWhoseFolderIsNotSyncedIsNoKeyAndTheNextRestoreGetsANewOne() {
     aLostKey()
-    syncOf(dir).breakIt()
+    aDatabase()
+    syncAfterTheMove.breakIt()
     assertThrows(IOException::class.java) { keys().replaceLostDatabaseKey(replacement.copyOf()) }
     assertNull(entry)
     assertFalse(file.exists())
     assertEquals(KeyState.FRESH, keys().keyState())
+    syncAfterTheMove.repair()
+    assertKept(keys().databaseKey())
   }
 
+  /**
+   * The Keystore here cannot be reached at all, so that nothing in it is deleted either. One that answers and fails only
+   * to make the new key has lost the old one: Android 10 and 11 delete it before they make another.
+   */
   @Test
   fun aKeyThatOnlySeemedLostIsStillThereWhenNoNewOneCouldBeMade() {
     val key = keys().databaseKey()

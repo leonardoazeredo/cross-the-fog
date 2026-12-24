@@ -70,6 +70,8 @@ class Keys(
   private val makeKek: ((String) -> SecretKey)? = null,
   // A seam for the test of a folder that cannot be synced.
   private val syncDir: (File) -> Unit = ::fsyncDirectory,
+  // Takes an error's class or a fixed line, never a message: that can name the key's file.
+  private val log: (String) -> Unit = { Log.w(TAG, it) },
   // A seam for the test of a Keystore that refuses to drop its entry. Last, so a trailing lambda binds to it.
   private val deleteAlias: ((String) -> Unit)? = null,
 ) {
@@ -109,9 +111,14 @@ class Keys(
       )
       else -> {
         // A write that was stopped after its move, or whose clean-up failed too, leaves a key that reads and that a
-        // power cut can still take. Not with a database: this may be its only key, and a sync that fails must not
-        // keep it shut.
-        if (!databaseExists()) syncKeyFolders()
+        // power cut can still take.
+        try {
+          syncKeyFolders()
+        } catch (e: Exception) {
+          // This may be the only key of the database that is there, which a failed sync must not keep shut.
+          if (!databaseExists()) throw e
+          log("key folder not synced: ${e.javaClass.simpleName}")
+        }
         readDatabaseKey()
       }
     }
@@ -206,7 +213,7 @@ class Keys(
       itemsWait = { sealedDirs.any { dir -> dir.listFiles().orEmpty().any { it.name.endsWith(".bin") } } },
       pause = { if (!Looper.getMainLooper().isCurrentThread) Thread.sleep(KEYSTORE_RETRY_PAUSE_MS) },
     ) { itemsLost ->
-      if (itemsLost) Log.w(TAG, "staging alias was missing; items staged before it cannot be read")
+      if (itemsLost) log("staging alias was missing; items staged before it cannot be read")
       generateKey(STAGING_ALIAS)
     }
   }
@@ -229,10 +236,13 @@ class Keys(
       ) { inPlace = true }
     } catch (e: Exception) {
       // An alias without its file reads as a lost key; a failed write must not leave one behind.
-      dropKek()?.let(e::addSuppressed)
+      dropKek()?.let {
+        e.addSuppressed(it)
+        log("new Keystore key not dropped: ${it.javaClass.simpleName}")
+      }
       // Nor the new file, which a power cut can still take: beside an alias that could not be dropped it reads as a
       // key that was kept.
-      if (inPlace) databaseKeyFile.delete()
+      if (inPlace && !databaseKeyFile.delete()) log("new key file not dropped")
       throw e
     }
   }

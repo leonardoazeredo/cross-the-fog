@@ -155,7 +155,7 @@ class PlatformModule : Module() {
     View(QrScanView::class) {
       Events("onScanned", "onOtherQr", "onCameraFailed")
 
-      OnViewDestroys { view: QrScanView -> view.stop() }
+      OnViewDestroys { view: QrScanView -> view.destroyed() }
     }
 
     debugFunctions { bytes -> coded(log) { stageActivity(bytes) } }
