@@ -62,7 +62,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     "expo-asset",
     "expo-sharing",
     "expo-status-bar",
-    "expo-router",
+    ["expo-router", { sitemap: false }],
     ["expo-sqlite", { useSQLCipher: true }],
     "./plugins/withExpoSceneDelegate",
     "./plugins/withNoBackup.cjs",
@@ -74,6 +74,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     ["expo-share-intent", { disableIOS: true, androidIntentFilters: shareMime }],
   ],
   extra: {
+    // With `sitemap: false` above it leaves the app no screens but its own, so a link to anything else opens nothing.
+    // The router reads it, but no doc or option of its plugin names it: `nativeIntentStack.test.ts` fails if it stops.
+    router: { notFound: false },
     eas: { projectId: "caaa478d-1167-481c-bbb5-0339a7fbfadb" },
     e2e: process.env.CROSSFOG_E2E === "1",
     // The e2e stand-in's origin, or null; only an e2e build can have one (see scripts/web/standIn.cjs).

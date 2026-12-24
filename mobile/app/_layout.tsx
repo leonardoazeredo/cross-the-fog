@@ -14,12 +14,17 @@ if (typeof ErrorUtils !== "undefined") {
 export default function RootLayout() {
   return (
     <ShareIntentProvider>
+      {/* Each screen can be open only once: opened again, it comes to the front as it is. Otherwise a link to the map
+          opens a second map over another screen, and a second quick tap a second camera over the first. */}
       <Stack>
-        <Stack.Screen name="index" options={{ headerShown: false }} />
-        <Stack.Screen name="about" options={{ presentation: "modal", title: "About" }} />
+        <Stack.Screen name="index" dangerouslySingular options={{ headerShown: false }} />
+        <Stack.Screen
+          name="about"
+          dangerouslySingular
+          options={{ presentation: "modal", title: "About" }}
+        />
         <Stack.Screen
           name="pair"
-          // A second quick tap must not open a second camera over the first.
           dangerouslySingular
           options={{ presentation: "modal", title: COPY.pairTitle }}
         />

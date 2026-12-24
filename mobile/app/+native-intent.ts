@@ -7,7 +7,7 @@ const PAIRING_CODE = /^crossfog:[0-9]+:/;
 
 export function redirectSystemPath(args: { path: string; initial: boolean }): string | null {
   try {
-    // In a running app "/" is no way back to the map: over another screen it opens a second one. Null opens nothing.
+    // Null opens nothing: "/" would bring the map to the front in a running app, over a scan screen that is open.
     if (PAIRING_CODE.test(args.path)) return args.initial ? "/" : null;
     if (args.path.includes(`dataUrl=${getShareExtensionKey()}`)) return "/";
     const file = fileFromSystemPath(args.path);
