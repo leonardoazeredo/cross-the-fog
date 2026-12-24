@@ -387,7 +387,7 @@ export function createController(deps: ControllerDeps): Controller {
       await started;
       // First: a stream failing while the import is being dropped would end it a second time.
       stopPageRequests();
-      await importFlow.processGone();
+      await importFlow.processGone(restoring);
       await doRemount();
     },
 

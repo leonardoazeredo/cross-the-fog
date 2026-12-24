@@ -1470,6 +1470,82 @@ describe("a ready that finds no pending copy", () => {
     expect(h.notified).toEqual([COPY.importFailed]);
   });
 
+  it("is told once when the page dies before it, and the file does not outlive the import", async () => {
+    const h = await savedThenImportingB();
+    await h.c.onIncoming({ uri: cSrc, name: "c.zip" });
+    damagePending(h);
+    h.sent.length = 0;
+
+    await h.c.onProcessGone();
+    expect(h.busy).toEqual([true, false]);
+    expect(h.released).toContain(cSrc);
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(ready);
+
+    expect(noNotice(h)).toEqual([{ v: 1, type: "notice", text: COPY.importFailed }]);
+    expect(h.notified).toEqual([]);
+    expect(h.sent[0]).toMatchObject({ type: "reload", role: "current", fingerprint: sha(A) });
+    expect(await h.store.recover()).toEqual({ discardedPending: false });
+  });
+
+  it("is not told a second time when the page dies while the ready ends it", async () => {
+    const h = await importingHarness();
+    damagePending(h);
+    const gate = deferred<void>();
+    const discard = h.store.discardPending;
+    vi.spyOn(h.store, "discardPending").mockImplementationOnce(async () => {
+      await gate.promise;
+      await discard();
+    });
+    const readying = h.c.onWebMessage(ready);
+    await vi.waitFor(() => expect(h.store.discardPending).toHaveBeenCalled());
+    await h.c.onProcessGone();
+    gate.resolve();
+    await readying;
+    await h.c.onWebMessage(ready);
+    expect(h.notified).toEqual([COPY.importFailed]);
+    expect(noNotice(h)).toEqual([]);
+    expect(h.busy.at(-1)).toBe(false);
+  });
+
+  it("is not told that a kept import failed when the page dies as it is kept", async () => {
+    const h = await importingHarness();
+    await h.c.onWebMessage(ready);
+    const promote = h.store.promotePending;
+    vi.spyOn(h.store, "promotePending").mockImplementation(async () => {
+      await promote();
+      await h.c.onProcessGone();
+    });
+    await h.c.onWebMessage(loadedB);
+    await h.c.onWebMessage(ready);
+    expect(noNotice(h)).toEqual([]);
+    expect(h.sent.at(-1)).toMatchObject({ role: "current", fingerprint: sha(B) });
+  });
+
+  it("is told, and the restore's copy left alone, when the page dies while a restore is staging", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    const question = deferred<boolean>();
+    h.confirmReplace.mockReturnValueOnce(question.promise);
+    const sharing = h.c.onIncoming({ uri: bSrc, name: "b.zip" });
+    await vi.waitFor(() => expect(h.confirmReplace).toHaveBeenCalled());
+    const restoring = deferred<boolean>();
+    h.flows.restore.mockReturnValueOnce(restoring.promise);
+    const running = h.c.onWebMessage({ v: 1, type: "restore" });
+    question.resolve(true);
+    await sharing;
+    const discard = vi.spyOn(h.store, "discardPending");
+    vi.spyOn(h.store, "pending").mockResolvedValueOnce(null);
+    await h.c.onProcessGone();
+    expect(discard).not.toHaveBeenCalled();
+    expect(h.busy).toEqual([true, false]);
+    await h.c.onWebMessage(ready);
+    expect(noNotice(h)).toHaveLength(1);
+    restoring.resolve(false);
+    await running;
+  });
+
   it("does not hold the flows up behind the queued share's question", async () => {
     const h = await savedThenImportingB();
     await h.c.onIncoming({ uri: cSrc, name: "c.zip" });
