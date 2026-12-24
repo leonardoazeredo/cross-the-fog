@@ -2245,6 +2245,31 @@ describe("a page that asks for a copy the store no longer has", () => {
     expect((await h.store.pending())?.sha256).toBe(sha(B));
   });
 
+  it("leaves alone an import of that same file which begins while the guard is written", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, bSrc, "b.zip");
+    await h.c.start();
+    await h.c.onWebMessage(ready);
+    vi.spyOn(h.store, "current").mockResolvedValueOnce(null);
+    const gate = deferred<void>();
+    const remove = h.fs.remove.bind(h.fs);
+    h.fs.remove = async (name) => {
+      if (name === "restoring.json") await gate.promise;
+      return remove(name);
+    };
+    const asking = h.c.onWebMessage(needBytesB);
+    await vi.waitFor(() => expect(warn.mock.calls).toEqual([ASKED]));
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    gate.resolve();
+    await asking;
+
+    expect(h.busy).toEqual([true]);
+    expect(h.notified).toEqual([]);
+    expect((await h.store.pending())?.sha256).toBe(sha(B));
+  });
+
   it("clears nothing while a restore runs", async () => {
     const h = createHarness();
     await saveToStore(h.store, aSrc, "a.zip");

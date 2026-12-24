@@ -211,10 +211,12 @@ export function createController(deps: ControllerDeps): Controller {
     if (abort.signal.aborted) return;
     if (!meta) {
       console.warn("crossfog: controller the page asked for a copy the store no longer has");
-      await takeBackAttempt(fingerprint);
       // An import that waits on another copy is not over, and while a restore runs the pending copy is the restore's.
       const waiting = fingerprint === servedPending && !restoring ? importFlow.waiting() : null;
-      if (waiting) await importFlow.copyGone(waiting);
+      await Promise.all([
+        waiting ? importFlow.copyGone(waiting) : null,
+        takeBackAttempt(fingerprint),
+      ]);
       return;
     }
     try {
