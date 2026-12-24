@@ -12,13 +12,17 @@ export const REPLACED_DB = "crossfog.replaced.db";
 /** The SQLite directory, by file name. A database may have `-wal` and `-shm` sidecars next to it. */
 export interface DatabaseFiles {
   pathOf(name: string): string;
-  /** Also false when the look itself fails, so a "no" alone must never lead to a delete. */
+  /** Also false when the look itself fails: a "yes" is a fact, a "no" is none. */
   exists(name: string): boolean;
-  /** Looks first, as `exists` does: a file it wrongly finds missing stays. */
+  /** Nothing to do when the file is not there; throws when it still is. */
   remove(name: string): void;
-  /** Throws, changing nothing, when `to` is there. */
+  /** Moves the whole file, or throws and changes nothing: also when `to` is there and when `from` is not. */
   move(from: string, to: string): void;
 }
+
+/** For the places where a wrong "no" would cost a file its place or its log: a "no" is asked for again. */
+export const isThere = (files: DatabaseFiles, name: string) =>
+  files.exists(name) || files.exists(name);
 
 const SIDECARS = ["-wal", "-shm"];
 

@@ -1,6 +1,6 @@
 import * as DocumentPicker from "expo-document-picker";
 import { Directory, File, Paths } from "expo-file-system";
-import { type DatabaseFiles, LIVE_DB } from "../backup/replace.js";
+import { type DatabaseFiles, isThere, LIVE_DB } from "../backup/replace.js";
 import type { Scratch } from "../backup/types.js";
 import type { SourceFile } from "../fog/store.js";
 import { copyToUri, createDocument, displayNameOf } from "./platformModule.js";
@@ -14,17 +14,24 @@ const sqliteDir = () => new Directory(Paths.document, "SQLite");
 
 export function createDatabaseFiles(): DatabaseFiles {
   const fileAt = (name: string) => new File(sqliteDir(), name);
-  return {
+  const files: DatabaseFiles = {
     pathOf: (name) => toPath(fileAt(name).uri),
     exists: (name) => fileAt(name).exists,
     remove(name) {
-      const f = fileAt(name);
-      if (f.exists) f.delete();
+      // Tried first, since a look that finds nothing does not mean that nothing is there; Expo's delete also throws for that.
+      try {
+        fileAt(name).delete();
+      } catch (e) {
+        if (isThere(files, name)) throw e;
+      }
     },
+    // Not `moveSync`: where a rename does not work that copies and then deletes, and dies with a part of the file or with
+    // both. In one folder `rename` is a rename or a throw. Both refuse a target they find.
     move(from, to) {
-      fileAt(from).moveSync(fileAt(to));
+      fileAt(from).rename(to);
     },
   };
+  return files;
 }
 
 const scratchDir = () => new Directory(Paths.cache, "backup");
