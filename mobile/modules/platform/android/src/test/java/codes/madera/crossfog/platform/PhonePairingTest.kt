@@ -49,7 +49,7 @@ class PhonePairingTest {
 
   private fun assertOldPinStays() {
     assertArrayEquals(oldPin, phone.pins.get())
-    assertEquals("nothing changed, so nothing is said", emptyList<Boolean>(), phone.events.toList())
+    assertEquals("what this phone stores did not change, so nothing is said", emptyList<Boolean>(), phone.events.toList())
   }
 
   @After

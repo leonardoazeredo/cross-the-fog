@@ -126,7 +126,8 @@ internal class PhonePairing(
   /** Goes no further than [Attempt.abandon]: the attempt was cancelled or unpaired between two steps. */
   private class DecidedException : Exception()
 
-  private class UnreachableException(cause: Exception) : Exception(cause)
+  /** [connectError] is not its cause, whose text an exception takes into its own: this one's holds the address. */
+  private class UnreachableException(val connectError: Exception) : Exception()
 
   private inner class Attempt(private val onOutcome: (PairFailureKind?) -> Unit) : LinkEvents, PinStore by pins {
     // All but the session are read and written under the lock.
@@ -198,7 +199,7 @@ internal class PhonePairing(
         (outcome == null).also { decide(if (why is UnreachableException) PairFailureKind.UNREACHABLE else PairFailureKind.FAILED) }
       }
       // Not after a cancel: the connect fails then because this end closed the socket.
-      if (news) note(if (why is UnreachableException) why.cause!! else why)
+      if (news) note(if (why is UnreachableException) why.connectError else why)
       close(lock.withLock { socket })
       finish()
     }
