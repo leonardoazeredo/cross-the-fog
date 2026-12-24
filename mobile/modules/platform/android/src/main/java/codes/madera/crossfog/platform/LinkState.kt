@@ -45,8 +45,8 @@ internal class LinkState(
         }
       }
     } catch (e: Exception) {
-      // A pin store that cannot be read is no proof of a pairing, and a Keystore that cannot answer says
-      // nothing about the key. The next status asks again.
+      // A pin store that cannot be read is no proof of a pairing, a Keystore that cannot answer says nothing
+      // about the key, and a clear that failed may have left the pin. The next status asks again.
       false
     }
     return LinkStatus(paired, reachable = false).also { if (cleared) onChange(it) }
