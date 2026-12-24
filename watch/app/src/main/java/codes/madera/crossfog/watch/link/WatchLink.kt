@@ -63,13 +63,14 @@ internal class RecordingOutboxHook(
 /**
  * The watch's half of the link that does not need a radio: the walks waiting for the phone, the routes
  * it may send, the ledger, and the pairing state. Nothing here can pair or reach a phone; [status]
- * says so by reading what is stored.
+ * says so by reading what is stored. Sessions and pairing must use this [pins]: [status] clears a pin whose
+ * key is gone under its monitor, which another instance would not share.
  */
 internal class WatchLink(
     val outbox: WatchOutbox,
     ledger: ItemLedger,
     val routes: WatchRoutes,
-    private val pins: PinStore,
+    val pins: PinStore,
     private val identityPresent: () -> Boolean,
 ) {
     val events = WatchLinkEvents(ledger, outbox)

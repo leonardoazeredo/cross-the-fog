@@ -77,6 +77,13 @@ internal class FilePinStore(
         if (!file.delete() && file.exists()) throw IOException("cannot delete the pin")
         syncDir(dir)
     }
+
+    @Synchronized
+    override fun clearIfStale(keyIsGone: () -> Boolean): Boolean {
+        if (!keyIsGone()) return false
+        clear()
+        return true
+    }
 }
 
 /** The item ledger's counts, kept as the text the ledger writes (ids and counts only). */

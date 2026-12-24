@@ -52,6 +52,8 @@ class KeystoreIdentityTest {
     override fun clear() {
       pin = null
     }
+
+    override fun clearIfStale(keyIsGone: () -> Boolean) = keyIsGone().also { if (it) clear() }
   }
 
   private class Pipe : ByteStream {
