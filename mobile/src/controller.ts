@@ -54,8 +54,8 @@ interface ServedCopy {
   waiting: RunningImport | null;
   /** The guard counted this start and none of the copy has been sent, so a copy that cannot be read is taken back. */
   countedUnsent: boolean;
-  /** The page still has to say how it loaded; no longer once it did, or when the copy could not be sent. */
-  verdictDue: boolean;
+  /** It could not be sent, so the page gives no verdict on it. */
+  unsendable: boolean;
   /** Aborted when the page dies, is reloaded or gives its verdict: every request for the copy stops, at any point. */
   requests: AbortController;
 }
@@ -126,7 +126,7 @@ export function createController(deps: ControllerDeps): Controller {
 
   // The guard is for a page that dies of its copy, which one that never got it cannot have done.
   async function notSent(copy: ServedCopy): Promise<void> {
-    copy.verdictDue = false;
+    copy.unsendable = true;
     if (!copy.countedUnsent) return;
     copy.countedUnsent = false;
     try {
@@ -151,8 +151,8 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   async function doRemount(): Promise<void> {
-    // One that died with a verdict due may have died of its copy at once, however late the phone heard of it.
-    const diedLoading = page.over && page.copy?.verdictDue;
+    // One that died before its verdict may have died of its copy at once, however late the phone heard of it.
+    const diedLoading = page.over && page.copy && !page.copy.unsendable;
     if (!diedLoading && deps.now() - page.toldAt >= SHOWN_MS) noticesShown(page);
     endPage();
     page = newPage(page.load + 1);
@@ -220,7 +220,7 @@ export function createController(deps: ControllerDeps): Controller {
         pending: pending !== null,
         waiting: pending ? waiting : null,
         countedUnsent: pending === null,
-        verdictDue: true,
+        unsendable: false,
         requests: new AbortController(),
       };
       deps.send({
@@ -306,11 +306,8 @@ export function createController(deps: ControllerDeps): Controller {
     const copy = p.copy?.fingerprint === msg.fingerprint ? p.copy : null;
     // The page has its verdict, so a stream still sending to it has nothing left to fail. Before the store is read too:
     // a throw from it meanwhile would end the import a second time.
-    if (copy) {
-      copy.requests.abort();
-      copy.verdictDue = false;
-      noticesShown(p);
-    }
+    copy?.requests.abort();
+    if (copy) noticesShown(p);
     try {
       const pending = await store.pending();
       if (!copy?.pending || pending?.sha256 !== msg.fingerprint) {
