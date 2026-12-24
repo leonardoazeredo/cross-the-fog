@@ -352,7 +352,9 @@ export async function restoreNoticeRead(): Promise<void> {
     if (history?.kind !== "ready" || history.restoreNotice === undefined) return;
     delete history.restoreNotice;
     try {
-      await setMark(history.db, null);
+      // A transaction has its own connection. SQLCipher gives one up for good at the first damaged page that it reads, and
+      // the list of walks may have come upon such a page before the owner has read this.
+      await history.db.transaction((tx) => setMark(tx, null));
     } catch (e) {
       warnClass("restore", "notice", e);
     }

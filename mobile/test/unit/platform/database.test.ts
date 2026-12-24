@@ -135,7 +135,9 @@ const driver = (): SqlDriver & { contents: string } => ({
     }
     return [{ n: empty.has(this.contents) ? 0 : 1 }] as T[];
   },
-  transaction: vi.fn(),
+  async transaction(fn) {
+    return fn(this);
+  },
   close: vi.fn(async function (this: { contents: string }) {
     events.push(`close ${this.contents}`);
   }),

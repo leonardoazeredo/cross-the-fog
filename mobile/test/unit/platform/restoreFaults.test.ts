@@ -512,3 +512,29 @@ describe("a start that finds what is left of a file that a restore was building"
     },
   );
 });
+
+it("tells of a damaged file until that was read, also when the list had come upon the damage before", async () => {
+  const damaged: Behaviour = { opens: true, verdict: "damaged" };
+  let left = JSON.stringify({
+    disk: { [LIVE_DB]: old({ of: "restored", mark: 0x43665263 }) },
+    arrived: [],
+    waiting: [],
+    told: "nothing",
+    key: KEY,
+  } satisfies PhoneState);
+  const startAndList = async (press?: "OK") => {
+    const phone = phoneWith(JSON.parse(left), damaged);
+    await newProcess();
+    const { createDatabase, restoreNoticeRead } = await import("../../../src/platform/database.js");
+    const history = await createDatabase();
+    if (history.kind !== "ready") throw new Error("the history did not open");
+    const { restoreNotice, db } = history;
+    await expect(db.all("SELECT * FROM activities")).rejects.toThrow("SQL logic error");
+    if (press) await restoreNoticeRead();
+    left = JSON.stringify(phone.state);
+    return restoreNotice;
+  };
+  expect(await startAndList()).toBe("damagedFileKept");
+  expect(await startAndList("OK")).toBe("damagedFileKept");
+  expect(await startAndList()).toBeUndefined();
+});

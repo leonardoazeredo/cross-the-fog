@@ -195,27 +195,39 @@ export class MemoryPhone {
       };
     };
     const seen = (): DbFile => this.read(name) ?? file;
-    const tx: SqlTx = {
-      exec: async (sql) => {
-        const mark = /^PRAGMA application_id = (\d+)$/.exec(sql)?.[1];
-        commit(mark === undefined ? {} : { mark: Number(mark) });
-      },
-      run: async (sql, params = []) => {
-        const walk = /^INSERT INTO activities/.test(sql) ? String(params[0]) : undefined;
-        if (walk !== undefined && seen().walks.includes(walk)) return { changes: 0 };
-        commit(walk === undefined ? {} : { walk });
-        return { changes: 1 };
-      },
-      all: async <T>(sql: string) => {
-        if (/user_version/.test(sql)) return [{ user_version: 3 }] as T[];
-        if (/application_id/.test(sql)) return [{ application_id: seen().mark }] as T[];
-        const n = /activities/.test(sql) ? seen().walks.length : 0;
-        return [{ n }] as T[];
-      },
+    // SQLCipher gives a connection up for good once a page that it reads does not verify; another one still works.
+    const connection = (): SqlTx => {
+      let givenUp = false;
+      const usable = () => {
+        if (givenUp) throw new Error("Error code 1: SQL logic error");
+      };
+      return {
+        exec: async (sql) => {
+          usable();
+          const mark = /^PRAGMA application_id = (\d+)$/.exec(sql)?.[1];
+          commit(mark === undefined ? {} : { mark: Number(mark) });
+        },
+        run: async (sql, params = []) => {
+          usable();
+          const walk = /^INSERT INTO activities/.test(sql) ? String(params[0]) : undefined;
+          if (walk !== undefined && seen().walks.includes(walk)) return { changes: 0 };
+          commit(walk === undefined ? {} : { walk });
+          return { changes: 1 };
+        },
+        all: async <T>(sql: string) => {
+          usable();
+          if (/user_version/.test(sql)) return [{ user_version: 3 }] as T[];
+          if (/application_id/.test(sql)) return [{ application_id: seen().mark }] as T[];
+          givenUp = this.behaviour(file.of, name).verdict === "damaged";
+          usable();
+          const n = /activities/.test(sql) ? seen().walks.length : 0;
+          return [{ n }] as T[];
+        },
+      };
     };
     return {
-      ...tx,
-      transaction: (fn) => fn(tx),
+      ...connection(),
+      transaction: (fn) => fn(connection()),
       exportTo: async () => {},
       close: async () => {
         if (!this.connections.has(file)) throw new Error("closed already");
