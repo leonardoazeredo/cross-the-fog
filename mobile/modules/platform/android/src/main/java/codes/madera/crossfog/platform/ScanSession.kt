@@ -18,12 +18,12 @@ private const val OPEN_WITHIN_MS = 10_000L
 private val FINAL_ERRORS = setOf(ERROR_STREAM_CONFIG, ERROR_CAMERA_DISABLED)
 
 /**
- * One camera view's scan as the main thread sees it. It ends once: with a code, with a camera that failed or with
+ * One scan of a camera view as the main thread sees it. It ends once: with a code, with a camera that failed or with
  * [stop]. The end gives back what the view took before it is told, and nothing is told after it.
  *
- * All but [image] and [frame] is for the main thread. [QrScan] reports on the analysis thread and holds its monitor meanwhile, for
- * which a stop waits, so a report from there is only posted. The view may stop before the post has run, which is why
- * each post looks again.
+ * All but [image] and [frame] is for the main thread. [QrScan] reports on the analysis thread and holds its monitor
+ * meanwhile, for which a stop waits, so a report from there is only posted. The view may stop before the post has run,
+ * which is why each post looks again.
  *
  * @param later runs a block on the main thread after a delay.
  * @param log gets the class of what was thrown or the number of CameraX's error, nothing else of either.
