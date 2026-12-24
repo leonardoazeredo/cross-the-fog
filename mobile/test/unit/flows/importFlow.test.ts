@@ -1302,6 +1302,13 @@ describe("one file shared twice", () => {
 
     held.open();
     await first;
+    // the queued share waits for the import, which goes on, and is the last to hold the file
+    expect(t.released).toEqual([]);
+    const ended = t.flow.loaded(LOADED_OK);
+    await t.tick();
+    t.reads.shift()?.();
+    await ended;
+    expect(t.begun).toEqual(["b.zip", "b.zip"]);
     expect(t.released).toEqual([B]);
   });
 

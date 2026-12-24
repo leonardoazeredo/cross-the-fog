@@ -2395,6 +2395,125 @@ describe("a verdict on the saved copy while the same file is imported", () => {
   });
 });
 
+describe("a page that dies while the file of an import is picked or copied", () => {
+  // The picker of a pick is open over the saved fog A, and the page under it dies and is replaced.
+  const diedUnderThePicker = async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    await h.c.onWebMessage(ready);
+    const pick = deferred<SourceFile | null>();
+    h.pickFile.mockReturnValueOnce(pick.promise);
+    const picking = h.c.onWebMessage(pickBackup);
+    await vi.waitFor(() => expect(h.pickFile).toHaveBeenCalled());
+    await h.c.onProcessGone();
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage({ v: 1, type: "loaded", fingerprint: sha(A), ok: true, tiles: 2 });
+    return { h, pick, picking };
+  };
+
+  it("leaves it the running one: no second pick, no restore and no clear starts beside it", async () => {
+    const { h, pick, picking } = await diedUnderThePicker();
+    expect(h.sent.at(-1)).toMatchObject({ role: "current", fingerprint: sha(A) });
+
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage({ v: 1, type: "restore" });
+    await h.c.onWebMessage({ v: 1, type: "clearSavedFog" });
+    expect(h.pickFile).toHaveBeenCalledTimes(1);
+    expect(h.flows.restore).not.toHaveBeenCalled();
+    expect(h.confirmClear).not.toHaveBeenCalled();
+    expect(h.notified).toEqual([COPY.restoreBusy]);
+
+    pick.resolve({ uri: bSrc, name: "b.zip" });
+    await picking;
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ role: "pending", fingerprint: sha(B) });
+    await h.c.onWebMessage(loadedB);
+    expect(h.busy).toEqual([true, false]);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect(noNotice(h)).toEqual([]);
+  });
+
+  it("stays busy, and alone, while the file is still being copied", async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    await h.c.onWebMessage(ready);
+    const copying = deferred<void>();
+    const importFrom = h.fs.importFrom.bind(h.fs);
+    h.fs.importFrom = async (...args) => {
+      await copying.promise;
+      return importFrom(...args);
+    };
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    const picking = h.c.onWebMessage(pickBackup);
+    await vi.waitFor(() => expect(h.busy).toEqual([true]));
+
+    await h.c.onProcessGone();
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(pickBackup);
+    expect(h.busy).toEqual([true]);
+    expect(h.pickFile).toHaveBeenCalledTimes(1);
+
+    copying.resolve();
+    await picking;
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(loadedB);
+    expect(h.busy).toEqual([true, false]);
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect(h.notified).toEqual([]);
+  });
+
+  it("keeps a share queued behind it, which is asked about once it has ended", async () => {
+    const { h, pick, picking } = await diedUnderThePicker();
+    await h.c.onIncoming({ uri: cSrc, name: "c.zip" });
+    await h.c.onProcessGone(); // once more, with the share queued
+    expect(h.confirmReplace).not.toHaveBeenCalled();
+    expect(h.released).toEqual([]);
+
+    pick.resolve({ uri: bSrc, name: "b.zip" });
+    await picking;
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(loadedB);
+    expect(h.confirmReplace).toHaveBeenCalledExactlyOnceWith("c.zip");
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect((await h.store.pending())?.sha256).toBe(sha(C));
+    expect(h.released).toEqual([bSrc, cSrc]);
+  });
+
+  it("ends it, tells the user once and serves the saved fog again when a later page dies of its copy", async () => {
+    const { h, pick, picking } = await diedUnderThePicker();
+    pick.resolve({ uri: bSrc, name: "b.zip" });
+    await picking;
+    await h.c.onWebMessage(ready);
+
+    await h.c.onProcessGone();
+    expect(h.busy).toEqual([true, false]);
+    expect(await h.store.pending()).toBeNull();
+    h.sent.length = 0;
+    await h.c.onWebMessage(ready);
+    expect(h.sent).toEqual([
+      expect.objectContaining({ type: "reload", role: "current", fingerprint: sha(A) }),
+      { v: 1, type: "notice", text: COPY.importFailed },
+    ]);
+    expect(h.notified).toEqual([]);
+    await h.c.onWebMessage(pickBackup);
+    expect(h.pickFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("ends it without a word when the picker is cancelled", async () => {
+    const { h, pick, picking } = await diedUnderThePicker();
+    pick.resolve(null);
+    await picking;
+    await h.c.onWebMessage(ready);
+    expect(h.notified).toEqual([]);
+    expect(noNotice(h)).toEqual([]);
+    expect(h.busy.at(-1)).toBe(false);
+    await h.c.onWebMessage(pickBackup);
+    expect(h.pickFile).toHaveBeenCalledTimes(2);
+  });
+});
+
 it("ends the import when the copy cannot be sent to the page", async () => {
   const h = await savedThenImportingB();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
