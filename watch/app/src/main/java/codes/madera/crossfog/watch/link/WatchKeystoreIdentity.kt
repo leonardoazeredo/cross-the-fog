@@ -12,8 +12,10 @@ import java.security.spec.ECGenParameterSpec
 import javax.security.auth.x500.X500Principal
 
 /**
- * This watch's key, asked for in four ways because the caller decides whether a new one may be made. Each throws when
- * the Keystore fails. [load] throws when no key is there; [make] keeps one that is; [replace] does not.
+ * This watch's key, asked for in four ways because the caller decides whether a new one may be made. [load] throws when
+ * no key is there; [make] keeps one that is; [replace] does not. Each throws when the Keystore fails, but on Android 10
+ * and 11 one that cannot be reached reads as one without the key: [isPresent] says false then, and [make] tries to
+ * make one.
  */
 internal class LinkIdentity(
     val isPresent: () -> Boolean,

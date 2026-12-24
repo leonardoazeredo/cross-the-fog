@@ -118,6 +118,13 @@ class WatchLinkFilesTest {
     }
 
     @Test
+    fun aPinThatCannotBeLookedUpIsNotNoPin() {
+        val store = FilePinStore(dir, {})
+        store.put(pin)
+        whileNotSearchable(dir) { assertThrows(IOException::class.java) { store.get() } }
+    }
+
+    @Test
     fun clearingAPinThatCannotBeLookedUpThrows() {
         val store = FilePinStore(dir, {})
         store.put(pin)

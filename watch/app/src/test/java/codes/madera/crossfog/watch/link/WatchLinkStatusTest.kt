@@ -60,10 +60,11 @@ class WatchLinkStatusTest {
     }
 
     @Test
-    fun aPinThatCannotBeReadReadsAsNotPairedAndAsksForNoKey() {
+    fun aPinThatCannotBeReadReadsAsNotPairedAndStaysWhateverTheKeystoreSays() {
         val file = File(tmp.root, "link/${WatchLinkNames.PIN_FILE}")
         file.mkdirs()
-        assertFalse(link { error("no question for the key") }.status().paired)
+        assertFalse(link().status().paired)
+        assertFalse(link { false }.status().paired)
         assertTrue("it was cleared", file.isDirectory)
     }
 
