@@ -2,15 +2,17 @@ package codes.madera.crossfog.platform
 
 import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemLedger
+import codes.madera.crossfog.link.PinStore
 import java.io.File
 
 /**
  * The phone's half of the link over its stores, built once per process: what the page asks of it
  * ([state]), the route queue and the activity sink a transport session will use ([routes], [sink]),
- * and the session's close and refusal handler ([events]). [emit] carries a named event to the page; an event holds
- * only ids, a revision or the two link-status flags, never a scanned code, a key or a pin. `routeSetAside` says
- * a route will not be offered to the watch until the page queues it again: it was moved aside, or could not be
- * and stays in the outbox.
+ * the session's close and refusal handler ([events]), and the pin store ([pins]). Sessions and pairing must use
+ * that one: [state] clears a pin whose key is gone under its monitor, which another instance would not share.
+ * [emit] carries a named event to the page; an event holds only ids, a revision or the two link-status flags,
+ * never a scanned code, a key or a pin. `routeSetAside` says a route will not be offered to the watch until the
+ * page queues it again: it was moved aside, or could not be and stays in the outbox.
  */
 internal class PhoneLink(
   staging: StagingStore,
@@ -23,7 +25,9 @@ internal class PhoneLink(
 ) {
   private val ledger = ItemLedger(FileLedgerStore(linkDir, syncDir), ItemKind.ROUTE)
 
-  val state = LinkState(FilePinStore(linkDir, syncDir), identityPresent, onChange = { status ->
+  val pins: PinStore = FilePinStore(linkDir, syncDir)
+
+  val state = LinkState(pins, identityPresent, onChange = { status ->
     emit("linkStatus", mapOf("paired" to status.paired, "reachable" to status.reachable))
   })
 

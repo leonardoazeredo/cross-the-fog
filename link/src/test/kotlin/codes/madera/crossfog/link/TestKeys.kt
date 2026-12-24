@@ -26,6 +26,8 @@ class MemoryPins(initial: ByteArray? = null) : PinStore {
   override fun clear() {
     pin = null
   }
+
+  override fun clearIfStale(keyIsGone: () -> Boolean) = keyIsGone().also { if (it) clear() }
 }
 
 /**

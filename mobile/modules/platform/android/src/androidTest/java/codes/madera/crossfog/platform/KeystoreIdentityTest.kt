@@ -52,6 +52,8 @@ class KeystoreIdentityTest {
     override fun clear() {
       pin = null
     }
+
+    override fun clearIfStale(keyIsGone: () -> Boolean) = keyIsGone().also { if (it) clear() }
   }
 
   private class Pipe : ByteStream {
@@ -114,6 +116,15 @@ class KeystoreIdentityTest {
     val id = KeystoreIdentity.loadOrCreate(phoneAlias)
     assertTrue(Spki.isP256(id.chain.first().publicKey))
     assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(id.chain.first().publicKey.encoded), id.spkiHash())
+  }
+
+  @Test
+  fun anIdentityExistsFromItsFirstLoadUntilItIsDeleted() {
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
+    KeystoreIdentity.loadOrCreate(phoneAlias)
+    assertTrue(KeystoreIdentity.exists(phoneAlias))
+    KeystoreIdentity.delete(phoneAlias)
+    assertFalse(KeystoreIdentity.exists(phoneAlias))
   }
 
   @Test

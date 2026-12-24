@@ -19,6 +19,8 @@ class LinkStateTest {
     override fun clear() {
       pin = null
     }
+
+    override fun clearIfStale(keyIsGone: () -> Boolean) = keyIsGone().also { if (it) clear() }
   }
 
   private val hash = ByteArray(32) { it.toByte() }
@@ -139,6 +141,8 @@ class LinkStateTest {
       override fun put(pin: ByteArray) = Unit
 
       override fun clear() = Unit
+
+      override fun clearIfStale(keyIsGone: () -> Boolean) = false
     }
     assertFalse(LinkState(broken).status().paired)
   }

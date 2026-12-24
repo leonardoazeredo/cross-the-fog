@@ -78,6 +78,8 @@ class WatchTlsRefusalTest {
         override fun put(pin: ByteArray) = error("nothing pairs here")
 
         override fun clear() = error("nothing pairs here")
+
+        override fun clearIfStale(keyIsGone: () -> Boolean) = error("nothing pairs here")
     }
 
     private class Pipe : ByteStream {

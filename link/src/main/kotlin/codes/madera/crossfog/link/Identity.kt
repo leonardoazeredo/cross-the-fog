@@ -26,7 +26,16 @@ interface PinStore {
   /** Replaces the pin in one step: a failure leaves the old pin in place. */
   fun put(pin: ByteArray)
 
+  /** Throws when it cannot tell that the pin is gone. */
   fun clear()
+
+  /**
+   * Removes the pin if [keyIsGone] says that this end's identity key does not exist, and returns whether it did.
+   * Asking and removing are one step that no [put] comes between: a pairing makes its key before it stores a
+   * pin, so while the key is missing no new pin is stored yet. When [keyIsGone] throws, the pin stays and the
+   * throw goes out.
+   */
+  fun clearIfStale(keyIsGone: () -> Boolean): Boolean
 }
 
 /** The identity of a key: the SHA-256 of the SubjectPublicKeyInfo DER of the certificate holding it. */
