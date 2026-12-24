@@ -6,6 +6,8 @@ const native = vi.hoisted(() => ({
   request: vi.fn(async (_permission: string) => "never_ask_again"),
   openSettings: vi.fn(async () => {}),
   status: vi.fn(async () => ({ paired: true, reachable: false })),
+  pair: vi.fn(async (_text: string) => {}),
+  cancelPair: vi.fn(async () => {}),
   app: new Set<(state: string) => void>(),
   hardwareBack: new Set<() => boolean>(),
 }));
@@ -33,8 +35,8 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("../../../src/link/watchLink.js", () => ({
   createNativeWatchLink: () => ({
-    pair: async () => {},
-    cancelPair: async () => {},
+    pair: native.pair,
+    cancelPair: native.cancelPair,
     status: native.status,
   }),
 }));
@@ -112,23 +114,81 @@ it("goes back when there is a screen beneath, and to the map when there is none"
   leave();
 });
 
+it("a pairing goes on while the app is in the background", async () => {
+  native.check.mockResolvedValue(true);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  native.pair.mockReturnValueOnce(promise);
+  let view: View | undefined;
+  const leave = openNativePairScreen(ways, (next) => {
+    view = next;
+  });
+  await settled();
+  view?.camera?.onScanned("made-up");
+  for (const state of ["inactive", "background", "active"]) {
+    for (const tell of native.app) tell(state);
+    await settled();
+    expect(view?.text).toBe(COPY.pairing);
+  }
+  expect(native.cancelPair).not.toHaveBeenCalled();
+  resolve();
+  await settled();
+  expect(view?.text).toBe(COPY.paired);
+  leave();
+});
+
+const read = (path: string) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+
 // No test here renders React Native, so these are pinned in the source.
 it("the route reads no parameter, and gives each scan a view of its own", () => {
-  const read = (path: string) =>
-    readFileSync(new URL(`../../../app/${path}`, import.meta.url), "utf8");
-  const route = read("pair.tsx");
+  const route = read("app/pair.tsx");
   expect(route).not.toMatch(/Params|usePathname|useSegments|useURL|Linking/);
   expect(route).toMatch(
     /\n {2}latest\.current = ways;\n {2}useFocusEffect\(useCallback\(\(\) => openNativePairScreen\(\(\) => latest\.current, setView\), \[\]\)\);/,
   );
   expect(route).toMatch(/<QrScanView\n[^<]*\bkey=\{camera\.id\}/);
+  // The event holds the pairing code, so nothing else may be done with it.
+  expect(route).toContain(
+    "\n          onScanned={(event) => camera.onScanned(event.nativeEvent.text)}\n",
+  );
   expect(route.match(/nativeEvent/g)).toHaveLength(1);
   expect(route).toContain('<View accessibilityLiveRegion="polite" collapsable={false}>');
-  expect(read("_layout.tsx")).toMatch(/name="pair"\n[^<]*\bdangerouslySingular\n/);
+  expect(read("app/_layout.tsx")).toMatch(/name="pair"\n[^<]*\bdangerouslySingular\n/);
+});
+
+it("the map's buttons open About and the pair screen", () => {
+  const shell = read("src/WebShell.tsx");
+  expect(shell).toContain('\n    openAbout() {\n      router.push("/about");\n    },\n');
+  expect(shell).toContain('\n    openPairing() {\n      router.push("/pair");\n    },\n');
 });
 
 // When Android rebuilds the activity (a new font size, say), the old root's end unbinds the shared `router` that the new
 // root had just bound, and every call to it throws. The hooks' objects belong to their own root.
+const SHARED = [
+  // Anything but a list of names, or a list that has it.
+  /(?:import|export)\s+(?!type\b)(?!\{)[^;"']*from\s*["']expo-router/,
+  /(?:import|export)\s*\{[^}]*(?<!type )\brouter\b[^}]*\}\s*from\s*["']expo-router/,
+  /(?:require|import)\(\s*["'`]expo-router/,
+];
+const takesShared = (source: string) => SHARED.some((way) => way.test(source));
+
+it.each([
+  ['import { router } from "expo-router";', true],
+  ['import {\n  Stack,\n  router as nav,\n} from "expo-router";', true],
+  ['import * as Router from "expo-router";', true],
+  ['import Router, { Stack } from "expo-router";', true],
+  ['export { router } from "expo-router";', true],
+  ['export * from "expo-router";', true],
+  ['const { router } = require("expo-router");', true],
+  ['const { router } = await import("expo-router");', true],
+  ['import { router } from "expo-router/build/exports";', true],
+  ['import { useRouter } from "expo-router";', false],
+  ['import { Stack, type router } from "expo-router";', false],
+  ['import type * as Router from "expo-router";', false],
+  ['import { router } from "./mine";\nimport { Stack } from "expo-router";', false],
+])("the shared router is found in: %s", (source, isShared) => {
+  expect(takesShared(source)).toBe(isShared);
+});
+
 it("no source navigates through expo-router's shared router", () => {
   const files = ["app", "src"].flatMap((dir) => {
     const base = new URL(`../../../${dir}/`, import.meta.url);
@@ -137,7 +197,6 @@ it("no source navigates through expo-router's shared router", () => {
       .map((file) => new URL(file, base));
   });
   expect(files.length).toBeGreaterThan(50);
-  const shared = /import \{[^}]*(?<!type )\brouter\b[^}]*\} from "expo-router/;
-  const users = files.filter((file) => shared.test(readFileSync(file, "utf8")));
+  const users = files.filter((file) => takesShared(readFileSync(file, "utf8")));
   expect(users.map((file) => file.pathname)).toEqual([]);
 });

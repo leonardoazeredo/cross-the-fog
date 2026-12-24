@@ -78,7 +78,7 @@
     let items = [];
     let unreadable = 0;
     let stuck = 0; // walks stored whose staged copy the phone could not clear
-    let paired = null; // null until the phone has said, and then the row says nothing of it
+    let paired = null; // null until the phone has told it; until then the row shows no status
     let state = "ready"; // "keyLost" and "openFailed" say why the list is empty
     let open = null; // { id, points, route, trackNote, deleteNote } while a card is open
     let overlay = null; // the lines "Show on map" drew

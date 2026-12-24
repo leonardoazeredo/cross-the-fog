@@ -66,6 +66,12 @@ describe("the libraries that come through Gradle", () => {
     for (const { version } of GRADLE_DEPENDENCIES) expect(version).toMatch(/^\d+(\.\d+)+$/);
   });
 
+  it("leave out CameraX's video part, whose own libraries no row names", () => {
+    expect(read("modules/platform/android/build.gradle")).toMatch(
+      /\n {2}implementation\('androidx\.camera:camera-view:[\d.]+'\) \{ exclude group: 'androidx\.camera', module: 'camera-video' \}\n/,
+    );
+  });
+
   it("are listed among the packages, in order", () => {
     const listed = withGradleDependencies(parsePnpmLicenses(sample, plainManifest));
     expect(listed.map((d) => d.name)).toEqual([
