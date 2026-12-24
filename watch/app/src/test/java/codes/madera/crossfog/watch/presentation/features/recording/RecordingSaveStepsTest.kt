@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,6 +19,20 @@ class RecordingSaveStepsTest {
     private val done = mutableListOf<String>()
     private val logs = mutableListOf<String>()
 
+    /** Checked after each test: a step swallows what is thrown in it, a failed assertion too. */
+    private val wrongValues = mutableListOf<String>()
+
+    @After
+    fun eachStepWasGivenTheRightValue() = assertEquals(emptyList<String>(), wrongValues)
+
+    private fun check(
+        step: String,
+        expected: String,
+        given: String?,
+    ) {
+        if (given != expected) wrongValues += "$step: $given"
+    }
+
     private suspend fun save(
         write: () -> String? = { "sha" },
         queue: () -> Boolean = { true },
@@ -28,7 +43,8 @@ class RecordingSaveStepsTest {
     ): Boolean =
         writeRecordingThenFollow(
             write = { write().also { done += "write" } },
-            queue = {
+            queue = { sha256 ->
+                check("queue", "sha", sha256)
                 done += "queue"
                 queue()
             },
@@ -37,8 +53,12 @@ class RecordingSaveStepsTest {
                 afterQueue()
             },
             findPath = { findPath().also { done += "path" } },
-            readBack = { readBack().also { done += "check" } },
-            showOnMap = {
+            readBack = { path ->
+                check("readBack", PATH, path)
+                readBack().also { done += "check" }
+            },
+            showOnMap = { path ->
+                check("showOnMap", PATH, path)
                 showOnMap()
                 done += "map"
             },
