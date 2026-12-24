@@ -30,21 +30,17 @@ internal typealias StartPairing = (qr: String, onOutcome: (PairFailureKind?) -> 
 internal suspend fun pairWatchCall(log: (String) -> Unit, pair: () -> StartPairing, qr: String) {
   // Takes the outcome also before anyone waits for it, and after nobody does any more.
   val outcome = CompletableDeferred<PairFailureKind?>()
-  val notMade = withContext(Dispatchers.IO) {
+  withContext(Dispatchers.IO) {
     try {
       // Only the making of the link is a staging call: in `coded` a connect error would read as a storage failure.
       coded(log, pair)(qr) { outcome.complete(it) }
-      null
     } catch (e: CodedException) {
-      // Returned, as a coroutine may throw a copy of an exception, and a copy of this one can have another code.
-      e
+      throw e
     } catch (t: Throwable) {
       log("pairing: ${t.javaClass.simpleName}")
       outcome.complete(PairFailureKind.FAILED)
-      null
     }
   }
-  notMade?.let { throw it }
   outcome.await()?.let { throw CodedException(it.code, it.text, null) }
 }
 
