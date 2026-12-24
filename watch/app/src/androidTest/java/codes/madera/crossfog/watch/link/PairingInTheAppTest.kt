@@ -295,10 +295,19 @@ class PairingInTheAppTest {
     @Test
     fun aSwipeBackLeavesWhileItWaitsForWifi() {
         wifi = Wifi.NOT_YET
-        tap(R.string.settings_link, times = 2)
-        awaitNode(R.string.pairing_connecting)
+        open(R.string.pairing_connecting, R.string.settings_link)
         assertEquals(PairingState.Starting, pairing.state.value)
         swipeBack()
+        assertLeftForTheSettings()
+    }
+
+    /** One step back has to be enough. By the key, as a swipe may be repeated and would hide a second screen. */
+    @Test
+    fun twoTapsOpenItOnce() {
+        wifi = Wifi.NOT_YET
+        tap(R.string.settings_link, times = 2)
+        awaitNode(R.string.pairing_connecting)
+        press(KeyEvent.KEYCODE_BACK)
         assertLeftForTheSettings()
     }
 
