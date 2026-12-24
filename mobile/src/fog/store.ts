@@ -28,6 +28,7 @@ export interface FogStore {
   recover(): Promise<{ discardedPending: boolean }>;
   /** Null only when nothing is saved; rejects when a copy may be, but cannot be told. */
   current(): Promise<CopyMeta | null>;
+  /** Null also when pending.json could not be looked at. */
   pending(): Promise<CopyMeta | null>;
   beginImport(file: SourceFile, source: CopyMeta["source"]): Promise<CopyMeta>;
   promotePending(): Promise<void>;
@@ -219,7 +220,7 @@ export function createFogStore(
           unneeded = unneededZips(names, await savedIn(names), await readPending());
         } catch (e) {
           // The import is dropped all the same. Its zip can be the saved one, so it stays.
-          warnClass("fog store", "left the zip of a dropped import", e);
+          warnClass("fog store", "could not tell which zips to clear", e);
         }
         try {
           await removeAll(unneeded);

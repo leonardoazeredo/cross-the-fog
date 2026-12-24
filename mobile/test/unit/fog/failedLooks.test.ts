@@ -269,8 +269,21 @@ describe("a file that is listed and cannot be looked at", () => {
 
     expect(names(p)).toEqual([zip("a"), orphan, "current-000001.json"].sort());
     expect(lines()).toEqual([
-      ["crossfog: fog store left the zip of a dropped import", "SavedFogUnreadError"],
+      ["crossfog: fog store could not tell which zips to clear", "SavedFogUnreadError"],
     ]);
+  });
+
+  it("does not keep an import whose zip cannot be removed", async () => {
+    const p = phone();
+    await save(p, "a");
+    await stage(p, "b");
+    const { remove } = p.fs;
+    p.fs.remove = async (name) => {
+      if (name.endsWith(".zip")) throw new Error("locked");
+      return remove(name);
+    };
+    await expect(p.store.discardPending()).rejects.toThrow("locked");
+    expect(await p.store.pending()).toBeNull();
   });
 
   it("makes `current` throw an error that names no file, and not its null", async () => {
@@ -358,6 +371,37 @@ describe("a folder with zips and no pointer", () => {
     expect(names(p)).toEqual([]);
   });
 
+  it.each<[string, (p: Phone) => Promise<unknown>, "recover" | "discardPending"]>([
+    ["a first import is dropped", (p) => stage(p, "b"), "discardPending"],
+    ["a start drops a first import", (p) => stage(p, "b"), "recover"],
+    [
+      "a start clears a damaged pointer",
+      async (p) => {
+        await save(p, "a");
+        p.fs.files.set("current-000001.json", new Uint8Array([123]));
+      },
+      "recover",
+    ],
+  ])("is not what a kill leaves for good when %s", async (_w, setUp, change) => {
+    for (let k = 1; ; k++) {
+      const before = phone();
+      await setUp(before);
+      const fs = createMemoryFileStore({ files: before.fs.files, crashAtMutation: k });
+      const store = createFogStore(fs, { sha256Hex: async (b) => sha(b), now: () => 0 });
+      const killed = await store[change]().then(
+        () => false,
+        () => true,
+      );
+      const next = phone(fs.files);
+      await next.store.recover();
+      expect(names(next), `killed at ${k}`).toEqual([]);
+      if (!killed) {
+        expect(k).toBeGreaterThan(2);
+        return;
+      }
+    }
+  });
+
   it("gets none from an import whose record cannot be written", async () => {
     for (const saved of [false, true]) {
       const p = phone();
@@ -412,6 +456,19 @@ describe("an empty list", () => {
     await next.store.recover();
     next.fs.list = async () => [];
     await expect(next.store.current()).rejects.toThrow("the saved fog could not be read");
+  });
+
+  it("is a failed one also when only a read since the start has seen the pointer", async () => {
+    const before = phone();
+    await save(before, "a");
+    const p = phone(before.fs.files);
+    const { list } = p.fs;
+    p.fs.list = async () => [];
+    await p.store.recover();
+    p.fs.list = list;
+    expect((await p.store.current())?.name).toBe("a.zip");
+    p.fs.list = async () => [];
+    await expect(p.store.current()).rejects.toThrow("the saved fog could not be read");
   });
 
   it("is not noticed when no list since the start worked, but nothing is lost by it", async () => {

@@ -436,6 +436,10 @@ describe("a restore of a backup without fog", () => {
     damage(p);
     await restore(p);
     expect(p.said).toEqual([SAID.restoredNoFog]);
+    expect(warn.mock.calls.map((call: unknown[]) => call[0])).toEqual([
+      "crossfog: fog store could not tell which zips to clear",
+      "crossfog: restore could not tell whether fog is saved",
+    ]);
     Object.assign(p.fs, { list, readText });
     await settlePage(p);
     expect(p.sent.some(of(sha(A)))).toBe(true);
