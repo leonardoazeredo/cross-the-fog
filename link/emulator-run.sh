@@ -24,9 +24,10 @@ DIR=files/link-emulator-run
 
 # A descriptor of its own, as an interrupt can find stdout redirected. Whoever reads it may be gone (`| tee` dies of the
 # same Ctrl-C), and that must stop nothing, the cleanup least of all: hence no SIGPIPE, and a failed write is let go.
+# In a subshell, because bash 3.2 keeps what it could not write and puts it in front of the next output, a $(...) too.
 trap '' PIPE
 exec 3>&1
-say() { echo "$(date +%T) link-run: $*" 2>/dev/null >&3 || :; }
+say() { (echo "$(date +%T) link-run: $*" >&3) 2>/dev/null || :; }
 die() { say "FAILED: $*"; exit 1; }
 
 # Ends a command that hangs: macOS has no timeout(1), and an alarm survives the exec. Without descriptor 3, which an adb
