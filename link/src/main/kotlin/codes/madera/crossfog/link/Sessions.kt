@@ -69,15 +69,18 @@ class SecureSession internal constructor(
     endpoint?.wake()
   }
 
-  /** Ends the session with [CloseReason.LOCAL]: through the endpoint once there is one, else by closing the transport and reporting it here, once, unless TLS already reported an end. */
-  fun close() {
+  /** Ends the session with [CloseReason.LOCAL]; does nothing if it is already over. */
+  fun close() = closeWith(CloseReason.LOCAL)
+
+  /** Ends the session with [reason]: through the endpoint once there is one, else by closing the transport and reporting it here, once, unless TLS already reported an end. */
+  internal fun closeWith(reason: CloseReason) {
     val e = endpoint
-    if (e != null) return e.close()
+    if (e != null) return e.closeWith(reason)
     // TLS closes silently, and an app that frees its slot on the close event must hear about a cancel too.
     tls.close()
     if (!reported) {
       reported = true
-      events.closedWith(CloseInfo(CloseReason.LOCAL, null, null))
+      events.closedWith(CloseInfo(reason, null, null))
     }
   }
 }

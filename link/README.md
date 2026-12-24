@@ -51,6 +51,7 @@ Version 1, in `codes.madera.crossfog.link`:
 | AwaitingHello, Ready | a write fails | Closed `WRITE_FAILED` | the item stays queued |
 | AwaitingHello, Ready | an item cannot be framed | Closed `UNSENDABLE_ITEM` | the item stays queued |
 | any | `close()` | Closed `LOCAL` | none |
+| any | a call into the endpoint throws, and the `SessionDriver` closes it | Closed `CALL_FAILED` | the item stays queued |
 
 ### Phone, in Ready (Idle: no route offered; Offered: one route's id and revision outstanding)
 
@@ -100,7 +101,7 @@ Under a `SessionDriver` a send adds one more: the encrypted records wait in its 
 - **After the session** the driver sends what is queued, ends its output, and reads and discards until the peer ends its own, all within `closeTimeoutMs` (10 s). Closing a TCP socket with unread input drops what was just sent. A transport that cannot end its output alone makes both ends wait out that limit every time. When the limit passes with something unsent, one fixed line is logged: the reason in `closedWith` (`PAIRING_COMPLETE`, say) was given before that.
 - **Silence.** When the session has no wait of its own running (`nextDeadline()` is null) and no byte has arrived for `silenceTimeoutMs` (60 s), the driver closes it with `LOCAL`: a peer that vanished halfway through sending an item would hold it for ever. An idle session ends the same way; the next trigger opens a new one.
 - **A send that fails** ends the session once the reader has taken what had already arrived (a confirmation may be in it), or after `closeTimeoutMs` if the peer goes on sending; a write after it throws.
-- **A throw** that gets out of the session, an `OutOfMemoryError` from a store, say, is logged by its class and ends the session and the driver. Uncaught on Android it would end the process, and the watch's may be recording a walk. An ordinary `Exception` mostly does not get that far, and then no line is logged: the endpoint turns one from a store into `STORE_FAILED`, and `TlsSession` ends the session on one that a callback throws while bytes are handled.
+- **A throw** that gets out of the session, an `OutOfMemoryError` from a store, say, is logged by its class and ends the session with `CALL_FAILED`, and the driver. Uncaught on Android it would end the process, and the watch's may be recording a walk. An ordinary `Exception` mostly does not get that far, and then no line is logged: the endpoint turns one from a store into `STORE_FAILED`, and `TlsSession` ends the session on one that a callback throws while bytes are handled.
 
 ## TLS and pairing
 
@@ -138,7 +139,7 @@ On Android (phone emulator, API 36) `KeystoreIdentityTest` and `KeystoreSessionT
 `ItemLedger` keeps a queue moving past an item that fails every session, with ids and counts only (bounded, persisted through a `LedgerStore`):
 
 - A definite local failure of an own item (`STORE_FAILED`, `UNSENDABLE_ITEM`) three times with no confirmation between gives `SetAside`: the app takes the item out of the queue without deleting it and tells the user. Where the move itself fails, the phone stops offering the route at once and tells the user.
-- An unconfirmed end with an own item in flight (timeout, closed peer, cut frame, truncated TLS: all things a weak radio does) three times with no confirmation between gives `Demoted`: `prefer(queued)` offers every other item first. The item is still retried and nothing is parked; a confirmation (`confirmed`) resets it.
+- An unconfirmed end with an own item in flight (timeout, closed peer, cut frame, truncated TLS: all things a weak radio does; and `CALL_FAILED`, an item too big for the memory there is, say, which may fit next time) three times with no confirmation between gives `Demoted`: `prefer(queued)` offers every other item first. The item is still retried and nothing is parked; a confirmation (`confirmed`) resets it.
 
 The apps' queues call `prefer` with the queued ids in order and offer the id it returns.
 

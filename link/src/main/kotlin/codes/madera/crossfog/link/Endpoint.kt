@@ -80,7 +80,7 @@ abstract class Endpoint(
 
   fun close() = close(CloseReason.LOCAL)
 
-  /** Ends the session for a reason only the layer below can see (TLS). */
+  /** Ends the session for a reason only the caller can see: how TLS ended, or that a call into this endpoint threw. */
   fun closeWith(reason: CloseReason) = close(reason)
 
   val isClosed: Boolean get() = phase == Phase.CLOSED

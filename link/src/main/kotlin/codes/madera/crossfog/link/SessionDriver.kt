@@ -24,7 +24,8 @@ import kotlin.concurrent.withLock
  * them. A write past the limit throws, which ends the session with [CloseReason.WRITE_FAILED].
  *
  * They are daemon threads: a link never keeps a process alive. Nothing thrown on them reaches the
- * thread's end, because on Android that ends the process, and the watch's may be recording a walk.
+ * thread's end, because on Android that ends the process, and the watch's may be recording a walk. What a
+ * call into the session throws ends the session with [CloseReason.CALL_FAILED].
  *
  * [LinkEvents.closedWith] is not the end: the last message may still be in the queue then. After it the
  * driver sends what is queued, says [endOutput], and reads and discards until the peer's end of stream,
@@ -155,7 +156,7 @@ class SessionDriver(
     } catch (t: Throwable) {
       note("session", t)
       // Does nothing if the session was already over, so closedWith is not heard twice.
-      session.close()
+      session.closeWith(CloseReason.CALL_FAILED)
     }
   }
 

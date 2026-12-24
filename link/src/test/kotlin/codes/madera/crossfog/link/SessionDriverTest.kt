@@ -539,11 +539,67 @@ class SessionDriverTest {
       override fun store(offer: ActivityOffer): SaveResult = throw OutOfMemoryError("secret")
     }
     DriverPair(outbox = DriverOutbox(activity()), sink = sink).start().use { p ->
-      assertEquals(CloseReason.LOCAL, p.phone.end())
+      assertEquals(CloseReason.CALL_FAILED, p.phone.end())
       assertEquals(listOf("link session: OutOfMemoryError"), p.phone.logged.toList())
       assertEquals(CloseReason.PEER_CLOSED, p.watch.end())
       assertEquals(walk, p.watch.infos.single().inFlight)
     }
+  }
+
+  @Test
+  fun anErrorInTheHandshakeEndsTheSessionAlsoWhenNothingCanBeSent() {
+    val p = DriverPair()
+    p.onPhoneRecord = { throw OutOfMemoryError("secret") }
+    p.start().use {
+      assertEquals(CloseReason.CALL_FAILED, p.phone.end(onlyThis = true))
+      assertEquals(listOf("link session: OutOfMemoryError"), p.phone.logged.toList())
+      assertEquals(CloseReason.TLS_FAILED, p.watch.end())
+    }
+  }
+
+  @Test
+  fun anExceptionFromTheTransportInTheHandshakeIsATlsFailure() {
+    val p = DriverPair()
+    p.onPhoneRecord = { throw IOException("secret") }
+    p.start().use {
+      assertEquals(CloseReason.TLS_FAILED, p.phone.end(onlyThis = true))
+      assertTrue(p.phone.logged.isEmpty())
+      assertEquals(CloseReason.TLS_FAILED, p.watch.end())
+    }
+  }
+
+  @Test
+  fun anItemThatRunsOutOfMemoryInEverySessionLetsTheOneBehindItGoOut() {
+    val ledger = ItemLedger(MemoryLedgerStore(), ItemKind.ROUTE)
+    val queue = FakePhoneRoutes()
+    val big = route(ROUTE_A, gpx = "g".repeat(10_000))
+    queue.queue(big)
+    queue.queue(route(ROUTE_B))
+    var refusals = 0
+
+    fun session(): CloseInfo {
+      val p = DriverPair(phoneRoutes = LedgerRoutes(queue) { ledger })
+      p.phone.onClosed = { ledger.onClosed(p.phone.infos.last()) }
+      // Only the big route fills a record this long, so what closes the session still goes out.
+      p.onPhoneRecord = { if (it.size > 8_000) throw OutOfMemoryError("secret").also { refusals++ } }
+      return p.start().use {
+        p.phone.end(onlyThis = true)
+        p.watch.end()
+        assertEquals(listOf("link session: OutOfMemoryError"), p.phone.logged.toList())
+        p.phone.infos.single()
+      }
+    }
+    val first = ItemRef(ItemKind.ROUTE, ROUTE_A)
+    repeat(3) {
+      assertEquals(first, session().inFlight)
+      assertTrue("nothing went out before the third end", queue.delivered.isEmpty())
+    }
+    // This one sends the second route, then tries the first again.
+    val fourth = session()
+    assertEquals(listOf(ROUTE_B), queue.delivered.map { it.first })
+    assertEquals(CloseInfo(CloseReason.CALL_FAILED, null, first), fourth)
+    assertEquals("the first is still queued", setOf(ROUTE_A), queue.queued.keys)
+    assertEquals("each session tried the first once", 4, refusals)
   }
 
   @Test

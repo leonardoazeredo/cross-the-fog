@@ -222,6 +222,7 @@ class DriverPair(
   val outbox: DriverOutbox = DriverOutbox(),
   sink: ActivitySink = FakeSink(),
   watchRoutes: WatchRouteStore = FakeWatchRoutes(),
+  phoneRoutes: PhoneRouteStore = routes,
   phonePins: PinStore = MemoryPins(TestKeys.watch.spkiHash()),
   watchPins: PinStore = MemoryPins(TestKeys.phone.spkiHash()),
 ) : AutoCloseable {
@@ -237,7 +238,7 @@ class DriverPair(
         raw.write(bytes)
       }
     }
-    Sessions.normalPhone(watched, TestKeys.phone, phonePins, routes, sink, RealClock, phoneConfig, events)
+    Sessions.normalPhone(watched, TestKeys.phone, phonePins, phoneRoutes, sink, RealClock, phoneConfig, events)
   }
   val watch = DriverEnd(loopback.watch, watchConfig) { raw, events ->
     Sessions.normalWatch(raw, TestKeys.watch, watchPins, watchRoutes, outbox, RealClock, watchConfig, events)
