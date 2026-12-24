@@ -8,6 +8,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,6 +21,8 @@ import codes.madera.crossfog.watch.AppContainer
 import codes.madera.crossfog.watch.GlanceMapWearApp
 import codes.madera.crossfog.watch.R
 import codes.madera.crossfog.watch.presentation.MainActivity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,6 +54,8 @@ class PairingInTheAppTest {
     private val delegate = AppContainer::class.java.getDeclaredField("watchPairing\$delegate").apply { isAccessible = true }
     private val realPairing = delegate.get(container)
     private val alias = "crossfog.link.test.screen"
+    private val settings = container.settingsRepository
+    private val asksForMaps = runBlocking { !settings.missingMapPromptDisabled.first() }
 
     private val requests = CopyOnWriteArrayList<FakeWifi>()
     private val servers = CopyOnWriteArrayList<ServerSocket>()
@@ -125,12 +130,16 @@ class PairingInTheAppTest {
             automation.grantRuntimePermission(context.packageName, permission)
         }
         press(KeyEvent.KEYCODE_WAKEUP)
+        // It covers the map's menu as soon as the watch knows where it is.
+        runBlocking { settings.setMissingMapPromptDisabled(true) }
         delegate.set(container, lazyOf(pairing))
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap(R.string.navigate_menu)
-        tap(R.string.common_settings)
-        awaitNode(R.string.settings_general)
-        eventually("Link chip") { node(R.string.settings_link) != null || false.also { swipe(300, 100, horizontal = false) } }
+        open(R.string.common_settings, R.string.navigate_menu)
+        open(R.string.settings_general, R.string.common_settings)
+        var ways = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD to AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        eventually("Link chip") {
+            node(R.string.settings_link) != null || false.also { if (!scroll(ways.first)) ways = ways.second to ways.first }
+        }
     }
 
     @After
@@ -140,6 +149,7 @@ class PairingInTheAppTest {
         if (::scenario.isInitialized) scenario.close()
         pairing.leave()
         delegate.set(container, realPairing)
+        runBlocking { settings.setMissingMapPromptDisabled(!asksForMaps) }
         WatchKeystoreIdentity.delete(alias)
     }
 
@@ -152,28 +162,37 @@ class PairingInTheAppTest {
         shell("input keyevent $key")
     }
 
-    private fun swipe(
+    private fun swipeAway(
         from: Int,
         to: Int,
-        horizontal: Boolean = true,
     ) {
         val middle = context.resources.displayMetrics.widthPixels / 2
-        shell(if (horizontal) "input swipe $from $middle $to $middle 250" else "input swipe $middle $from $middle $to 250")
+        again("end by a swipe", { shell("input swipe $from $middle $to $middle 250") }) { pairing.state.value == PairingState.Idle }
     }
 
-    private fun swipeBack() = swipe(5, context.resources.displayMetrics.widthPixels - 40)
+    private fun swipeBack() = swipeAway(5, context.resources.displayMetrics.widthPixels - 40)
+
+    private fun swipeToTheMap() = swipeAway(context.resources.displayMetrics.widthPixels - 5, 40)
+
+    /** Not by a swipe, which a slow machine turns into a tap on what is under it. False at the list's end. */
+    private fun scroll(action: Int): Boolean {
+        val list = find(automation.rootInActiveWindow) { it.isScrollable && action in it.actionList.map { offer -> offer.id } }
+        return list?.performAction(action) ?: false
+    }
 
     private fun node(id: Int): AccessibilityNodeInfo? {
         val wanted = context.getString(id)
-
-        fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? =
-            when {
-                node == null -> null
-                node.text?.toString() == wanted || node.contentDescription?.toString() == wanted -> node
-                else -> (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
-            }
-        return find(automation.rootInActiveWindow)
+        return find(automation.rootInActiveWindow) { it.text?.toString() == wanted || it.contentDescription?.toString() == wanted }
     }
+
+    private fun find(
+        node: AccessibilityNodeInfo?,
+        wanted: (AccessibilityNodeInfo) -> Boolean,
+    ): AccessibilityNodeInfo? =
+        when {
+            node == null || wanted(node) -> node
+            else -> (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it), wanted) }
+        }
 
     private fun awaitNode(id: Int) = eventually("\"${context.getString(id)}\" on the screen") { node(id) != null }
 
@@ -181,10 +200,38 @@ class PairingInTheAppTest {
     private fun tap(
         id: Int,
         times: Int = 1,
-    ) = eventually("\"${context.getString(id)}\" to tap") {
+    ) = eventually("\"${context.getString(id)}\" to tap") { click(id, times) }
+
+    private fun click(
+        id: Int,
+        times: Int = 1,
+    ): Boolean {
         val button = generateSequence(node(id)) { it.parent }.firstOrNull { it.isClickable }
         // Only the first has to find it there.
-        (1..times).map { button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false }.first()
+        return (1..times).map { button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false }.first()
+    }
+
+    private fun open(
+        id: Int,
+        by: Int,
+    ) = again("\"${context.getString(id)}\" on the screen", { click(by) }) { node(id) != null }
+
+    /** A slow machine drops a tap or a swipe. One that follows too soon would stop what the last has set moving. */
+    private fun again(
+        what: String,
+        act: () -> Unit,
+        condition: () -> Boolean,
+    ) {
+        var next = 0L
+        eventually(what) {
+            condition() ||
+                false.also {
+                    if (SystemClock.elapsedRealtime() >= next) {
+                        act()
+                        next = SystemClock.elapsedRealtime() + AGAIN_MS
+                    }
+                }
+        }
     }
 
     private fun eventually(
@@ -201,8 +248,7 @@ class PairingInTheAppTest {
     // What the pairing does.
 
     private fun openToCode(): PairingCode {
-        tap(R.string.settings_link)
-        awaitNode(R.string.pairing_qr_description)
+        open(R.string.pairing_qr_description, R.string.settings_link)
         return shown()
     }
 
@@ -275,8 +321,7 @@ class PairingInTheAppTest {
     @Test
     fun aSwipeToTheMapLeavesToo() {
         openToCode()
-        val width = context.resources.displayMetrics.widthPixels
-        swipe(width - 5, 40)
+        swipeToTheMap()
         awaitNode(R.string.navigate_menu)
         assertEquals(PairingState.Idle, pairing.state.value)
         assertGaveEverythingBack()
@@ -345,7 +390,7 @@ class PairingInTheAppTest {
     @Test
     fun theWatchFaceEndsItAndComingBackShowsANewCode() {
         val code = openToCode()
-        press(KeyEvent.KEYCODE_HOME)
+        leaveTheApp()
         eventually("end of the pairing") { pairing.state.value == PairingState.Idle }
         assertGaveEverythingBack()
         assertEquals("attempts", 1, requests.size)
@@ -362,18 +407,21 @@ class PairingInTheAppTest {
         openToCode()
         press(KeyEvent.KEYCODE_SLEEP)
         eventually("ambient mode") { node(R.string.pairing_qr_description) == null }
-        shell("am start -W -a android.intent.action.MAIN -c android.intent.category.HOME")
+        leaveTheApp()
         eventually("end of the pairing") { pairing.state.value == PairingState.Idle }
         assertGaveEverythingBack()
+        press(KeyEvent.KEYCODE_WAKEUP)
+        comeBack()
+        awaitNode(R.string.pairing_qr_description)
+        assertEquals("attempts", 2, requests.size)
     }
 
     @Test
     fun howItEndedIsStillThereAfterTheWatchFace() {
         wifi = Wifi.NONE
-        tap(R.string.settings_link)
-        awaitNode(R.string.pairing_no_wifi)
-        press(KeyEvent.KEYCODE_HOME)
-        eventually("watch face") { node(R.string.pairing_no_wifi) == null }
+        open(R.string.pairing_no_wifi, R.string.settings_link)
+        leaveTheApp()
+        eventually("other screen") { node(R.string.pairing_no_wifi) == null }
         comeBack()
         awaitNode(R.string.pairing_no_wifi)
         assertEquals(PairingState.NoWifi, pairing.state.value)
@@ -383,19 +431,25 @@ class PairingInTheAppTest {
     @Test
     fun anActivityThatIsFinishedLeavesItWhereverItWas() {
         wifi = Wifi.NONE
-        tap(R.string.settings_link)
-        awaitNode(R.string.pairing_no_wifi)
+        open(R.string.pairing_no_wifi, R.string.settings_link)
         scenario.onActivity { it.finish() }
         eventually("end of the pairing") { pairing.state.value == PairingState.Idle }
         assertGaveEverythingBack()
     }
 
-    /** As the launcher does it. */
+    /**
+     * Stops the activity as the watch face does, with another activity in front. Not by the home key, as the emulator is
+     * always charging and shows a screen of its own there, which can then lie over the app.
+     */
+    private fun leaveTheApp() {
+        scenario.moveToState(Lifecycle.State.CREATED)
+    }
+
     private fun comeBack() {
-        val launch = "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
-        shell("$launch -n ${context.packageName}/${MainActivity::class.java.name}")
+        scenario.moveToState(Lifecycle.State.RESUMED)
     }
 }
 
-private const val WAIT_MS = 30_000L
+private const val WAIT_MS = 120_000L
+private const val AGAIN_MS = 5_000L
 private const val ENDLESS = 3_600_000L

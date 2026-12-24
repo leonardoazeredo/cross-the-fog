@@ -127,4 +127,4 @@ class LinkSettingsRowTest {
         }
 }
 
-private const val WAIT_MS = 20_000L
+private const val WAIT_MS = 120_000L
