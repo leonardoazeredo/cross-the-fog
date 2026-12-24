@@ -11,7 +11,7 @@ import java.security.GeneralSecurityException
  * tells the user to send it again, which a stuck file would only fail on at every drain.
  *
  * The store's monitor is held from the listing to the last delete, so a route queued again meanwhile is
- * not deleted on what was read of the old copy.
+ * not deleted on what was read of the old copy. [read] is a parameter so a test can queue one right after a read.
  *
  * An unusable staging entry (`UnrecoverableKeyException`, `KeyPermanentlyInvalidatedException`) is not
  * a lost alias: nothing can be read, so no route is known to be lost, and the call keeps every file
