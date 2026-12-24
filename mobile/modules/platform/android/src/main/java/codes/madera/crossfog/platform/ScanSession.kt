@@ -95,7 +95,8 @@ internal class ScanSession(
     if (state.type == Type.OPEN) wait = null else if (wait == null) waitForOpen()
     val error = state.error ?: return
     wait?.error = error.code
-    // CameraX goes on trying after a recoverable error, and after any that it tells while it still says OPENING.
+    // CameraX tells an error with OPENING only when it tries again. After a critical one with CLOSING it tells no OPEN,
+    // even if it should try again.
     if (error.type == ErrorType.CRITICAL && state.type != Type.OPENING) cameraFailed("error ${error.code}")
   }
 

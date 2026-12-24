@@ -239,6 +239,7 @@ class ScanSessionTest {
     val failedTry = Step(300, OPENING, ERROR_CAMERA_FATAL_ERROR)
     assertEquals(emptyList<String>(), told(Step(100, OPENING), failedTry, Step(900, OPENING), Step(1_200, OPEN)))
     assertEquals(listOf("camera: not open in time, error 6", "failed at 10000"), told(Step(100, OPENING), failedTry))
+    assertEquals(listOf("camera: not open in time, error 5", "failed at 10000"), told(Step(100, OPENING, ERROR_CAMERA_DISABLED)))
     assertEquals(
       listOf("camera: error 6", "failed at 800"),
       told(Step(100, OPENING), failedTry, Step(800, CLOSING, ERROR_CAMERA_FATAL_ERROR)),
