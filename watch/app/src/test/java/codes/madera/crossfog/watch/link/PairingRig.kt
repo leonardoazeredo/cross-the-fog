@@ -470,8 +470,8 @@ internal class PairingRig(
     fun moveClock(ms: Long) = (clock as ManualClock).move(ms)
 
     /**
-     * Moves the clock until the [nth] connection has run out of its time, which must be [RUNS_OUT_MS]: the driver looks
-     * at the clock that often. The session is held there until the last move is over, so none reaches the one behind it.
+     * Moves the clock until the [nth] connection has run out of its time, which must be [RUNS_OUT_MS]: its driver looks
+     * at the clock that often. The session is held there until the last move is over, so none reaches the one behind.
      */
     fun runOut(nth: Int = 1) {
         val gate = gate()

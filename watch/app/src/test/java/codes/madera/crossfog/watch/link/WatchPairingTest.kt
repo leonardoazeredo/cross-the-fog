@@ -239,7 +239,7 @@ class WatchPairingTest {
         assertEquals(1, rig.states.count { it is PairingState.Showing })
     }
 
-    /** A stranger's limit on a clock that only [PairingRig.runOut] moves, and a code that no such move makes too old. */
+    /** Its clock is moved by [PairingRig.runOut] alone, and the code lasts so long that no move makes it too old. */
     private fun strangersRunOut(config: LinkConfig) {
         rig.close()
         rig = PairingRig(tmp.newFolder(), config = config.copy(pairingWindowMs = ENDLESS.confirmTimeoutMs))

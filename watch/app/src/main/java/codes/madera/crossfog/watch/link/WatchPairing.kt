@@ -533,12 +533,14 @@ private inline fun LinkIdentity.withoutAPin(notUsable: (Exception) -> Unit): Ide
 }
 
 /**
- * The key when a pin is stored. Only an "absent" may lead to a new key here. A load that finds none after a "present" is
- * a Keystore that failed, and a new key would replace a good one and leave the old pin reading as paired.
+ * The key when a pin is stored. Only an "absent" may lead to a new key here. A load that finds none after a "present"
+ * is a Keystore that failed, and a new key would replace a good one and leave the old pin reading as paired.
  *
  * An old pin whose key is absent is cleared: without the key it is a pairing in name only, and the key made next would
  * make it read as a working one. Throws, and so ends the attempt before a key is made, when the Keystore cannot say or
  * the clear fails.
  */
-private fun LinkIdentity.besideAPin(pins: PinStore): Identity =
-    if (pins.clearIfStale { !isPresent() }) make() else load()
+private fun LinkIdentity.besideAPin(pins: PinStore): Identity {
+    val isAbsent = pins.clearIfStale { !isPresent() }
+    return if (isAbsent) make() else load()
+}
