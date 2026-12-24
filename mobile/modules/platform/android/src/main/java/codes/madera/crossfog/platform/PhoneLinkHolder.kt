@@ -11,7 +11,8 @@ internal typealias LinkEmit = (name: String, payload: Map<String, Any?>) -> Unit
  * hear its events and the newest one does. Android types stay out, so it is tested on the JVM.
  */
 internal class PhoneLinkHolder(private val log: (String) -> Unit) {
-  private var link: PhoneLink? = null
+  // Volatile for ifMade(), which takes no lock.
+  @Volatile private var link: PhoneLink? = null
 
   // Its own lock: a module registering or leaving must not wait while a link is being made.
   private val receivers = mutableListOf<LinkEmit>()
@@ -19,6 +20,9 @@ internal class PhoneLinkHolder(private val log: (String) -> Unit) {
   /** The link, made by the [make] of the first call that succeeds. [make] must hold on to nothing of the module calling. */
   @Synchronized
   fun link(make: (LinkEmit) -> PhoneLink): PhoneLink = link ?: make(::emit).also { link = it }
+
+  /** The link, or null while there is none; it never waits for one that is being made. */
+  fun ifMade(): PhoneLink? = link
 
   fun register(receiver: LinkEmit) {
     synchronized(receivers) { receivers.add(receiver) }

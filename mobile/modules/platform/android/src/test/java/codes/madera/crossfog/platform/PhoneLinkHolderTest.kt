@@ -4,9 +4,12 @@ import codes.madera.crossfog.link.ActivityOffer
 import codes.madera.crossfog.link.SaveResult
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -31,7 +34,7 @@ class PhoneLinkHolderTest {
   }
 
   private fun make(emit: LinkEmit) =
-    PhoneLink(staging, outbox, File(tmp.root, "link"), {}, { true }, {}, emit)
+    PhoneLink(staging, outbox, File(tmp.root, "link"), {}, noIdentity(), {}, emit)
 
   private class Receiver : LinkEmit {
     val names = mutableListOf<String>()
@@ -140,5 +143,20 @@ class PhoneLinkHolderTest {
     assertThrows(IOException::class.java) { holder.link { throw IOException("no key") } }
     val link = holder.link(::make)
     assertSame(link, holder.link(::make))
+  }
+
+  /** What a cancel asks, on the thread every other call of the module waits for. */
+  @Test
+  fun askingForTheLinkMakesNoneAndDoesNotWaitForOneBeingMade() {
+    assertNull(holder.ifMade())
+    val made = holder.link { emit ->
+      var seen: PhoneLink? = null
+      val asked = thread { seen = holder.ifMade() }
+      asked.join(TimeUnit.SECONDS.toMillis(WAIT_S))
+      assertFalse("waits for the link being made", asked.isAlive)
+      assertNull(seen)
+      make(emit)
+    }
+    assertSame(made, holder.ifMade())
   }
 }

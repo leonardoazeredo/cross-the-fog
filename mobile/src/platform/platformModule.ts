@@ -136,9 +136,13 @@ export function linkStatus(): Promise<unknown> {
   return Platform.status();
 }
 
-/** Rejects with `ERR_NO_TRANSPORT` until a radio adapter exists, `ERR_INVALID_QR` for a code it cannot read, and a staging code when the link cannot be made. */
+/** Rejects with a code of `PairFailureKind` (`PhonePairing.kt`), or a staging code when the link cannot be made. */
 export function pairWatch(qr: string): Promise<void> {
   return Platform.pair(qr);
+}
+
+export function cancelPairWatch(): Promise<void> {
+  return Platform.cancelPair();
 }
 
 export function unpairWatch(): Promise<void> {

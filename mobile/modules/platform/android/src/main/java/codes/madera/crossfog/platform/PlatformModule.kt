@@ -36,7 +36,8 @@ class PlatformModule : Module() {
   // failure to make it is answered like any other staging failure.
   private val link: PhoneLink
     get() = processPhoneLink.link { emit ->
-      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, KeystoreIdentity::exists, log, emit)
+      val identity = LinkIdentity(isPresent = KeystoreIdentity::exists, load = KeystoreIdentity::load, make = KeystoreIdentity::loadOrCreate)
+      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, identity, log, emit)
     }
 
   private val saveAs by lazy { SaveAs(context.contentResolver, context.cacheDir) }
@@ -116,11 +117,14 @@ class PlatformModule : Module() {
 
     AsyncFunction("keyPresence") { keyCall { keys.keyPresence().wire } }
 
-    // No watch transport is built yet, so nothing is ever reachable; "paired" needs a pin and the identity key it was made for.
+    // Nothing looks for the watch yet, so nothing is ever reachable; "paired" needs a pin and the identity key it was made for.
     AsyncFunction("status") { statusCall(log) { link.state } }
 
-    // Refuses with ERR_NO_TRANSPORT until a radio adapter registers one; the code is never logged or echoed.
-    AsyncFunction("pair") { qr: String -> pairWatchCall(log, { link.state }, qr) }
+    // The scanned text holds the pairing code and is never logged or echoed.
+    AsyncFunction("pair") Coroutine { qr: String -> pairWatchCall(log, { link.pairing::pair }, qr) }
+
+    // Makes no link: without one no pairing runs.
+    AsyncFunction("cancelPair") { processPhoneLink.ifMade()?.pairing?.cancel() }
 
     AsyncFunction("unpair") { coded(log) { link.state.unpair() } }
 

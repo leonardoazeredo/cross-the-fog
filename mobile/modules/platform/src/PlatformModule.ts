@@ -14,6 +14,7 @@ declare class PlatformModule extends NativeModule<PlatformNativeEvents> {
   databaseFileIsShort(name: string): Promise<boolean | null>;
   status(): Promise<unknown>;
   pair(qr: string): Promise<void>;
+  cancelPair(): Promise<void>;
   unpair(): Promise<void>;
   pendingActivities(): Promise<unknown>;
   unreadableActivities(): Promise<unknown>;

@@ -20,7 +20,6 @@ import codes.madera.crossfog.link.SessionDriver
 import codes.madera.crossfog.link.Sessions
 import java.io.File
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.KeyStore
@@ -79,23 +78,33 @@ class LinkEmulatorRunTest {
 
   private fun run() {
     check(dir.mkdirs()) { "no folder" }
-    val identity = KeystoreIdentity.loadOrCreate(alias)
-    val linkDir = File(dir, "link")
-    val pins = FilePinStore(linkDir, ::fsyncDirectory)
-
-    say("waiting-for-qr")
-    val qr = readQr()
-    val (host, port) = qr.hint.removePrefix("tcp:").split(':')
-    val pairing = Link(Socket().apply { connect(InetSocketAddress(host, port.toInt()), WAIT_MS) }) { raw, events ->
-      Sessions.pairingPhone(raw, identity, qr, pins, clock, config, events)
-    }
-    assertEquals(CloseReason.PAIRING_COMPLETE, pairing.end("pairing"))
-    assertTrue("the watch's key is not the one pinned", qr.watchHash.contentEquals(pins.get()))
-
     val key = Keys(context).stagingKey()
     val staging = StagingStore(File(dir, "staging"), key, StoreKind.STAGING, ::fsyncDirectory)
     val outbox = StagingStore(File(dir, "outbox"), key, StoreKind.OUTBOX, ::fsyncDirectory)
-    val phone = PhoneLink(staging, outbox, linkDir, ::fsyncDirectory, { true }, {}, { _, _ -> })
+    val inKeystore = LinkIdentity(
+      { KeystoreIdentity.exists(alias) },
+      load = { KeystoreIdentity.load(alias) },
+      make = { KeystoreIdentity.loadOrCreate(alias) },
+    )
+    val thrown = CopyOnWriteArrayList<String>()
+    val said = CopyOnWriteArrayList<Any?>()
+    val phone = PhoneLink(staging, outbox, File(dir, "link"), ::fsyncDirectory, inKeystore, { thrown += it }) { name, payload ->
+      if (name == "linkStatus") said += payload["paired"]
+    }
+
+    say("waiting-for-qr")
+    val qr = readQr()
+    val paired = CountDownLatch(1)
+    var failure: PairFailureKind? = null
+    phone.pairing.pair(qr) {
+      failure = it
+      paired.countDown()
+    }
+    assertTrue("pairing did not end", paired.await(WAIT_MS.toLong(), TimeUnit.MILLISECONDS))
+    assertTrue("pairing: $failure $thrown", failure == null && thrown.isEmpty())
+    assertEquals("what the page heard", listOf<Any?>(true), said.toList())
+    assertTrue("the watch's key is not the one pinned", QrPayload.parse(qr)!!.watchHash.contentEquals(phone.pins.get()))
+    val identity = KeystoreIdentity.load(alias)
     phone.routes.queue(
       ROUTE_ID,
       """{"routeId":"$ROUTE_ID","name":"Emulator run","createdAt":"2026-01-02T03:04:05Z","gpx":"${track("route")}"}""".toByteArray(),
@@ -116,7 +125,7 @@ class LinkEmulatorRunTest {
       server.accept()
     }
     val session = Link(socket) { raw, events ->
-      Sessions.normalPhone(raw, identity, pins, routes, sink, clock, config, Both(phone.events, events))
+      Sessions.normalPhone(raw, identity, phone.pins, routes, sink, clock, config, Both(phone.events, events))
     }
     session.await(delivered, "the route was not confirmed")
     session.await(stored, "the walk was not stored")
@@ -129,7 +138,7 @@ class LinkEmulatorRunTest {
   }
 
   /** The script puts the QR text here from the watch's folder. It is deleted as soon as it was read. */
-  private fun readQr(): QrPayload {
+  private fun readQr(): String {
     val file = File(dir, "qr")
     val until = clock.nowMillis() + WAIT_MS
     while (!file.isFile) {
@@ -138,7 +147,8 @@ class LinkEmulatorRunTest {
     }
     val text = file.readText()
     file.delete()
-    return checkNotNull(QrPayload.parse(text)) { "not a QR of the link" }
+    checkNotNull(QrPayload.parse(text)) { "not a QR of the link" }
+    return text
   }
 
   /** Tells the script how far this half is. */

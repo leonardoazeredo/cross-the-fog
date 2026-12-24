@@ -73,7 +73,7 @@ class PhoneLinkOutboxTest {
     outbox = newOutbox().also { outbox = it },
     linkDir = File(tmp.root, "link"),
     syncDir = { if (linkSyncFails) throw IOException("sync") },
-    identityPresent = { true },
+    identity = noIdentity(),
     log = { logged += it },
   ) { name, payload -> emitted += name to payload }
 

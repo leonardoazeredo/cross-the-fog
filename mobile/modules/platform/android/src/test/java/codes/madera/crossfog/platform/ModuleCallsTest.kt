@@ -8,6 +8,7 @@ import java.io.File
 import java.io.IOException
 import java.security.UnrecoverableKeyException
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -50,7 +51,7 @@ class ModuleCallsTest {
   /** The two calls that build the link, for a link whose making throws [e]. */
   private fun linkCalls(e: Exception) = mapOf<String, () -> Unit>(
     "status" to { statusCall(log) { throw e } },
-    "pair" to { pairWatchCall(log, { throw e }, qr) },
+    "pair" to { runBlocking { pairWatchCall(log, { throw e }, qr) } },
   )
 
   @Test
@@ -70,19 +71,20 @@ class ModuleCallsTest {
   }
 
   @Test
-  fun whatTheTransportThrowsIsNoStorageFailure() {
-    val thrown = IOException("connection lost")
-    val state = LinkState(noPin, transport = { throw thrown })
-    assertSame(thrown, runCatching { pairWatchCall(log, { state }, qr) }.exceptionOrNull())
+  fun aStatusThatDoesNotFailSaysWhatIsStored() {
+    assertEquals(mapOf("paired" to false, "reachable" to false), statusCall(log) { LinkState(noPin) })
+    val pinned = object : PinStore by noPin {
+      override fun get() = ByteArray(32)
+    }
+    assertEquals(mapOf("paired" to true, "reachable" to false), statusCall(log) { LinkState(pinned) })
     assertEquals(emptyList<String>(), logged)
   }
 
   @Test
-  fun aPairingThatIsRefusedKeepsItsCode() {
-    for ((code, text) in mapOf("ERR_INVALID_QR" to "x", "ERR_NO_TRANSPORT" to qr)) {
-      val failure = runCatching { pairWatchCall(log, { LinkState(noPin) }, text) }.exceptionOrNull()
-      assertEquals(code, (failure as CodedException).code)
-    }
+  fun whatIsNoStagingFailureLeavesAsItself() {
+    val thrown = IllegalStateException("bug")
+    assertSame(thrown, runCatching { coded(log) { throw thrown } }.exceptionOrNull())
+    assertEquals(emptyList<String>(), logged)
   }
 
   @Test

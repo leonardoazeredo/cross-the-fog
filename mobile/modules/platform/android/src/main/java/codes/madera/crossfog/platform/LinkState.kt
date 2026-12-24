@@ -1,36 +1,42 @@
 package codes.madera.crossfog.platform
 
 import codes.madera.crossfog.link.PinStore
-import codes.madera.crossfog.link.QrPayload
 
-internal class LinkStatus(val paired: Boolean, val reachable: Boolean)
-
-internal enum class PairFailureKind(val code: String, val text: String) {
-  /** The text is not a pairing code this version reads. */
-  INVALID_QR("ERR_INVALID_QR", "invalid pairing code"),
-
-  /** No transport is registered, so nothing can reach a watch. */
-  NO_TRANSPORT("ERR_NO_TRANSPORT", "no transport"),
-}
-
-/** The message is fixed text: the code it refuses holds a secret and is never repeated. */
-internal class PairException(val kind: PairFailureKind) : Exception(kind.text)
-
-internal fun pairCallFailure(e: Exception): Failure? =
-  if (e is PairException) Failure(e.kind.code, e.kind.text) else null
+internal data class LinkStatus(val paired: Boolean, val reachable: Boolean)
 
 /**
- * What the page can ask of the link today. [transport] carries a scanned code to the watch; none is
- * registered until a radio adapter exists, so [pair] refuses with [PairFailureKind.NO_TRANSPORT] and
- * [status] reports nothing reachable. "Paired" is a pin together with the Keystore key it was paired for.
+ * What the page can ask of the link today. Nothing looks for the watch yet, so [status] reports nothing reachable.
+ * "Paired" is a pin together with the Keystore key it was paired for. [clearPin] is what [unpair] clears the pin with:
+ * the pairing's, which also ends a pairing that runs.
  */
 internal class LinkState(
   private val pins: PinStore,
   private val identityPresent: () -> Boolean = { true },
   private val onChange: (LinkStatus) -> Unit = {},
-  private val transport: ((QrPayload) -> Unit)? = null,
+  private val clearPin: () -> Unit = pins::clear,
 ) {
   fun status(): LinkStatus {
+    val (status, cleared) = read()
+    return if (cleared) announce() else status
+  }
+
+  /**
+   * Tells the page the status as it is stored now, and returns what it said last. It looks again after each event,
+   * because a pairing or an unpair on another thread can change the status and announce it in between, and the last
+   * event must be the true one. Never call it with a lock held.
+   */
+  fun announce(): LinkStatus {
+    var said = read().first
+    while (true) {
+      onChange(said)
+      val now = read().first
+      if (now == said) return said
+      said = now
+    }
+  }
+
+  /** The status, and whether reading it cleared a stale pin, which the caller must announce. */
+  private fun read(): Pair<LinkStatus, Boolean> {
     var cleared = false
     val paired = try {
       when {
@@ -49,17 +55,11 @@ internal class LinkState(
       // about the key, and a clear that failed may have left the pin. The next status asks again.
       false
     }
-    return LinkStatus(paired, reachable = false).also { if (cleared) onChange(it) }
-  }
-
-  fun pair(qr: String) {
-    val payload = QrPayload.parse(qr) ?: throw PairException(PairFailureKind.INVALID_QR)
-    val send = transport ?: throw PairException(PairFailureKind.NO_TRANSPORT)
-    send(payload)
+    return LinkStatus(paired, reachable = false) to cleared
   }
 
   fun unpair() {
-    pins.clear()
-    onChange(LinkStatus(paired = false, reachable = false))
+    clearPin()
+    announce()
   }
 }
