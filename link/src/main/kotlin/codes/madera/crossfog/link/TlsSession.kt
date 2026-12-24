@@ -16,7 +16,7 @@ enum class TlsEnd(val reason: CloseReason) {
   /**
    * A client that had finished its handshake got an alert before the peer said anything: most likely the server does
    * not trust it. Not certain, since the engine says of an alert, of a record it cannot read and of a write that
-   * failed only that something threw.
+   * failed only that something threw, and a server that could not read its pin sends an alert too.
    */
   REFUSED(CloseReason.TLS_REFUSED),
 
