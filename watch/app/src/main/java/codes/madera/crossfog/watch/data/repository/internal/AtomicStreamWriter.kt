@@ -35,13 +35,16 @@ internal object AtomicStreamWriter {
         val resumeOffset: Long = 0L, // append starting at this offset
         val keepPartialOnCancel: Boolean = false, // keep .part on pause
         val keepPartialOnFailure: Boolean = false, // keep .part on recoverable IO failure
-        // Fresh writes stream SHA-256 inline; resumed writes fall back to a final-file hash.
+        // Hashed while it is written, so only a fresh write has a hash: a resumed one returns none.
         val computeSha256: Boolean = false,
         val diagnosticContext: String? = null,
         val disk: DiskSteps = DiskSteps(),
     )
 
-    /** The disk calls a test cannot make fail with real files. */
+    /**
+     * What a test stands in for: real files cannot make the sync fail, nor the move while an older file is
+     * there, and [log] is Android's.
+     */
     class DiskSteps(
         val sync: (FileOutputStream) -> Unit = { it.fd.sync() },
         val move: (from: File, to: File) -> Unit = ::moveAtomic,

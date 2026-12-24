@@ -394,6 +394,22 @@ class AtomicStreamWriterTest {
         }
 
     @Test
+    fun aRealMoveThatFailsIsAFailedWrite() =
+        runTest {
+            val dir = createTempDir()
+            // Only an atomic move refuses an empty folder; any other would delete it to make room.
+            val inTheWay = File(dir, "sample.map").apply { mkdir() }
+            val error =
+                runCatching {
+                    AtomicStreamWriter.writeAtomic(dir, "sample.map", "payload".byteInputStream(), onProgress = {})
+                }.exceptionOrNull()
+
+            assertTrue(error is IOException)
+            assertTrue(inTheWay.isDirectory)
+            assertEquals(listOf("sample.map"), dir.list()!!.toList())
+        }
+
+    @Test
     fun aMoveThatFailsKeepsThePartialWhenAsked() =
         runTest {
             val dir = createTempDir()
