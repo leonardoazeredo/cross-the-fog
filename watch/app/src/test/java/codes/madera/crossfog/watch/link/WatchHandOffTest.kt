@@ -510,6 +510,108 @@ class WatchHandOffTest {
         rig.assertServes(phone, ID_B)
     }
 
+    // Another phone.
+
+    private val old = InetSocketAddress(LOOPBACK, 11)
+
+    /** The address is gone, and the next attempt asks discovery and stores what it finds. */
+    private fun assertTheNextAttemptDiscovers() {
+        rig.awaitIdle()
+        assertEquals("the address was dropped", 1, rig.count("clear"))
+        assertNull(rig.address)
+        val dials = rig.dialled.size
+        rig.at.clear()
+        rig.hasWifi = true
+        rig.found.clear()
+        rig.found += phone.address
+        rig.walk(ID_B)
+        rig.handOff.walkSaved()
+        eventually("the walk at the phone") { ID_B in phone.stored }
+        phone.hangUp()
+        rig.awaitIdle()
+        assertEquals("one dial, and not of the old address", listOf(phone.address), rig.dialled.drop(dials))
+        assertEquals(phone.address, rig.address)
+        phone.stored.clear()
+    }
+
+    @Test
+    fun forgettingThePhoneWithNoAttemptDropsTheAddressOnTheHandOffsThread() {
+        rig.address = old
+        val gate = rig.gate()
+        var on = ""
+        rig.at["clear"] = {
+            on = Thread.currentThread().name
+            gate.hold()
+        }
+        // It has returned while the clear is held.
+        rig.handOff.forgetPhone()
+        gate.awaitArrival("the clear")
+        gate.open()
+        rig.awaitIdle()
+        assertEquals("link-hand-off", on)
+        assertEquals("no attempt is made for it", emptyList<String>(), taken(rig.steps))
+        assertTheNextAttemptDiscovers()
+    }
+
+    /** Each way over which an attempt can hold the old address, or be about to store it. */
+    @Test
+    fun forgettingThePhoneInAnAttemptEndsItAndDropsTheAddressAfterIt() =
+        forEach(listOf("load", "await", "get", "dial", "before ready", "ready", "put", "-net")) { step ->
+            if (step == "put") rig.found += phone.address else rig.address = phone.address
+            // Else a session would run, and the parts be held, until somebody ends it.
+            rig.hasWifi = step != "-net"
+            val gate = rig.holdAt(step)
+            rig.handOff.walkSaved()
+            gate.awaitArrival(step)
+            rig.handOff.forgetPhone()
+            assertEquals("not before the attempt is over", 0, rig.count("clear"))
+            gate.open()
+            rig.awaitIdle()
+            assertEquals(listOf(if (step == "load") "load" else "-wake", "clear"), rig.steps.takeLast(2))
+            assertTheNextAttemptDiscovers()
+        }
+
+    /** The walk's trigger comes after the pairing, so it counts, and waits for the clear. */
+    @Test
+    fun aWalkSavedAfterThePhoneWasForgottenWaitsForTheClear() =
+        forEach(listOf("await", "clear")) { step ->
+            rig.address = old
+            val gate = rig.holdAt(step)
+            if (step == "await") rig.handOff.walkSaved() else rig.handOff.forgetPhone()
+            gate.awaitArrival(step)
+            if (step == "await") rig.handOff.forgetPhone()
+            rig.found += phone.address
+            rig.walk(ID_A)
+            rig.handOff.walkSaved()
+            gate.open()
+            eventually("the walk at the phone") { ID_A in phone.stored }
+            phone.hangUp()
+            rig.awaitIdle()
+            assertEquals("the old address was never dialled", listOf(phone.address), rig.dialled.toList())
+            phone.stored.clear()
+        }
+
+    @Test
+    fun aClearThatThrowsIsLoggedAndTheNextAttemptRuns() {
+        rig.at["clear"] = { throw IllegalStateException() }
+        rig.handOff.forgetPhone()
+        rig.awaitIdle()
+        assertEquals(listOf("hand-off: IllegalStateException"), rig.logged.toList())
+        rig.assertServes(phone, ID_A)
+    }
+
+    @Test
+    fun aThreadThatCannotStartLeavesTheClearForTheNextTrigger() {
+        rig.address = old
+        rig.at["thread"] = { throw OutOfMemoryError() }
+        rig.handOff.forgetPhone()
+        assertEquals(old, rig.address)
+        rig.at.clear()
+        rig.hasWifi = false
+        attempt()
+        assertEquals(listOf("thread", "thread", "clear", "key?"), rig.steps.take(4))
+    }
+
     @Test
     fun lateAnswersOfAnAttemptThatIsOverChangeNothing() {
         attempt()

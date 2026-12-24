@@ -13,9 +13,9 @@ import java.security.UnrecoverableKeyException
 import java.util.concurrent.TimeUnit
 
 /**
- * When [WatchKeystoreIdentity.loadOrCreate] makes a key, and that [WatchKeystoreIdentity.load] never does, over a
- * [withKeystore] stand-in. Making one needs Android's own classes, so here it shows as a call of the SDK stub; the
- * making itself is in the instrumented `WatchKeystoreIdentityTest`.
+ * When [WatchKeystoreIdentity.loadOrCreate] makes a key, that [WatchKeystoreIdentity.replace] always does and
+ * [WatchKeystoreIdentity.load] never, over a [withKeystore] stand-in. Making one needs Android's own classes, so here
+ * it shows as a call of the SDK stub; the making itself is in the instrumented `WatchKeystoreIdentityTest`.
  */
 class WatchKeystoreIdentityLoadTest {
     @get:Rule val tmp: TemporaryFolder = TemporaryFolder()
@@ -58,6 +58,17 @@ class WatchKeystoreIdentityLoadTest {
         val e =
             withKeystore({ null }) {
                 assertThrows(RuntimeException::class.java) { WatchKeystoreIdentity.loadOrCreate() }
+            }
+        assertTrue("the stub that making a key meets on the JVM", "KeyGenParameterSpec" in e.message!!)
+    }
+
+    @Test
+    fun aReplaceMakesAKeyAlsoWhereOneIsThere() {
+        val keys = softwareKeys()
+        val key = keys.getKey("watch", "changeit".toCharArray())
+        val e =
+            withKeystore({ key }, keys.getCertificateChain("watch")) {
+                assertThrows(RuntimeException::class.java) { WatchKeystoreIdentity.replace() }
             }
         assertTrue("the stub that making a key meets on the JVM", "KeyGenParameterSpec" in e.message!!)
     }

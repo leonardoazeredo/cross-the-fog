@@ -73,6 +73,33 @@ class WatchHandOffTriggerTest {
         assertAppOpens("five minutes after", true)
     }
 
+    /** They are the old phone's, and the new one is asked for at once. */
+    @Test
+    fun anotherPhoneWaitsForNeither() {
+        for (ready in listOf(true, false)) {
+            attempt(ready)
+            assertAppOpens("the same phone", false)
+            rig.handOff.forgetPhone()
+            rig.awaitIdle()
+            assertAppOpens("another phone", true)
+            clock.move(5 * 60_000)
+        }
+    }
+
+    /** The old phone's attempt sets the wait as it ends, which is after the call. */
+    @Test
+    fun anotherPhoneDoesNotWaitAfterAnAttemptThatWasStillEndingEither() {
+        rig.hasWifi = false
+        val gate = rig.holdAt("-wake")
+        rig.handOff.walkSaved()
+        gate.awaitArrival("the release of the wake lock")
+        rig.handOff.forgetPhone()
+        rig.handOff.appOpened()
+        gate.open()
+        rig.awaitIdle()
+        assertEquals(2, attempts)
+    }
+
     @Test
     fun aSavedWalkWaitsForNeither() {
         attempt(ready = false)
