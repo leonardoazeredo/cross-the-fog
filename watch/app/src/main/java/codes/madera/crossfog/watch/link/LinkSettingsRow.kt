@@ -10,10 +10,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import codes.madera.crossfog.watch.GlanceMapWearApp
 import codes.madera.crossfog.watch.R
+import codes.madera.crossfog.watch.presentation.features.settings.SettingsSectionChip
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -34,35 +38,52 @@ internal fun readLinkRow(
         waitingWalks = waitingWalks(),
     )
 
-/** The Link row in settings: only says what is stored. It has no control, because nothing here can pair yet. */
+/** The Link row in settings: says what is stored, and opens the pairing. */
 @Composable
-internal fun LinkSettingsRow() {
-    val context = LocalContext.current
-    var values by remember { mutableStateOf<LinkRowValues?>(null) }
-    LaunchedEffect(Unit) {
-        values =
-            withContext(Dispatchers.IO) {
-                val container = (context.applicationContext as GlanceMapWearApp).container
-                readLinkRow(
-                    status = { container.watchLink.status() },
-                    waitingWalks = { container.unqueuedWalks.waiting { container.watchLink.outbox } },
-                )
-            }
+internal fun LinkSettingsRow(onOpenPairing: () -> Unit) {
+    val container = (LocalContext.current.applicationContext as GlanceMapWearApp).container
+    LinkSettingsRow(onOpenPairing) {
+        readLinkRow(
+            status = { container.watchLink.status() },
+            waitingWalks = { container.unqueuedWalks.waiting { container.watchLink.outbox } },
+        )
     }
-    values?.let { LinkSettingsContent(it) }
+}
+
+/** [read] is called off the main thread, and again whenever the user comes back: a pairing may have come or gone. */
+@Composable
+internal fun LinkSettingsRow(
+    onOpenPairing: () -> Unit,
+    read: () -> LinkRowValues,
+) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var values by remember { mutableStateOf<LinkRowValues?>(null) }
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            values = withContext(Dispatchers.IO) { read() }
+        }
+    }
+    values?.let { LinkSettingsContent(it, onOpenPairing) }
 }
 
 @Composable
-internal fun LinkSettingsContent(values: LinkRowValues) {
+internal fun LinkSettingsContent(
+    values: LinkRowValues,
+    onOpenPairing: () -> Unit,
+) {
     val status = values.status
     val waiting = values.waitingWalks.shown()
     if (status == null && waiting == null) return
     Column {
-        Text(stringResource(R.string.settings_link), style = MaterialTheme.typography.titleMedium)
-        if (status != null) {
-            Text(
-                if (status.paired) stringResource(R.string.settings_link_paired) else stringResource(R.string.settings_link_not_paired),
-                style = MaterialTheme.typography.bodySmall,
+        if (status == null) {
+            // A link that does not build cannot pair.
+            Text(stringResource(R.string.settings_link), style = MaterialTheme.typography.titleMedium)
+        } else {
+            SettingsSectionChip(
+                label = stringResource(R.string.settings_link),
+                secondaryLabel =
+                    if (status.paired) stringResource(R.string.settings_link_paired) else stringResource(R.string.settings_link_not_paired),
+                onClick = onOpenPairing,
             )
             if (status.asideWalks > 0) {
                 Text(stringResource(R.string.settings_link_walks_not_sent, status.asideWalks), style = MaterialTheme.typography.bodySmall)
