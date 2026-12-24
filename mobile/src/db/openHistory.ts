@@ -3,7 +3,14 @@ import { NotADatabaseError, type SqlDriver } from "./driver.js";
 import type { DatabaseKeyHex } from "./keyHex.js";
 import { keyIsLostOrUnreadable } from "./keyState.js";
 
-export type HistoryDatabase = { kind: "ready"; db: SqlDriver } | { kind: "keyLost" };
+export type HistoryDatabase =
+  | {
+      kind: "ready";
+      db: SqlDriver;
+      /** A later open can still put an older file in the place of this one, so nothing here is the only copy yet. */
+      provisional?: boolean;
+    }
+  | { kind: "keyLost" };
 
 /**
  * Thrown by `open()` in `src/platform/historyStores.ts` while the key is lost, so the history flow can skip
