@@ -18,10 +18,11 @@ import javax.crypto.SecretKey
 /**
  * The database key was created once but its wrapped file or Keystore key is gone or unreadable.
  * `loss` says which: PERMANENT is a failure no later read can fix (a bad tag, an invalidated Keystore
- * key, a key of the wrong length), which `keyState()` reads as unreadable; ABSENT is an alias with no
- * Keystore key under it, which `keyState()` reads as lost; MAY_RECOVER is a failure that may pass on a
+ * key, a key of the wrong length), which `keyState()` reads as unreadable; ABSENT is a file or a Keystore
+ * key that is not there, which `keyState()` reads as lost; MAY_RECOVER is a failure that may pass on a
  * later read. A restore or a reset may replace a key in the first two states, never one that only
- * failed to read this time. One field, so a loss cannot be both permanent and absent.
+ * failed to read this time (on Android 10 and 11 with the limit that `keyPresence()` names). One field, so
+ * a loss cannot be both permanent and absent.
  */
 class KeyLostException(
   message: String,
@@ -39,8 +40,7 @@ enum class KeyLoss { MAY_RECOVER, ABSENT, PERMANENT }
 class KeyRefusedException(message: String) : IllegalStateException(message)
 
 /**
- * FRESH: neither the Keystore key nor the file. LOST: exactly one of them, or both with no key
- * behind the alias. UNREADABLE: both, but the key can never be read (bad tag, invalidated
+ * FRESH: neither the Keystore key nor the file. LOST: exactly one of them. UNREADABLE: both, but the key can never be read (bad tag, invalidated
  * Keystore key, wrong length). EXISTING: both, and a read just now did not fail for good (a later
  * one may still fail, e.g. on a busy Keystore).
  */
@@ -60,7 +60,8 @@ class Keys(
   context: Context,
   // expo-sqlite's default directory; the history database lives there as crossfog.db.
   private val sqliteDir: File = File(context.filesDir, StoredNames.SQLITE_DIR),
-  // A seam for the test of a Keystore read that fails or finds no key under an alias that is there.
+  // A seam for the test of a Keystore that fails or finds no key: every look for the key-encryption key or the
+  // staging key goes through it.
   private val readKek: ((String) -> SecretKey?)? = null,
   // A seam for the test of a Keystore that refuses to drop its entry. Last, so a trailing lambda binds to it.
   private val deleteAlias: ((String) -> Unit)? = null,
@@ -81,26 +82,23 @@ class Keys(
    * Which halves are present, with no read of the key: FRESH, LOST or (both present) EXISTING, which
    * may still be unreadable. A caller that is about to read the key anyway uses this and asks
    * `keyState()` only when that read fails, so a start unwraps the key once.
+   *
+   * A Keystore that fails counts as one that has its key, so beside the file it reads EXISTING and the read of the
+   * key says what is wrong. On Android 10 and 11 that is not certain: `getKey` answers null there also when its lookup
+   * fails, which cannot be told from a key that is gone, so such a moment still reads LOST. From 12 on it throws.
    */
   fun keyPresence(): KeyState = synchronized(LOCK) { presence() }
 
   // Only the committed file counts: AtomicFile's `db.key.v1.new` left by a kill before its rename
   // was never a usable key.
-  private fun presence(): KeyState {
-    val alias = keyStore.containsAlias(KEK_ALIAS)
-    val file = databaseKeyFile.exists()
-    return when {
-      !alias && !file -> KeyState.FRESH
-      alias && file -> KeyState.EXISTING
-      else -> KeyState.LOST
-    }
-  }
+  private fun presence(): KeyState = presenceOf(databaseKeyFile.exists()) { look(KEK_ALIAS) }
 
   fun databaseKey(): ByteArray = synchronized(LOCK) {
     when (presence()) {
       KeyState.FRESH -> createDatabaseKey()
       KeyState.LOST -> throw KeyLostException(
         if (databaseKeyFile.exists()) "the Keystore key is missing" else "the database key file is missing",
+        loss = KeyLoss.ABSENT,
       )
       else -> readDatabaseKey()
     }
@@ -162,17 +160,25 @@ class Keys(
   }
 
   /**
-   * The staging Keystore entry, minted when the alias is absent. Unlike the database key, a lost one
+   * The staging Keystore entry, minted when the Keystore has none. Unlike the database key, a lost one
    * is replaced: refusing would turn away every walk the watch hands over from now on. Items sealed
    * under the lost entry cannot be read under the new one; they stay on disk, the staging ones are
    * counted by `readStagedActivities` (outbox ones are not), and a replacement that finds a `.bin`
    * in `sealedDirs` logs a fixed line with no file name.
+   *
+   * A Keystore that throws makes no new entry. On Android 10 and 11 `getKey` also answers null when its lookup fails,
+   * so with a `.bin` waiting it is asked twice, a pause apart. That makes the window smaller and does not close it: a
+   * Keystore that fails at both looks and works again right after still loses those items.
+   *
+   * The pause holds the lock, so every other call on a key waits for it, and so do the callers of a store or a link
+   * that is being made with this key. The module calls this on Expo's queue; do not call it on the main thread.
    */
   fun stagingKey(sealedDirs: List<File> = emptyList()): SecretKey = synchronized(LOCK) {
-    existingKey(STAGING_ALIAS) ?: run {
-      if (sealedDirs.any { dir -> dir.listFiles().orEmpty().any { it.name.endsWith(".bin") } }) {
-        Log.w(TAG, "staging alias was missing; items staged before it cannot be read")
-      }
+    findOrMakeStagingKey(
+      read = { look(STAGING_ALIAS) },
+      itemsWait = { sealedDirs.any { dir -> dir.listFiles().orEmpty().any { it.name.endsWith(".bin") } } },
+    ) { itemsLost ->
+      if (itemsLost) Log.w(TAG, "staging alias was missing; items staged before it cannot be read")
       generateKey(STAGING_ALIAS)
     }
   }
@@ -219,10 +225,13 @@ class Keys(
   }
 
   private fun readDatabaseKey(): ByteArray {
-    val kek = readKekOrLost { (readKek ?: ::existingKey)(KEK_ALIAS) }
+    val kek = readKekOrLost { look(KEK_ALIAS) }
     return unwrapDatabaseKey(kek, KEK_ALIAS, databaseKeyFile.readBytes())
   }
 
+  private fun look(alias: String): SecretKey? = (readKek ?: ::existingKey)(alias)
+
+  // Not containsAlias: that answers false for a Keystore that fails, as for a key that is not there.
   private fun existingKey(alias: String): SecretKey? = keyStore.getKey(alias, null) as SecretKey?
 
   private fun generateKey(alias: String): SecretKey {
@@ -265,8 +274,46 @@ private inline fun refuseUnless(allowed: Boolean, message: () -> String) {
 private val KeyState.replaceable get() = this == KeyState.LOST || this == KeyState.UNREADABLE
 
 /**
+ * Which halves are there, from whether the `file` is and one `read` of the Keystore key. Only a null from `read` says
+ * that its half is gone: a failure is a Keystore that cannot say, and "gone" would let a good key be replaced. An
+ * `Error` (out of memory) goes out.
+ */
+internal fun presenceOf(file: Boolean, read: () -> SecretKey?): KeyState {
+  val key = try {
+    read() != null
+  } catch (e: Exception) {
+    true
+  }
+  return when {
+    !key && !file -> KeyState.FRESH
+    key && file -> KeyState.EXISTING
+    else -> KeyState.LOST
+  }
+}
+
+/**
+ * The key `read` finds, or the one `make` makes. With an item waiting that only the old key opens (`itemsWait`), a
+ * null is read once more after `pause`, and `make` is told that the item is lost. A `read` that throws goes out, so
+ * nothing is made.
+ */
+internal fun findOrMakeStagingKey(
+  read: () -> SecretKey?,
+  itemsWait: () -> Boolean,
+  pause: () -> Unit = { Thread.sleep(KEYSTORE_RETRY_PAUSE_MS) },
+  make: (itemsLost: Boolean) -> SecretKey,
+): SecretKey {
+  read()?.let { return it }
+  val waiting = itemsWait()
+  if (waiting) {
+    pause()
+    read()?.let { return it }
+  }
+  return make(waiting)
+}
+
+/**
  * The state of a key whose file and Keystore key are both present, from one `read` of it. Only a
- * failure for good is UNREADABLE and an alias with no Keystore key behind it LOST; anything that may
+ * failure for good is UNREADABLE and a Keystore that now has no key LOST; anything that may
  * pass on a later read (a repeated UnrecoverableKeyException, a busy Keystore) stays EXISTING, so it
  * never lets the key be replaced.
  */
@@ -304,20 +351,20 @@ internal fun unwrapDatabaseKey(kek: SecretKey, alias: String, blob: ByteArray): 
   return dek
 }
 
-private const val KEK_RETRY_PAUSE_MS = 200L
+private const val KEYSTORE_RETRY_PAUSE_MS = 200L
 
 /**
  * The key-encryption key `read` returns, or KeyLostException. UnrecoverableKeyException may also
  * be transient, so that failure is read once more after `pause` before it is reported as
  * KeyLostException. That exception's loss is MAY_RECOVER, so `keyState()` still reads EXISTING and
  * nothing replaces the key: replacing one that still works would make the database unreadable.
- * A null from `read` (an alias with no Keystore key behind it) is KeyLostException with loss
+ * A null from `read` (no Keystore key) is KeyLostException with loss
  * ABSENT, which `keyState()` reads as LOST.
  * Only `unwrapDatabaseKey` marks a failure permanent. Any other failure propagates unchanged; one
  * on the retry carries the first UnrecoverableKeyException as suppressed.
  */
 internal fun readKekOrLost(
-  pause: () -> Unit = { Thread.sleep(KEK_RETRY_PAUSE_MS) },
+  pause: () -> Unit = { Thread.sleep(KEYSTORE_RETRY_PAUSE_MS) },
   read: () -> SecretKey?,
 ): SecretKey {
   val kek = try {

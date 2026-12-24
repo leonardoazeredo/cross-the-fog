@@ -364,9 +364,11 @@ class KeysTest {
   // Keystore otherwise, so one instance can create a key and then see it fail.
   private class Reads {
     var mode: Mode = Mode.REAL
-    enum class Mode { REAL, BUSY, NO_KEY }
+    var looks = 0
+    enum class Mode { REAL, BUSY, NO_KEY, NO_KEY_ONCE }
 
-    fun read(alias: String): javax.crypto.SecretKey? = when (mode) {
+    fun read(alias: String): javax.crypto.SecretKey? = when (mode.also { looks++ }) {
+      Mode.NO_KEY_ONCE -> null.also { mode = Mode.REAL }
       Mode.BUSY -> throw java.security.UnrecoverableKeyException("keystore busy")
       Mode.NO_KEY -> null
       Mode.REAL -> KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) as javax.crypto.SecretKey?
@@ -432,5 +434,92 @@ class KeysTest {
     reads.mode = Reads.Mode.REAL
     assertEquals(KeyState.EXISTING, keys.keyState())
     assertArrayEquals(fresh, keys.databaseKey())
+  }
+
+  @Test
+  fun aKeystoreThatFailsBesideTheKeyFileIsNotALostKeyAndNothingReplacesIt() {
+    val reads = Reads()
+    val keys = keysWith(reads)
+    keys.databaseKey()
+    val file = keys.databaseKeyFile.readBytes()
+    // `containsAlias` says no for a Keystore that fails, so the real entry goes, and a look at it would read as lost.
+    KeyStore.getInstance("AndroidKeyStore").apply {
+      load(null)
+      deleteEntry(Keys.KEK_ALIAS)
+    }
+    reads.mode = Reads.Mode.BUSY
+    assertEquals(KeyState.EXISTING, keys.keyPresence())
+    assertEquals(KeyState.EXISTING, keys.keyState())
+    assertEquals(KeyLoss.MAY_RECOVER, assertThrows(KeyLostException::class.java) { keys.databaseKey() }.loss)
+    assertThrows(KeyRefusedException::class.java) { keys.resetKeys() }
+    assertThrows(KeyRefusedException::class.java) { keys.replaceLostDatabaseKey(ByteArray(32)) }
+    assertArrayEquals(file, keys.databaseKeyFile.readBytes())
+    assertFalse("no new key", aliasPresent())
+  }
+
+  @Test
+  fun aKeystoreThatFailsWithNoKeyFileMakesNoKey() {
+    val reads = Reads().apply { mode = Reads.Mode.BUSY }
+    val keys = keysWith(reads)
+    assertEquals(KeyState.LOST, keys.keyPresence())
+    assertThrows(KeyLostException::class.java) { keys.databaseKey() }
+    val e = assertThrows(IllegalStateException::class.java) { keys.resetKeys() }
+    assertEquals("the old database key could not be dropped", e.message)
+    assertFalse(aliasPresent())
+    reads.mode = Reads.Mode.REAL
+    assertEquals(KeyState.FRESH, keys.keyState())
+  }
+
+  private fun sealedUnder(key: javax.crypto.SecretKey) = KeyWrap(key, "id").wrap(byteArrayOf(1, 2, 3))
+
+  private fun opens(keys: Keys, blob: ByteArray) =
+    runCatching { KeyWrap(keys.stagingKey(), "id").unwrap(blob) }.getOrNull()?.contentEquals(byteArrayOf(1, 2, 3)) ?: false
+
+  @Test
+  fun aStagingKeyMissedOnceIsKeptWhileASealedFileWaits() {
+    val reads = Reads()
+    val keys = keysWith(reads)
+    val blob = sealedUnder(keys.stagingKey())
+    File(sqliteDir, "waiting.bin").writeBytes(blob)
+    reads.mode = Reads.Mode.NO_KEY_ONCE
+    reads.looks = 0
+    keys.stagingKey(listOf(sqliteDir))
+    assertEquals(2, reads.looks)
+    assertTrue(opens(keys, blob))
+  }
+
+  @Test
+  fun aStagingKeyMissedTwiceIsMadeAnew() {
+    val reads = Reads()
+    val keys = keysWith(reads)
+    val blob = sealedUnder(keys.stagingKey())
+    File(sqliteDir, "waiting.bin").writeBytes(blob)
+    reads.mode = Reads.Mode.NO_KEY
+    reads.looks = 0
+    keys.stagingKey(listOf(sqliteDir))
+    assertEquals(2, reads.looks)
+    reads.mode = Reads.Mode.REAL
+    assertFalse(opens(keys, blob))
+  }
+
+  @Test
+  fun withNoSealedFileTheFirstLookForTheStagingKeyDecides() {
+    val reads = Reads()
+    val keys = keysWith(reads)
+    keys.stagingKey(listOf(sqliteDir))
+    assertEquals(1, reads.looks)
+    assertTrue(opens(keys, sealedUnder(keys.stagingKey())))
+  }
+
+  @Test
+  fun aKeystoreThatFailsMakesNoStagingKey() {
+    val reads = Reads()
+    val keys = keysWith(reads)
+    val blob = sealedUnder(keys.stagingKey())
+    File(sqliteDir, "waiting.bin").writeBytes(blob)
+    reads.mode = Reads.Mode.BUSY
+    assertThrows(java.security.UnrecoverableKeyException::class.java) { keys.stagingKey(listOf(sqliteDir)) }
+    reads.mode = Reads.Mode.REAL
+    assertTrue(opens(keys, blob))
   }
 }
