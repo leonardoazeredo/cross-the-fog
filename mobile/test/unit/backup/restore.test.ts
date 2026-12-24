@@ -255,7 +255,7 @@ describe("restore flow", () => {
     expect(await ids(target)).toEqual([activity().id]);
   });
 
-  it("clears the saved import when the backup holds none", async () => {
+  it("keeps the saved import, and replaces the rest, when the backup holds none", async () => {
     await source.fogStore.clear();
     backupFile = await makeBackup({ kind: "passphrase", passphrase: PASS });
     await target.fogStore.beginImport(
@@ -263,8 +263,12 @@ describe("restore flow", () => {
       "picker",
     );
     await target.fogStore.promotePending();
-    expect(await restore().run()).toBe("restored");
-    expect(await target.fogStore.current()).toBeNull();
+    const r = restore();
+    expect(await r.run()).toBe("restoredFogStays");
+    expect((await target.fogStore.current())?.name).toBe("old.zip");
+    expect(await ids(target)).toEqual([activity().id]);
+    expect((await createRouteStore(target.db).list()).map((x) => x.id)).toEqual([route().id]);
+    expect(r.apply).toHaveBeenCalledWith(SETTINGS);
   });
 
   it("keeps the old import when swapping the database fails", async () => {
@@ -516,14 +520,6 @@ describe("restore flow when swapping the saved fog fails", () => {
     };
   }
 
-  function failRemove(fs: Fs, fails: (name: string) => boolean): void {
-    const { remove } = fs;
-    fs.remove = async (name) => {
-      if (fails(name)) throw throwing();
-      await remove(name);
-    };
-  }
-
   // The store cannot be listed once `broken` says so.
   function failListAfter(fs: Fs, broken: () => boolean): void {
     const { list } = fs;
@@ -532,11 +528,6 @@ describe("restore flow when swapping the saved fog fails", () => {
       return list();
     };
   }
-
-  const noImportBackup = async () => {
-    await source.fogStore.clear();
-    backupFile = await makeBackup({ kind: "passphrase", passphrase: PASS });
-  };
 
   function loggedByClassOnly(): void {
     expect(warn).toHaveBeenCalledWith(
@@ -566,19 +557,6 @@ describe("restore flow when swapping the saved fog fails", () => {
     },
   );
 
-  it("is done when the backup holds no import and only the clean-up in clear fails", async () => {
-    await noImportBackup();
-    const { fs, fogStore } = await savedFog();
-    failRemove(fs, (name) => name.endsWith(".zip"));
-    const r = restore({ fogStore });
-
-    expect(await r.run()).toBe("restored");
-
-    expect(await fogStore.current()).toBeNull();
-    expect(r.apply).toHaveBeenCalledWith(SETTINGS);
-    loggedByClassOnly();
-  });
-
   it("says the fog was not replaced when the new pointer is never written", async () => {
     const { fs, fogStore } = await savedFog();
     const { createText } = fs;
@@ -596,57 +574,16 @@ describe("restore flow when swapping the saved fog fails", () => {
     loggedByClassOnly();
   });
 
-  it("says the fog was not replaced when clear cannot remove the pointer", async () => {
-    await noImportBackup();
+  it("says the fog was not replaced when the store cannot be read after a failed promote", async () => {
     const { fs, fogStore } = await savedFog();
-    failRemove(fs, (name) => name.startsWith("current-"));
+    let broken = false;
+    failRemoveAfterNewPointer(fs, (name) => {
+      if (!name.endsWith(".zip")) return false;
+      broken = true;
+      return true;
+    });
+    failListAfter(fs, () => broken);
 
     expect(await restore({ fogStore }).run()).toBe("fogNotReplaced");
-
-    expect((await fogStore.current())?.name).toBe("old.zip");
-    loggedByClassOnly();
   });
-
-  it.each(["current-000001.json", "current-000002.json"])(
-    "says the fog was not replaced when clear, with a leftover pointer, cannot remove %s",
-    async (stuck) => {
-      await noImportBackup();
-      const { fs, fogStore } = await savedFog();
-      // A promote that cannot remove the old pointer leaves two.
-      const { remove, list } = fs;
-      failRemove(fs, (name) => name === "current-000001.json");
-      target.sources["file:///picked/new.zip"] = new Uint8Array([80, 75, 3, 4, 7, 7]);
-      await fogStore.beginImport({ uri: "file:///picked/new.zip", name: "new.zip" }, "picker");
-      await expect(fogStore.promotePending()).rejects.toThrow();
-      fs.list = async () => (await list()).sort().reverse();
-      fs.remove = remove;
-      failRemove(fs, (name) => name === stuck);
-
-      expect(await restore({ fogStore }).run()).toBe("fogNotReplaced");
-
-      expect((await fogStore.current())?.name).toBe("new.zip");
-    },
-  );
-
-  it.each([
-    ["promote", true],
-    ["clear", false],
-  ])(
-    "says the fog was not replaced when the store cannot be read after a failed %s",
-    async (_w, holdsImport) => {
-      if (!holdsImport) await noImportBackup();
-      const { fs, fogStore } = await savedFog();
-      let broken = false;
-      const breakStore = (name: string) => {
-        if (!name.endsWith(".zip")) return false;
-        broken = true;
-        return true;
-      };
-      if (holdsImport) failRemoveAfterNewPointer(fs, breakStore);
-      else failRemove(fs, breakStore);
-      failListAfter(fs, () => broken);
-
-      expect(await restore({ fogStore }).run()).toBe("fogNotReplaced");
-    },
-  );
 });

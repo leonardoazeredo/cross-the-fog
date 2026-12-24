@@ -33,6 +33,9 @@ export const COPY = {
   backupNoSettings: "Backup not made: the page didn't answer. Try again.",
   backupRunning: "A backup or restore is already running.",
   restoreDone: "Restored: history, routes, fog and settings.",
+  restoreDoneFogStays:
+    "Restored: history, routes and settings. This backup has no saved fog, so the fog on this phone stays.",
+  restoreDoneNoFog: "Restored: history, routes and settings. This backup has no saved fog.",
   restoreWrongPassphrase: "Wrong passphrase, or not a backup. Nothing changed.",
   restoreNotABackup: "Not a backup this app can read. Nothing changed.",
   restoreFogNotReplaced: "History restored, but the saved fog is unchanged. Import it again.",
