@@ -381,6 +381,125 @@ it("trips the guard after two crashed reloads", async () => {
   });
 });
 
+describe("a saved copy the phone could not read", () => {
+  const needBytesA: WebToNative = { v: 1, type: "needBytes", fingerprint: sha(A) };
+  const suspended = (h: Harness) => h.sent.some((m) => m.type === "reloadSuspended");
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+  const started = async () => {
+    const h = createHarness();
+    await saveToStore(h.store, aSrc, "a.zip");
+    await h.c.start();
+    return h;
+  };
+  const unreadable = async () => {
+    throw new Error("path detail");
+  };
+  // A start whose copy goes bad after the page was told of it. The page asks twice, as it may: one attempt is meant.
+  const failedStart = async (h: Harness, damage: (h: Harness) => void) => {
+    await h.c.onWebMessage(ready);
+    const { list, readBytes } = h.fs;
+    const files = new Map(h.fs.files);
+    damage(h);
+    await h.c.onWebMessage(needBytesA);
+    await h.c.onWebMessage(needBytesA);
+    Object.assign(h.fs, { list, readBytes });
+    for (const [name, data] of files) if (name !== "restoring.json") h.fs.files.set(name, data);
+  };
+  const noRead = (h: Harness) => {
+    h.fs.readBytes = unreadable;
+  };
+
+  it.each<[string, (h: Harness) => void]>([
+    ["the file cannot be read", noRead],
+    ["the file is missing", (h) => h.fs.files.delete(`${sha(A)}.zip`)],
+    [
+      "its pointer cannot be read",
+      (h) => {
+        h.fs.list = unreadable;
+      },
+    ],
+    ["its pointer is gone", (h) => h.fs.files.delete("current-000001.json")],
+  ])("does not count towards the guard when %s", async (_w, damage) => {
+    const h = await started();
+    for (let i = 0; i < 4; i++) await failedStart(h, damage);
+    expect(h.sent.filter((m) => m.type === "reload")).toHaveLength(4);
+    expect(suspended(h)).toBe(false);
+    expect(h.fs.files.has("restoring.json")).toBe(false);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("path detail");
+  });
+
+  it("keeps a dead page's count when the same file, imported next, cannot be read", async () => {
+    const h = await started();
+    await h.c.onWebMessage(ready);
+    await h.c.onProcessGone();
+    const before = h.fs.files.get("restoring.json");
+    h.picks.push({ uri: aSrc, name: "a.zip" });
+    await h.c.onWebMessage(pickBackup);
+    await failedStart(h, noRead);
+    expect(h.fs.files.get("restoring.json")).toEqual(before);
+  });
+
+  it("keeps the count of a start before it in which the page died", async () => {
+    const h = await started();
+    await h.c.onWebMessage(ready);
+    await h.c.onProcessGone();
+    await failedStart(h, noRead);
+    await h.c.onWebMessage(ready);
+    await h.c.onProcessGone();
+    await h.c.onWebMessage(ready);
+    expect(suspended(h)).toBe(true);
+  });
+
+  it("still counts a start whose page got some of the copy", async () => {
+    const h = await started();
+    for (let i = 0; i < 2; i++) {
+      await h.c.onWebMessage(ready);
+      await h.c.onWebMessage(needBytesA);
+      const read = h.fs.readBytes;
+      h.fs.readBytes = unreadable;
+      await h.c.onWebMessage(needBytesA);
+      h.fs.readBytes = read;
+    }
+    await h.c.onWebMessage(ready);
+    expect(suspended(h)).toBe(true);
+  });
+
+  it("still counts a start whose page died during the read", async () => {
+    const h = await started();
+    for (let i = 0; i < 2; i++) {
+      const read = h.fs.readBytes;
+      const gate = deferred<Uint8Array>();
+      h.fs.readBytes = () => gate.promise;
+      await h.c.onWebMessage(ready);
+      const asking = h.c.onWebMessage(needBytesA);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await h.c.onProcessGone();
+      gate.reject(new Error("path detail"));
+      await asking;
+      h.fs.readBytes = read;
+    }
+    await h.c.onWebMessage(ready);
+    expect(suspended(h)).toBe(true);
+  });
+
+  it("logs a count it could not take back by class, and does not reject", async () => {
+    const h = await started();
+    await h.c.onWebMessage(ready);
+    h.fs.readBytes = unreadable;
+    h.fs.remove = unreadable;
+    await expect(h.c.onWebMessage(needBytesA)).resolves.toBeUndefined();
+    expect(warn.mock.calls).toContainEqual([
+      "crossfog: controller could not take back a reload attempt",
+      "Error",
+    ]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("path detail");
+  });
+});
+
 it("Retry lifts the suspension", async () => {
   const h = createHarness();
   await saveToStore(h.store, aSrc, "a.zip");

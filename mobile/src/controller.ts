@@ -55,6 +55,8 @@ export function createController(deps: ControllerDeps): Controller {
   // The copy this page was served as the pending one. The saved copy can be the same file, so the fingerprint alone
   // does not say which of the two a verdict is on.
   let servedPending: string | null = null;
+  // The guard counted this page's start and none of the copy has been sent, so a copy that cannot be read is taken back.
+  let countedUnsent = false;
 
   let lastBackAt: number | null = null;
   // The restore stages and promotes the saved fog itself; an import or a clear meanwhile would overwrite it.
@@ -79,6 +81,18 @@ export function createController(deps: ControllerDeps): Controller {
     activeAbort?.abort();
     activeAbort = null;
     activeFingerprint = null;
+    countedUnsent = false;
+  }
+
+  // The guard is for a page that dies of its copy, which one that never got it cannot have done.
+  async function takeBackAttempt(fingerprint: string): Promise<void> {
+    if (!countedUnsent) return;
+    countedUnsent = false;
+    try {
+      await guard.notSent(fingerprint);
+    } catch (e) {
+      warnClass("controller", "could not take back a reload attempt", e);
+    }
   }
 
   async function doRemount(): Promise<void> {
@@ -150,6 +164,7 @@ export function createController(deps: ControllerDeps): Controller {
           deps.send({ v: 1, type: "reloadSuspended", savedAt: current.savedAt });
         } else {
           activeFingerprint = current.sha256;
+          countedUnsent = true;
           deps.send({
             v: 1,
             type: "reload",
@@ -176,7 +191,7 @@ export function createController(deps: ControllerDeps): Controller {
     // After a reload the import is the new page's to end.
     const failed = async (what: string, e: unknown): Promise<void> => {
       if (abort.signal.aborted) warnClass("controller", what, e);
-      else await storeReadFailed(what, e);
+      else await Promise.all([storeReadFailed(what, e), takeBackAttempt(fingerprint)]);
     };
     let meta: CopyMeta | null;
     try {
@@ -195,6 +210,7 @@ export function createController(deps: ControllerDeps): Controller {
     if (abort.signal.aborted) return;
     if (!meta) {
       console.warn("crossfog: controller the page asked for a copy the store no longer has");
+      await takeBackAttempt(fingerprint);
       // An import that waits on another copy is not over, and while a restore runs the pending copy is the restore's.
       const waiting = fingerprint === servedPending && !restoring ? importFlow.waiting() : null;
       if (waiting) await importFlow.copyGone(waiting);
@@ -205,7 +221,10 @@ export function createController(deps: ControllerDeps): Controller {
         fs,
         zipName: zipName(meta),
         fingerprint,
-        send: deps.send,
+        send: (msg) => {
+          countedUnsent = false;
+          deps.send(msg);
+        },
         chunkBytes: deps.chunkBytes,
         signal: abort.signal,
       });

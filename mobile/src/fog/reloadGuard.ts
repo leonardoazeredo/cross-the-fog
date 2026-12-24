@@ -3,6 +3,8 @@ import type { FileStore } from "./fileStore.js";
 export interface ReloadGuard {
   beforeReload(fingerprint: string): Promise<"reload" | "suspended">;
   onLoaded(): Promise<void>;
+  /** Takes back this start's attempt: its copy never reached the page. Earlier attempts still count. */
+  notSent(fingerprint: string): Promise<void>;
   reset(): Promise<void>;
 }
 
@@ -51,6 +53,13 @@ export function createReloadGuard(fs: FileStore, maxAttempts = 2): ReloadGuard {
       if (attempts >= maxAttempts) return "suspended";
       await writeRecord({ fingerprint, attempts: attempts + 1 });
       return "reload";
+    },
+
+    async notSent(fingerprint) {
+      const rec = await readRecord();
+      if (rec?.fingerprint !== fingerprint) return;
+      if (rec.attempts > 1) await writeRecord({ fingerprint, attempts: rec.attempts - 1 });
+      else await fs.remove(RECORD_FILE);
     },
 
     async onLoaded() {
