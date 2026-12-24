@@ -99,8 +99,10 @@ async function count(db: { all<T>(sql: string): Promise<T[]> }, table: string): 
 /**
  * Makes the opened backup the history database: a new file keyed with the device key, checked
  * against the backup, then swapped in. The old file is kept until the new one opens, so a failure
- * before the swap, during it, or when the new file does not open, leaves the phone as it was
- * (except once a lost or unreadable key is replaced, below). A process killed between the two
+ * before the swap, during it, or when the new file does not open or is damaged, leaves the phone as
+ * it was (except once a lost or unreadable key is replaced, below): the old file is live again, or,
+ * with none before the swap, the new one is removed, since the next start must not take the file of a
+ * restore that was reported as failed for the history. A process killed between the two
  * moves in swap() is undone by `recoverInterruptedReplace`; killed after the second, the new file
  * stays live and the next first open decides.
  *
@@ -170,16 +172,20 @@ export function createDatabaseReplacer(
       if (files.exists(RESTORING_DB + s)) throw new Error("journal left behind");
   }
 
-  function swap(): void {
+  function swap(hadLive: boolean): void {
     removeWithSidecars(files, REPLACED_DB);
-    if (files.exists(LIVE_DB)) files.move(LIVE_DB, REPLACED_DB);
+    if (hadLive) files.move(LIVE_DB, REPLACED_DB);
     for (const s of SIDECARS) files.remove(LIVE_DB + s);
     files.move(RESTORING_DB, LIVE_DB);
   }
 
-  // Leaves the live file alone when the swap failed before the old file moved; still removes
-  // a staged RESTORING_DB.
-  const rollback = () => putBackReplacedCopy(files);
+  // `hadLive` is what swap() was told, not what is there now: when the swap failed before the old file
+  // moved, the live file is the old one and stays. The new file goes first, because a copy that is put
+  // back takes its place. Also removes a staged RESTORING_DB.
+  function rollback(hadLive: boolean): void {
+    if (!hadLive) removeWithSidecars(files, LIVE_DB);
+    putBackReplacedCopy(files);
+  }
 
   return (backup) =>
     deps.exclusive(async () => {
@@ -194,8 +200,11 @@ export function createDatabaseReplacer(
         throw e;
       }
       let keyKept = false;
+      // True until asked, so a rollback after a failed question removes nothing.
+      let hadLive = true;
       try {
-        swap();
+        hadLive = files.exists(LIVE_DB);
+        swap(hadLive);
         deps.markSwapped();
         // Kept before reopen, which reads the key from the device.
         if (key.kind === "replacement") {
@@ -207,7 +216,7 @@ export function createDatabaseReplacer(
         // Neither key opens the old file once the new one is kept, so the new file is the only one
         // worth keeping.
         if (keyKept) discardReplacedCopy(files);
-        else rollback();
+        else rollback(hadLive);
         await deps.reopen().catch(() => undefined);
         throw e;
       }
@@ -217,7 +226,7 @@ export function createDatabaseReplacer(
         if (keyKept) discardReplacedCopy(files);
         else {
           await deps.closeLive();
-          rollback();
+          rollback(hadLive);
           await deps.reopen().catch(() => undefined);
         }
         throw new Error("the restored database failed its integrity check");
