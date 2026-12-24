@@ -252,15 +252,40 @@ describe("parseGpx cases from the review", () => {
     expect(p.skippedPoints).toBe(1);
   });
 
-  it("reads 50,000 points in well under two seconds", () => {
-    const rows: string[] = [];
-    for (let i = 0; i < 50_000; i++) {
-      rows.push(pt("", String(10 + i * 0.00001), "20", new Date(START + i * 3000).toISOString()));
+  it("reads 50,000 points in a time that grows with their number, not its square", () => {
+    const walk = (count: number) => {
+      const rows: string[] = [];
+      for (let i = 0; i < count; i++) {
+        rows.push(pt("", String(10 + i * 0.00001), "20", new Date(START + i * 3000).toISOString()));
+      }
+      return wrap(rows.join(""));
+    };
+    // CPU time of this thread, so that waiting for a processor on a busy machine does not count.
+    const cpu = (work: () => void) => {
+      const before = process.threadCpuUsage();
+      work();
+      const { user, system } = process.threadCpuUsage(before);
+      return user + system;
+    };
+    const small = walk(5_000);
+    const large = walk(50_000);
+    expect(parseGpx(large).points).toHaveLength(50_000);
+    let tenSmall = Number.POSITIVE_INFINITY;
+    let oneLarge = Number.POSITIVE_INFINITY;
+    for (let round = 0; round < 3; round++) {
+      tenSmall = Math.min(
+        tenSmall,
+        cpu(() => {
+          for (let i = 0; i < 10; i++) parseGpx(small);
+        }),
+      );
+      oneLarge = Math.min(
+        oneLarge,
+        cpu(() => parseGpx(large)),
+      );
     }
-    const started = performance.now();
-    const p = parseGpx(wrap(rows.join("")));
-    expect(p.points).toHaveLength(50_000);
-    expect(performance.now() - started).toBeLessThan(2000);
+    // Both sides read 50,000 points, so a linear parser gives about 1 on any machine.
+    expect(oneLarge / tenSmall).toBeLessThan(1.8);
   });
 
   it("keeps a summary duration of 0 as the figure, not the track's", () => {
