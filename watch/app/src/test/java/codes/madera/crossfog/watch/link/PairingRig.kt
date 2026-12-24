@@ -397,7 +397,8 @@ internal class PairingRig(
         scope.launch { pairing.state.collect { states += it } }
     }
 
-    val state get() = pairing.state.value
+    /** The last one recorded: the flow itself shows a new one a moment before [states] has it. */
+    val state: PairingState get() = states.last()
 
     fun gate() = Gate().also { gates += it }
 
