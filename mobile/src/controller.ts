@@ -185,10 +185,11 @@ export function createController(deps: ControllerDeps): Controller {
 
   async function handleNeedBytes(fingerprint: string): Promise<void> {
     if (fingerprint !== activeFingerprint) return;
-    // One per page, made before the store is read: a remount at any point then stops every request of that page.
+    // One per page, made before the store is read: a remount, a dead page or a verdict on this copy then stops every
+    // request of that page at any point.
     activeAbort ??= new AbortController();
     const abort = activeAbort;
-    // After a reload the import is the new page's to end.
+    // Once stopped, the import is the new page's, the verdict's or `processGone`'s to end.
     const failed = async (what: string, e: unknown): Promise<void> => {
       if (abort.signal.aborted) warnClass("controller", what, e);
       else await Promise.all([storeReadFailed(what, e), takeBackAttempt(fingerprint)]);
