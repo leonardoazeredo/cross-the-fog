@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -224,5 +225,42 @@ class LinkFilesTest {
     val counts = SetAsideCounts(dir, { throw IOException("sync") })
     counts.set(first, 3)
     assertEquals(3, counts.of(first))
+  }
+
+  /** Runs [block] while nothing in [folder] can be looked up. */
+  private fun whileNotSearchable(folder: File, block: () -> Unit) {
+    assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+    check(folder.setExecutable(false))
+    try {
+      block()
+    } finally {
+      folder.setExecutable(true)
+    }
+  }
+
+  @Test
+  fun clearingAPinThatCannotBeLookedUpThrows() {
+    val store = FilePinStore(dir, {})
+    store.put(pin)
+    whileNotSearchable(dir) { assertThrows(IOException::class.java) { store.clear() } }
+    assertArrayEquals(pin, store.get())
+  }
+
+  @Test
+  fun clearingAPinWhoseFolderCannotBeLookedUpThrows() {
+    val parent = File(tmp.root, "parent")
+    val store = FilePinStore(File(parent, "link"), {})
+    store.put(pin)
+    whileNotSearchable(parent) { assertThrows(IOException::class.java) { store.clear() } }
+    assertArrayEquals(pin, store.get())
+  }
+
+  @Test
+  fun aCountThatCouldNotBeLookedUpIsStillClearedFromTheFile() {
+    SetAsideCounts(dir, {}).set(first, 3)
+    val counts = SetAsideCounts(dir, {})
+    whileNotSearchable(dir) { assertEquals(0, counts.of(first)) }
+    assertEquals(0, counts.clear(first))
+    assertEquals(0, SetAsideCounts(dir, {}).of(first))
   }
 }

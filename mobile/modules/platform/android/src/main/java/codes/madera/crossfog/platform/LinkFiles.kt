@@ -7,6 +7,7 @@ import codes.madera.crossfog.link.Spki
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
 
 /**
  * Replaces `dir/name` with [bytes] in one step: the new content is written and synced under a
@@ -50,9 +51,10 @@ internal class FilePinStore(private val dir: File, private val syncDir: (File) -
 
   @Synchronized
   override fun clear() {
-    // No directory means no pin was ever written, and there is nothing to sync.
-    if (!dir.isDirectory) return
-    if (!file.delete() && file.exists()) throw IOException("cannot delete the pin")
+    // No directory means no pin was ever written, and there is nothing to sync. Not isDirectory or exists():
+    // both are also false when the question itself fails, and an unpair must not end well with the pin still there.
+    if (Files.notExists(dir.toPath())) return
+    if (!file.delete() && !Files.notExists(file.toPath())) throw IOException("cannot delete the pin")
     syncDir(dir)
   }
 
@@ -86,7 +88,7 @@ internal class SetAsideCounts(private val dir: File, private val syncDir: (File)
   /** The routes the file may hold a count for: after a failed write, more than memory has. */
   private val inFile = mutableSetOf<String>()
 
-  /** The file is there and could not be read, so it may hold a count for any route. */
+  /** The file could not be read, or not even looked up, so it may hold a count for any route. */
   private var unread = false
   private var unwritten = false
   private val counts by lazy { load() }
@@ -152,7 +154,8 @@ internal class SetAsideCounts(private val dir: File, private val syncDir: (File)
   private fun load(): LinkedHashMap<String, Int> {
     val empty = LinkedHashMap<String, Int>()
     val file = File(dir, StoredNames.LINK_SET_ASIDE_FILE)
-    if (!file.isFile) return empty
+    // Not isFile: that is also false when the question itself fails.
+    if (Files.notExists(file.toPath())) return empty
     val lines = try {
       file.readText(Charsets.UTF_8).split('\n')
     } catch (e: IOException) {
