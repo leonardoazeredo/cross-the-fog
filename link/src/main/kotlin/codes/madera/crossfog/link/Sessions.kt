@@ -8,7 +8,7 @@ import javax.net.ssl.SSLEngine
  * and [wake] when an item was queued, one at a time like an [Endpoint]. The endpoint is created, and
  * opened, only once the handshake is done and TLS 1.3 is confirmed; a session that ends before that
  * (a refused key, a handshake that failed) tells [events] it closed, with the TLS reason, and never
- * reports ready.
+ * reports ready. What [LinkEvents.ready] or [LinkEvents.closedWith] throws, and any `Error`, goes out of the call: the caller must then close the session.
  *
  * Build one with [Sessions]; the trust manager and the engine belong to one session.
  */

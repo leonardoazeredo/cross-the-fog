@@ -145,7 +145,7 @@ data class CloseInfo(val reason: CloseReason, val failed: ItemRef?, val inFlight
  */
 data class Refusal(val item: ItemRef, val reason: RefusalReason, val revision: String?)
 
-/** What the caller wants to know about the link. */
+/** What the caller wants to know about the link. A throw from [ready] or [closedWith] is logged by the [SessionDriver], which then ends the session if it is not over. */
 interface LinkEvents {
   /** Hello exchanged and a version agreed; items flow from here on. Always before [closed], including when the first item sent closes the session. */
   fun ready()

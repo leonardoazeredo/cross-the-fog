@@ -516,6 +516,30 @@ class SessionDriverTest {
   }
 
   @Test
+  fun aClosedWithThatThrowsFromThePeersCloseNotifyIsLogged() {
+    val p = DriverPair()
+    p.phone.onClosed = { throw IllegalStateException("secret") }
+    p.start().use {
+      p.awaitReady()
+      p.watch.driver.close()
+      assertEquals(CloseReason.PEER_CLOSED, p.phone.end())
+      assertEquals(listOf("link session: IllegalStateException"), p.phone.logged.toList())
+      assertEquals(CloseReason.LOCAL, p.watch.end())
+    }
+  }
+
+  @Test
+  fun aReadyThatThrowsIsLoggedAndEndsTheSession() {
+    val p = DriverPair()
+    p.phone.onReady = { throw IllegalStateException("secret") }
+    p.start().use {
+      assertEquals(CloseReason.CALL_FAILED, p.phone.end())
+      assertEquals(listOf("link session: IllegalStateException"), p.phone.logged.toList())
+      assertEquals("the phone said close_notify", CloseReason.PEER_CLOSED, p.watch.end())
+    }
+  }
+
+  @Test
   fun aReadThatThrowsIsTheEndOfTheStream() {
     val p = DriverPair()
     val seenWhileLogging = seenWhileLogging(p.phone, p.phone.closed)

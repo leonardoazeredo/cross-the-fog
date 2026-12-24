@@ -23,7 +23,11 @@ enum class TlsEnd(val reason: CloseReason) {
   TIMEOUT(CloseReason.TIMEOUT),
 }
 
-/** What a [TlsSession] tells the endpoint above it. Called from the thread that calls the session, one at a time. */
+/**
+ * What a [TlsSession] tells the endpoint above it. Called from the thread that calls the session, one at a time.
+ * What one of these throws is not a failure of TLS: it goes out, as it is, to whoever called the session, which
+ * must then close it, as the session may not have ended.
+ */
 interface TlsListener {
   /** The handshake finished and the protocol is TLS 1.3. Nothing above this layer has seen a byte before. */
   fun onSecure()
@@ -59,6 +63,9 @@ class TlsSession(
   private var ended = false
   private var sawPlain = false
   private var closeSent = false
+
+  // What the listener threw, so that advance() can tell it from a throw of the engine or the transport.
+  private var listenerThrew: Exception? = null
   private var netIn = ByteArray(0)
   private var netOut = ByteBuffer.allocate(engine.session.packetBufferSize)
   private var appIn = ByteBuffer.allocate(engine.session.applicationBufferSize)
@@ -167,6 +174,7 @@ class TlsSession(
         }
       }
     } catch (e: Exception) {
+      if (e === listenerThrew) throw e
       sendAlert()
       if (!ended) end(if (secured && engine.useClientMode && !sawPlain) TlsEnd.REFUSED else TlsEnd.FAILED)
     }
@@ -209,7 +217,7 @@ class TlsSession(
       val plain = ByteArray(r.bytesProduced())
       appIn.flip()
       appIn.get(plain)
-      listener.onPlain(plain, 0, plain.size)
+      tell { onPlain(plain, 0, plain.size) }
     }
     return true
   }
@@ -227,7 +235,7 @@ class TlsSession(
       return
     }
     secured = true
-    listener.onSecure()
+    tell { onSecure() }
   }
 
   private fun end(how: TlsEnd) {
@@ -239,6 +247,15 @@ class TlsSession(
     } catch (e: Exception) {
       // best effort: the end is what is reported
     }
-    listener.onEnd(how)
+    tell { onEnd(how) }
+  }
+
+  private inline fun tell(call: TlsListener.() -> Unit) {
+    try {
+      listener.call()
+    } catch (e: Exception) {
+      listenerThrew = e
+      throw e
+    }
   }
 }

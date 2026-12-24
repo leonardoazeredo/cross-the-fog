@@ -3,6 +3,7 @@ package codes.madera.crossfog.link
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -250,6 +251,49 @@ class TlsSessionTest {
       n.phone.session.close()
       assertTrue("${thrown.javaClass}", n.phone.out.closed)
       assertThrows(java.io.IOException::class.java) { n.phone.session.write(byteArrayOf(1)) }
+    }
+  }
+
+  @Test
+  fun aThrowFromTheListenerGoesOutAsItIsAndIsNoTlsFailure() {
+    for (callback in listOf("onSecure", "onPlain", "onEnd")) {
+      val thrown = IllegalStateException("secret")
+      val out = QueueStream()
+      val ends = mutableListOf<TlsEnd>()
+      var writes = -1
+      fun reached(name: String) {
+        if (name != callback) return
+        writes = out.writes
+        throw thrown
+      }
+      val trust = PinningTrustManager.pinned(MemoryPins(TestKeys.watch.spkiHash()))
+      val session = TlsSession(out, Tls.engine(TestKeys.phone, trust, client = false), trust, FakeClock(), LinkConfig(), object : TlsListener {
+        override fun onSecure() = reached("onSecure")
+
+        override fun onPlain(bytes: ByteArray, offset: Int, length: Int) = reached("onPlain")
+
+        override fun onEnd(end: TlsEnd) {
+          ends += end
+          reached("onEnd")
+        }
+      })
+      val phone = object : RigSide {
+        override val out = out
+
+        override fun open() = session.open()
+
+        override fun onBytes(bytes: ByteArray, offset: Int, length: Int) = session.onBytes(bytes, offset, length)
+
+        override fun onTransportClosed() = session.onTransportClosed()
+      }
+      // the watch says hello, then close_notify
+      val watch = NormalRig().watch
+      val got = assertThrows(callback, IllegalStateException::class.java) {
+        Rig(phone, watch).apply { run() }.also { watch.session.close() }.settle()
+      }
+      assertSame(callback, thrown, got)
+      assertEquals("$callback: nothing was sent about it", writes, out.writes)
+      assertEquals(callback, if (callback == "onEnd") listOf(TlsEnd.CLEAN) else emptyList(), ends)
     }
   }
 }
