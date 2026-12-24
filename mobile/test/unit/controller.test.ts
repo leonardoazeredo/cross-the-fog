@@ -19,7 +19,9 @@ const C = new Uint8Array([7, 8, 9]);
 const aSrc = "file:///cache/a.zip";
 const bSrc = "file:///cache/b.zip";
 const cSrc = "file:///cache/c.zip";
-const sources = { [aSrc]: A, [bSrc]: B, [cSrc]: C };
+const LONG = new Uint8Array(9).fill(1);
+const longSrc = "file:///cache/long.zip";
+const sources = { [aSrc]: A, [bSrc]: B, [cSrc]: C, [longSrc]: LONG };
 const NOW = Date.parse("2026-10-01T09:00:00.000Z");
 
 const ready: WebToNative = { v: 1, type: "ready" };
@@ -62,7 +64,12 @@ interface Harness {
 }
 
 function createHarness(
-  opts: { devHandler?: boolean; releaseFails?: boolean; bareFlows?: boolean } = {},
+  opts: {
+    devHandler?: boolean;
+    releaseFails?: boolean;
+    bareFlows?: boolean;
+    chunkBytes?: number;
+  } = {},
 ): Harness {
   const fs = createMemoryFileStore({ sources });
   const clock = { value: NOW };
@@ -125,7 +132,7 @@ function createHarness(
     },
     now: () => clock.value,
     setBusy: (on) => busy.push(on),
-    chunkBytes: 1_048_576,
+    chunkBytes: opts.chunkBytes ?? 1_048_576,
     flows: opts.bareFlows
       ? {
           ready: flows.ready,
@@ -2465,6 +2472,31 @@ it.each([
     warn.mockRestore();
   },
 );
+
+it("stops sending between two chunks when a good verdict lands, and keeps the import", async () => {
+  const h = createHarness({ chunkBytes: 1 });
+  h.picks.push({ uri: longSrc, name: "long.zip" });
+  await h.c.start();
+  await h.c.onWebMessage(pickBackup);
+  await h.c.onWebMessage(ready);
+  const fingerprint = sha(LONG);
+  let verdict: Promise<void> | null = null;
+  const push = h.sent.push.bind(h.sent);
+  h.sent.push = (msg) => {
+    if (msg.type === "chunk")
+      verdict ??= h.c.onWebMessage({ v: 1, type: "loaded", fingerprint, ok: true, tiles: 2 });
+    return push(msg);
+  };
+
+  await h.c.onWebMessage({ v: 1, type: "needBytes", fingerprint });
+  await verdict;
+
+  expect(chunks(h)).toBeGreaterThan(0);
+  expect(chunks(h)).toBeLessThan(LONG.length);
+  expect((await h.store.current())?.sha256).toBe(fingerprint);
+  expect(h.busy).toEqual([true, false]);
+  expect(h.notified).toEqual([]);
+});
 
 it("sends a reloaded page its copy when it asks again", async () => {
   const h = await savedThenImportingB();
