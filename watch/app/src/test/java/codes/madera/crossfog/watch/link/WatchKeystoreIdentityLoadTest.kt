@@ -119,12 +119,12 @@ class WatchKeystoreIdentityLoadTest {
     /** A P-256 key made by the JDK's `keytool`, so no key is committed. */
     private fun softwareKeys(): KeyStore {
         val file = File(tmp.root, "watch.p12")
-        val process =
-            ProcessBuilder(
-                File(System.getProperty("java.home"), "bin/keytool").path,
-                "-genkeypair", "-alias", "watch", "-dname", "CN=watch", "-keyalg", "EC", "-keysize", "256",
-                "-keystore", file.path, "-storetype", "PKCS12", "-storepass", "changeit", "-keypass", "changeit",
-            ).redirectErrorStream(true).start()
+        val options =
+            "-genkeypair -alias watch -dname CN=watch -keyalg EC -keysize 256 " +
+                "-storetype PKCS12 -storepass changeit -keypass changeit"
+        val keytool = File(System.getProperty("java.home"), "bin/keytool").path
+        val command = listOf(keytool) + options.split(' ') + listOf("-keystore", file.path)
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
         process.inputStream.readBytes()
         check(process.waitFor(60, TimeUnit.SECONDS) && process.exitValue() == 0) { "keytool failed" }
         return KeyStore.getInstance("PKCS12").apply { file.inputStream().use { load(it, "changeit".toCharArray()) } }
@@ -151,7 +151,10 @@ class WatchKeystoreIdentityLoadTest {
 
     @Test
     fun aKeyThatIsNotThereIsMade() {
-        val e = withKeystore({ null }) { assertThrows(RuntimeException::class.java) { WatchKeystoreIdentity.loadOrCreate() } }
+        val e =
+            withKeystore({ null }) {
+                assertThrows(RuntimeException::class.java) { WatchKeystoreIdentity.loadOrCreate() }
+            }
         assertTrue("the stub that making a key meets on the JVM", "KeyGenParameterSpec" in e.message!!)
     }
 }
