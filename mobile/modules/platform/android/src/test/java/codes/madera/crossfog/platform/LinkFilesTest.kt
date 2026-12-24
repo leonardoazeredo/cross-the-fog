@@ -3,9 +3,11 @@ package codes.madera.crossfog.platform
 import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemLedger
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -30,6 +32,64 @@ class LinkFilesTest {
 
   private val dir get() = File(tmp.root, "link")
   private val pin = ByteArray(32) { (it + 1).toByte() }
+
+  private val old = ByteArray(40) { 1 }
+  private val new = ByteArray(60) { 2 }
+
+  /** What `file` holds after a write of [new] over [old] that fails with an IOException, and whether the write said that it was moved. */
+  private fun afterAFailedWrite(
+    syncDir: (File) -> Unit = {},
+    open: (File) -> FileOutputStream = ::FileOutputStream,
+  ): Pair<ByteArray, Boolean> {
+    writeFileAtomically(dir, "file", old, {})
+    var moved = false
+    assertThrows(IOException::class.java) { writeFileAtomically(dir, "file", new, syncDir, open) { moved = true } }
+    return File(dir, "file").readBytes() to moved
+  }
+
+  private fun assertOld(name: String, after: Pair<ByteArray, Boolean>) {
+    assertArrayEquals(name, old, after.first)
+    assertFalse(name, after.second)
+  }
+
+  @Test
+  fun aWriteThatFailsBeforeTheMoveThrowsAndLeavesTheOldFile() {
+    assertOld("open", afterAFailedWrite(open = { throw IOException("open") }))
+    assertOld("write", afterAFailedWrite(open = {
+      object : FileOutputStream(it) {
+        override fun write(b: ByteArray) = throw IOException("write")
+      }
+    }))
+    assertOld("sync", afterAFailedWrite(open = {
+      object : FileOutputStream(it) {
+        // A file that is closed can no longer be synced.
+        override fun write(b: ByteArray) = super.write(b).also { close() }
+      }
+    }))
+    assertOld("close", afterAFailedWrite(open = {
+      object : FileOutputStream(it) {
+        override fun close() {
+          super.close()
+          throw IOException("close")
+        }
+      }
+    }))
+    assertOld("move", afterAFailedWrite(open = {
+      object : FileOutputStream(it) {
+        override fun close() {
+          super.close()
+          it.delete()
+        }
+      }
+    }))
+  }
+
+  @Test
+  fun aWriteWhoseFolderCannotBeSyncedThrowsWithTheNewFileInPlace() {
+    val (bytes, moved) = afterAFailedWrite(syncDir = { throw IOException("sync") })
+    assertArrayEquals(new, bytes)
+    assertTrue(moved)
+  }
 
   @Test
   fun aPinThatCannotBeReadIsNotNoPin() {
