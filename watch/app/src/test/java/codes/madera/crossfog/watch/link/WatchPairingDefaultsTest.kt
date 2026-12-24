@@ -65,6 +65,13 @@ class WatchPairingDefaultsTest {
         assertTrue(limits.handshakeTimeoutMs + limits.helloTimeoutMs < LinkConfig().handshakeTimeoutMs)
     }
 
+    /** How long Wi-Fi may stay on for nobody, and how many may wait behind one that says nothing. */
+    @Test
+    fun aLeaveIsSeenWithinASecondAndFourHostsCanWait() {
+        assertTrue(WatchPairing.ACCEPT_MS in 1..1_000)
+        assertEquals(4, WatchPairing.BACKLOG)
+    }
+
     @Test
     fun aSessionGetsThoseLimits() {
         val seen = CopyOnWriteArrayList<LinkConfig>()

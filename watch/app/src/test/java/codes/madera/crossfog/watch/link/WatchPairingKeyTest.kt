@@ -68,6 +68,7 @@ class WatchPairingKeyTest {
         rig.hasKey = false
         rig.at["make"] = { rig.assertStored(null) }
         assertPairs("get", "clear", "key?", "make")
+        assertEquals("pairing cleared: its key is gone", rig.logged.first())
     }
 
     @Test

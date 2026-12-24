@@ -73,8 +73,8 @@ internal interface PairingWifi {
  * @param identity this watch's key. One is made only after it was said to be absent, or with no pin stored.
  * @param requestWifi asks for Wi-Fi for so many milliseconds and returns at once; a throw has taken nothing. What it is
  *   given is to be called, on any thread, when the address that [PairingWifi.await] gave is no longer this watch's.
- * @param phoneReplaced the stored pin was removed, or is, or after a failed write may be, another phone's than before.
- *   Called on the attempt's or the session's thread, so it must return at once.
+ * @param phoneReplaced the stored pin was removed by [startOver], or is, or after a failed write may be, another
+ *   phone's than before. Called on the attempt's or the session's thread, so it must return at once.
  * @param clock must go on while the watch sleeps.
  * @param log gets a role and the class of what was thrown, or a fixed line, nothing else: an error's text can hold an
  *   address. Called on any thread.
@@ -261,7 +261,7 @@ internal class WatchPairing(
             }
             // Outside anything that catches: a pin that cannot be read is not one that is not there.
             val isPaired = pins.get() != null
-            val key = if (isPaired) identity.besideAPin(pins, ::keyNotUsable) else identity.withoutAPin(::keyNotUsable)
+            val key = if (isPaired) keyBesideAPin(pins) else identity.withoutAPin(::keyNotUsable)
             goOn()
             if (key == null) return PairingState.KeyUnusable(again = keyWasUnusable)
             val wifi =
@@ -282,9 +282,14 @@ internal class WatchPairing(
             } catch (e: IOException) {
                 note(e)
                 // An address that has gone takes the socket on it along.
-                if (isLostSoon()) PairingState.NoWifi else PairingState.Failed
+                val isGone = isLostSoon()
+                goOn()
+                if (isGone) PairingState.NoWifi else PairingState.Failed
             }
         }
+
+        private fun keyBesideAPin(pins: PinStore): Identity? =
+            identity.besideAPin(pins, cleared = { say { "pairing cleared: its key is gone" } }, notUsable = ::keyNotUsable)
 
         /** The socket can fail before Android says that the address is gone, so this waits as long as one accept. */
         private fun isLostSoon(): Boolean =
@@ -457,10 +462,10 @@ internal class WatchPairing(
                 val (served, last) = lock.withLock { ready to (write == Write.DONE || isLeft) }
                 // The driver alone would wait for the end of a silent host's stream, and with it the phone in the
                 // backlog. One that was ready may be the phone, which still needs the last message.
-                if (!served) {
-                    guarded(socket::close)
-                    // All that the session tells of what it caught. Without one the driver has said the class.
-                    lock.withLock { reason }?.let { say { "pairing never ready: $it" } }
+                if (!served) guarded(socket::close)
+                // All that the session tells of what it caught. Without one the driver has said the class.
+                lock.withLock { reason }?.takeIf { it != CloseReason.PAIRING_COMPLETE }?.let {
+                    say { if (served) "pairing ready, then: $it" else "pairing never ready: $it" }
                 }
                 if (last) guarded(server::close)
                 // Its last bytes may still be on their way.
@@ -521,8 +526,9 @@ internal class WatchPairing(
 
     internal companion object {
         /**
-         * Shorter than a normal session's: a host that says nothing holds the one connection for 7 s, less than the
-         * 10 s that the phone behind it waits for its handshake. Guesses until a real watch has run them.
+         * Shorter than a normal session's: a host that says nothing is cut after 4 s, and one that finishes the
+         * handshake and then says no hello after 7 s, less than the 10 s that the phone behind it waits for its own
+         * handshake. Guesses until a real watch has run them.
          */
         val LIMITS =
             LinkConfig(
@@ -564,14 +570,19 @@ private inline fun LinkIdentity.withoutAPin(notUsable: (Exception) -> Unit): Ide
  *
  * An old pin whose key is absent is cleared: without the key it is a pairing in name only, and the key made next would
  * make it read as a working one. Throws, and so ends the attempt before a key is made, when the Keystore cannot say or
- * the clear fails.
+ * the clear fails; on Android 10 and 11 a Keystore that cannot be reached does not throw but reads as one without the
+ * key, and the pin goes.
  */
 private inline fun LinkIdentity.besideAPin(
     pins: PinStore,
+    cleared: () -> Unit,
     notUsable: (Exception) -> Unit,
 ): Identity? {
     val isAbsent = pins.clearIfStale { !isPresent() }
-    if (isAbsent) return make()
+    if (isAbsent) {
+        cleared()
+        return make()
+    }
     return try {
         load()
     } catch (e: Exception) {

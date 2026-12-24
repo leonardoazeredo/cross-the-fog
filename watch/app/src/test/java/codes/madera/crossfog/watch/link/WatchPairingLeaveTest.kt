@@ -9,6 +9,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 
 /** Leaving and starting over, at every step of an attempt. [PairingRig.close] checks what each may leave. */
@@ -81,7 +82,7 @@ class WatchPairingLeaveTest {
             gate.open()
             rig.awaitIdle()
             assertEquals("shown after the leave", shown, rig.states.size)
-            // The look for the key is one step, and all it can do is make one that nothing relies on.
+            // The look for the key is one step. With no pin stored all it can do is make one that nothing relies on.
             val key = if (step == "get" || step == "key?") listOf("key?", "load") else emptyList()
             val asked = rig.steps.drop(taken).filter { (it in beforeTheCode && it !in key) || it == "start" }
             assertEquals("asked for after the leave", emptyList<String>(), asked)
@@ -123,6 +124,70 @@ class WatchPairingLeaveTest {
             rig.leaveAtOnce()
             rig.awaitIdle()
         }
+    }
+
+    /** The end finds its connection, though its driver does not run yet: nothing else would ever cut this one. */
+    @Test
+    fun leavingWhileTheDriverOfAHostThatSaysNothingIsStartedCutsItToo() {
+        val gate = rig.holdAt("start")
+        val code = rig.openToCode()
+        LoopbackSocket().use {
+            it.connect(code.scanned().address(), 0)
+            gate.awaitArrival("the driver's start")
+            rig.leaveAtOnce()
+            gate.open()
+            rig.awaitIdle()
+        }
+    }
+
+    /** The session is over by then, so it is the driver that looks at the clock, and at limits it was given itself. */
+    @Test
+    fun aDriverWhosePhoneHangsEndsWithinTheAttemptsLimits() {
+        rig.close()
+        rig = PairingRig(tmp.newFolder(), config = ENDLESS.copy(closeTimeoutMs = RUNS_OUT_MS))
+        rig.phoneHeldAt(1, rig.openToCode().scanned())
+        rig.awaitState(PairingState.Pairing)
+        // As much at each look: the first one begins the wait, and the next finds it over.
+        rig.at["closed"] = { (rig.clock as ManualClock).run { onRead = { move(RUNS_OUT_MS) } } }
+        rig.leaveAtOnce()
+        rig.awaitIdle()
+    }
+
+    /** One step, which is done to its end: a pin that goes with its key, and a key that nothing relies on yet. */
+    @Test
+    fun leavingInTheKeysStepAsksForNothingAfterIt() =
+        forEach(listOf("clear", "key?", "make", "replace")) { step ->
+            val hasOldPin = step == "clear" || step == "key?"
+            if (hasOldPin) rig.stored.put(HandOffKeys.other.spkiHash())
+            rig.hasKey = step == "replace"
+            rig.at["load"] = { error("the link identity has no certificate") }
+            val gate = rig.holdAt(step)
+            rig.pairing.open()
+            gate.awaitArrival(step)
+            rig.leaveAtOnce()
+            gate.open()
+            rig.awaitIdle()
+            assertEquals(0, rig.count("wifi"))
+            rig.assertStored(null)
+            assertEquals("made", 1, rig.count("make") + rig.count("replace"))
+            assertEquals(hasOldPin, "pairing cleared: its key is gone" in rig.logged)
+            assertEquals("pairing ended: left", rig.logged.last())
+            rig.assertPairsAgain()
+        }
+
+    /** The look for the address goes on, but what it finds is not how this attempt ended. */
+    @Test
+    fun leavingAfterItsSocketFailedIsLoggedAsLeft() {
+        rig.close()
+        // Longer than this test waits for anything: only the callback ends the look.
+        rig = PairingRig(tmp.newFolder(), acceptMs = 60_000)
+        rig.at["listen"] = { throw IOException() }
+        rig.pairing.open()
+        eventually("the failure of the socket") { "pairing: IOException" in rig.logged }
+        rig.leaveAtOnce()
+        rig.requests.single().onLost()
+        rig.awaitIdle()
+        assertEquals(listOf("pairing: IOException", "pairing ended: left"), rig.logged.toList())
     }
 
     /** The driver can take as long as its limits to end, and nobody may connect to a code that is no longer shown. */

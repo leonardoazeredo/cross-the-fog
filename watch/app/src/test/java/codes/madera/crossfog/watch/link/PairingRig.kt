@@ -289,6 +289,7 @@ internal class PairingRig(
                     override fun close() {
                         noted("close")
                         super.close()
+                        at["socket closed"]?.invoke()
                     }
                 }
             implAccept(socket)
@@ -360,6 +361,7 @@ internal class PairingRig(
             log = {
                 noted("log")
                 logged += it
+                at["log"]?.invoke()
             },
             config = config,
             acceptMs = acceptMs,
@@ -537,10 +539,13 @@ internal class PairingRig(
         // Whatever else let the test pass, a hook that ran out of its time was not held as long as the test says.
         assertEquals("hooks that were let go by the time limit", 0, logged.count { "AssertionError" in it })
         val classOnly = Regex("(pairing( key not usable)?|link (session|reader|writer)): [A-Z][A-Za-z]+")
-        val fixed = Regex("pairing (ended: [A-Za-z]+(\\(again=[a-z]+\\))?|never ready: [A-Z_]+)|link session: ended with something unsent")
+        val fixed = Regex("pairing (ended: [A-Za-z]+(\\(again=[a-z]+\\))?|(never ready|ready, then): [A-Z_]+|$CLEARED)|$UNSENT")
         assertEquals("log lines that say more", 0, logged.count { !classOnly.matches(it) && !fixed.matches(it) })
         assertFalse("a state that prints its code", states.any { "crossfog" in it.toString() })
     }
 }
+
+private const val CLEARED = "cleared: its key is gone"
+private const val UNSENT = "link session: ended with something unsent"
 
 internal fun busy(): Nothing = throw IOException("busy")
