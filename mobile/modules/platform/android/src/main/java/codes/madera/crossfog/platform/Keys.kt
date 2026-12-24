@@ -107,7 +107,13 @@ class Keys(
         if (databaseKeyFile.exists()) "the Keystore key is missing" else "the database key file is missing",
         loss = KeyLoss.ABSENT,
       )
-      else -> readDatabaseKey()
+      else -> {
+        // A write that was stopped after its move, or whose clean-up failed too, leaves a key that reads and that a
+        // power cut can still take. Not with a database: this may be its only key, and a sync that fails must not
+        // keep it shut.
+        if (!databaseExists()) syncKeyFolders()
+        readDatabaseKey()
+      }
     }
   }
 
@@ -142,7 +148,7 @@ class Keys(
    * state would then not read fresh; JS gets that as an unavailable key.
    */
   fun resetKeys(): Unit = synchronized(LOCK) {
-    refuseUnless(DATABASE_FILES.none { File(sqliteDir, it).exists() }) { "a database file exists" }
+    refuseUnless(!databaseExists()) { "a database file exists" }
     val state = keyState()
     refuseUnless(state.replaceable || state == KeyState.FRESH) {
       "the database key is in the existing state"
@@ -159,6 +165,8 @@ class Keys(
       throw IllegalStateException("the old database key could not be dropped", dropFailure)
     }
   }
+
+  private fun databaseExists() = DATABASE_FILES.any { File(sqliteDir, it).exists() }
 
   // Returns the Keystore's failure instead of throwing: replaceLostDatabaseKey generates under the
   // same alias next, which replaces a surviving entry, and resetKeys checks that nothing is left

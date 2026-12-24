@@ -38,6 +38,7 @@ class KeyFileTest {
   private var entry: SecretKey? = null
   private var keystoreAnswers = true
   private var dropFails = false
+  private val synced = mutableListOf<File>()
   private var onSync: (File) -> Unit = {}
 
   private fun keys() = withKeystore({ null }) {
@@ -52,7 +53,10 @@ class KeyFileTest {
         if (!keystoreAnswers) throw KeyStoreException("busy")
         SecretKeySpec(Random.nextBytes(32), "AES").also { entry = it }
       },
-      syncDir = { onSync(it) },
+      syncDir = {
+        onSync(it)
+        synced += it
+      },
     ) {
       if (dropFails || !keystoreAnswers) throw KeyStoreException("busy")
       entry = null
@@ -154,6 +158,39 @@ class KeyFileTest {
     val failure = assertThrows(IOException::class.java) { keys().databaseKey() }
     assertSame(sync, failure)
     assertTrue(failure.suppressed.single() is KeyStoreException)
+  }
+
+  @Test
+  fun aKeyFileThatWasNotSyncedAndCouldNotBeDroppedIsSyncedBeforeADatabaseIsMadeWithIt() {
+    assumeFalse("root deletes from any folder", System.getProperty("user.name") == "root")
+    onSync = {
+      if (it == dir && file.exists()) {
+        dropFails = true
+        dir.setWritable(false)
+        throw IOException("sync")
+      }
+    }
+    assertThrows(IOException::class.java) { keys().databaseKey() }
+    assertEquals("both halves are still there", KeyState.EXISTING, keys().keyState())
+    assertThrows(IOException::class.java) { keys().databaseKey() }
+    dir.setWritable(true)
+    onSync = {}
+    synced.clear()
+    val key = keys().databaseKey()
+    assertEquals(setOf(noBackup, dir), synced.toSet())
+    assertKept(key)
+  }
+
+  @Test
+  fun aDatabaseThatIsThereOpensAlsoWhenNoFolderCanBeSynced() {
+    for (name in listOf("crossfog.db", "crossfog.replaced.db")) {
+      val key = keys().databaseKey()
+      val database = File(sqlite, name).apply { writeBytes(ByteArray(16)) }
+      onSync = { throw IOException("sync") }
+      assertArrayEquals(name, key, keys().databaseKey())
+      onSync = {}
+      database.delete()
+    }
   }
 
   /** The bytes of a key file that nothing opens any more. */
