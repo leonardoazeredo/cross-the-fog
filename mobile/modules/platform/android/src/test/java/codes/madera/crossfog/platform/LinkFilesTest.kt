@@ -21,6 +21,13 @@ class LinkFilesTest {
   private val pin = ByteArray(32) { (it + 1).toByte() }
 
   @Test
+  fun aPinThatCannotBeReadIsNotNoPin() {
+    // A folder in its place is there and gives no bytes, whoever runs the test.
+    File(dir, StoredNames.LINK_PIN_FILE).mkdirs()
+    assertThrows(IOException::class.java) { FilePinStore(dir, {}).get() }
+  }
+
+  @Test
   fun aPinReadsBackAfterItWasPut() {
     val store = FilePinStore(dir, {})
     assertNull(store.get())

@@ -87,7 +87,7 @@ internal typealias NewPairingSession = (ByteStream, Identity, QrPayload, PinStor
  * for under [lock], but a store that waits for its monitor makes a [cancel] wait too.
  *
  * @param pins the process's one pin store.
- * @param identity this phone's key. One is made only after it was said to be absent.
+ * @param identity this phone's key. One is made only after it was said to be absent, or with no pin stored.
  * @param announce tells the page the link status as it is stored now.
  * @param log gets a role and the class of what was thrown, nothing else: a connect error's text holds the watch's address.
  */
@@ -179,9 +179,8 @@ internal class PhonePairing(
     private var session: SecureSession? = null
 
     fun start(qr: QrPayload, address: InetSocketAddress) {
-      // Only an "absent" may lead to a new key. A load that finds none after a "present" is a Keystore that failed,
-      // and a new key would replace a good one and leave the old pin reading as paired.
-      val key = if (keyIsAbsent()) identity.make() else identity.load()
+      // Outside anything that catches: a pin that cannot be read is not one that is not there.
+      val key = if (pins.get() == null) keyWithoutAPin() else keyBesideAPin()
       val socket = newSocket()
       goOn { this.socket = socket }
       try {
@@ -200,12 +199,31 @@ internal class PhonePairing(
     }
 
     /**
-     * Whether this phone has no key. An old pin is cleared then: without the key it is a pairing in name only, and the
-     * key made next would make it read as a working one. Not under the lock, as it waits for the Keystore. Throws, and
-     * so ends the attempt before a key is made, when the Keystore cannot say or the clear fails.
+     * The key when no pin is stored: one that is there but does not load is replaced, since a process killed while the
+     * first key was made (Android 10 and 11) leaves a key without a certificate, which would fail every pairing from
+     * then on. Nothing on this phone relies on a key with no pin beside it, and no pin can come meanwhile: only [put]
+     * of the one running attempt stores one, and this attempt has no session yet. A Keystore that is down fails at the
+     * making too. An [Error] says nothing of the key, so it makes none.
      */
-    private fun keyIsAbsent(): Boolean {
-      if (pins.get() == null) return !identity.isPresent()
+    private fun keyWithoutAPin(): Identity {
+      try {
+        if (identity.isPresent()) return identity.load()
+      } catch (e: Exception) {
+        log("pairing key not usable: ${e.javaClass.simpleName}")
+        return identity.replace()
+      }
+      return identity.make()
+    }
+
+    /**
+     * The key when a pin is stored. Only an "absent" may lead to a new key here. A load that finds none after a
+     * "present" is a Keystore that failed, and a new key would replace a good one and leave the old pin reading as paired.
+     *
+     * An old pin whose key is absent is cleared: without the key it is a pairing in name only, and the key made next
+     * would make it read as a working one. Not under the lock, as it waits for the Keystore. Throws, and so ends the
+     * attempt before a key is made, when the Keystore cannot say or the clear fails.
+     */
+    private fun keyBesideAPin(): Identity {
       var absent = false
       try {
         pins.clearIfStale { (!identity.isPresent()).also { absent = it } }
@@ -213,7 +231,7 @@ internal class PhonePairing(
         // Also after a clear that threw: it may have removed the pin before that.
         if (absent) announce()
       }
-      return absent
+      return if (absent) identity.make() else identity.load()
     }
 
     /** Notes what [step] has made, so that a cancel or the cleanup finds it, and stops here if the attempt is decided. */

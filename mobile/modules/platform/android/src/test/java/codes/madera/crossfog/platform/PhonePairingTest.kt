@@ -6,6 +6,7 @@ import codes.madera.crossfog.link.QrPayload
 import codes.madera.crossfog.link.SessionDriver
 import codes.madera.crossfog.link.Sessions
 import codes.madera.crossfog.link.spkiHash
+import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -691,30 +692,61 @@ class PhonePairingTest {
   }
 
   @Test
-  fun aFirstPairingWhoseKeystoreCannotAnswerMakesNoKey() {
-    phone.onAskKey = { throw KeyStoreException("busy") }
-    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
-    assertEquals(listOf("report"), phone.steps.toList())
-  }
-
-  @Test
-  fun aKeyThatIsThereButDoesNotLoadIsNotReplaced() {
+  fun aKeyThatIsThereButDoesNotLoadIsNotReplacedBesideAPin() {
     withOldPin()
-    aKeyThatDoesNotLoadFails()
+    phone.onLoad = { throw IllegalStateException("the link identity has no certificate") }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertEquals("neither made nor connected", listOf("load", "report"), phone.steps.toList())
     assertOldPinStays()
   }
 
   @Test
-  fun aKeyThatDoesNotLoadIsNotReplacedInAFirstPairingEither() {
-    aKeyThatDoesNotLoadFails()
-    assertNull(phone.pins.get())
-    assertEquals(emptyList<Boolean>(), phone.events.toList())
+  fun aKeyThatDoesNotLoadIsReplacedWithNoPinStored() {
+    phone.onLoad = { throw IllegalStateException("the link identity has no certificate") }
+    assertNull(phone.outcomeOf(watch().qr))
+    assertEquals(listOf("load", "replace", "connect", "emit true", "report"), phone.steps.toList())
+    assertArrayEquals(watchHash, phone.pins.get())
+    assertEquals(listOf("pairing key not usable: IllegalStateException"), phone.logged.toList())
   }
 
-  private fun aKeyThatDoesNotLoadFails() {
-    phone.onKey = { throw IllegalStateException("the link identity has no key") }
+  @Test
+  fun aLookForTheKeyThatThrowsReplacesItWithNoPinStored() {
+    phone.onAskKey = {
+      phone.onAskKey = {}
+      throw KeyStoreException("busy")
+    }
+    assertNull(phone.outcomeOf(watch().qr))
+    assertEquals(listOf("replace", "connect", "emit true", "report"), phone.steps.toList())
+  }
+
+  @Test
+  fun aKeystoreThatIsDownForEverythingEndsAFirstPairing() {
+    phone.onAskKey = { throw KeyStoreException("busy") }
+    phone.onKey = { throw KeyStoreException("busy") }
     assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
-    assertEquals("neither made nor connected", listOf("load", "report"), phone.steps.toList())
+    assertEquals("the next is not busy", PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertEquals(listOf("replace", "report", "replace", "report"), phone.steps.toList())
+    assertNull(phone.pins.get())
+  }
+
+  @Test
+  fun anErrorOnTheWayToTheKeyMakesNoNewOne() {
+    phone.onLoad = { throw OutOfMemoryError() }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    phone.onLoad = {}
+    phone.onAskKey = { throw OutOfMemoryError() }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertEquals(listOf("load", "report", "report"), phone.steps.toList())
+  }
+
+  @Test
+  fun aPinThatCannotBeReadMakesNoNewKey() {
+    val pin = File(phone.dir, "link/${StoredNames.LINK_PIN_FILE}")
+    pin.mkdirs()
+    phone.onLoad = { throw IllegalStateException("the link identity has no certificate") }
+    assertEquals(PairFailureKind.FAILED, phone.outcomeOf(watch().qr))
+    assertEquals(listOf("report"), phone.steps.toList())
+    pin.delete()
   }
 
   @Test
@@ -774,7 +806,7 @@ class PhonePairingTest {
     phone.newSession = { _, _, _, _, _, _, _ -> throw IllegalStateException(watch.qr) }
     phone.outcomeOf(watch.qr)?.let { told += it.text }
     assertEquals(listOf(PairFailureKind.UNREACHABLE.text, PairFailureKind.FAILED.text, PairFailureKind.FAILED.text), told.toList())
-    assertEquals(listOf("pairing: IOException", "pairing: IllegalStateException", "link session: IllegalStateException"), phone.logged.toList())
+    assertEquals(listOf("pairing: IOException", "pairing key not usable: IllegalStateException", "pairing: IllegalStateException", "link session: IllegalStateException"), phone.logged.toList())
   }
 
   // Races.
