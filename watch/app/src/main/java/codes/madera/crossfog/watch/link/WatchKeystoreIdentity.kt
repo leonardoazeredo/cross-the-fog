@@ -39,6 +39,12 @@ internal class WatchKeystoreIdentity private constructor(
         fun loadOrCreate(alias: String = WatchLinkNames.IDENTITY_ALIAS): Identity {
             val store = keyStore()
             if (store.getKey(alias, null) == null) generate(alias)
+            return load(alias)
+        }
+
+        /** The identity under [alias]; throws, and makes nothing, when it is not there or the Keystore fails. */
+        fun load(alias: String = WatchLinkNames.IDENTITY_ALIAS): Identity {
+            val store = keyStore()
             val chain =
                 store.getCertificateChain(alias)?.map { it as X509Certificate }
                     ?: throw IllegalStateException("the link identity has no certificate")
