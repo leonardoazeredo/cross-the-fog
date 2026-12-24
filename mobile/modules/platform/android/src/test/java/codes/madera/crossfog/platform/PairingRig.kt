@@ -81,7 +81,7 @@ internal object PairingKeys {
 }
 
 /** For a link that never pairs. */
-internal fun noIdentity(isPresent: () -> Boolean = { true }) = LinkIdentity(isPresent, load = { error("not here") }, make = { error("not here") })
+internal fun noIdentity(isPresent: () -> Boolean = { true }) = LinkIdentity(isPresent, load = { error("not here") }, make = { error("not here") }, replace = { error("not here") })
 
 internal class TestClock : Clock {
   @Volatile var ahead = 0L
@@ -182,7 +182,7 @@ internal class PairingWatch(private val identity: Identity = PairingKeys.watch) 
  * hook at each step. [close] checks what holds after every test: the slot is free, no socket is open, no thread is
  * left, nothing ran under the lock that must not, and no log line holds more than a class name.
  */
-internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) : AutoCloseable {
+internal class PhoneEnd(val dir: File, private val limits: PairingLimits = PATIENT) : AutoCloseable {
   val events = CopyOnWriteArrayList<Boolean>()
   val logged = CopyOnWriteArrayList<String>()
   val steps = CopyOnWriteArrayList<String>()
@@ -203,6 +203,9 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
 
   /** As the key is loaded or made. */
   @Volatile var onKey: () -> Unit = {}
+
+  /** Before [onKey], as the key is loaded: one that is there and cannot be used. */
+  @Volatile var onLoad: () -> Unit = {}
   @Volatile var onEmit: (Boolean) -> Unit = {}
   @Volatile var onConnect: (connect: () -> Unit) -> Unit = { it() }
   @Volatile var onCloseSocket: () -> Unit = {}
@@ -251,13 +254,15 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
       onAskKey()
       hasKey
     },
-    load = { key("load") },
+    load = { key("load", onLoad) },
     make = { key("make").also { hasKey = true } },
+    replace = { key("replace").also { hasKey = true } },
   )
 
-  private fun key(how: String): Identity {
+  private fun key(how: String, first: () -> Unit = {}): Identity {
     notUnderLock(how)
     steps += how
+    first()
     onKey()
     return PairingKeys.phone
   }
@@ -346,6 +351,7 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
   /** What every way out must leave: another call pairs. */
   fun pairsAgain() {
     onKey = {}
+    onLoad = {}
     onAskKey = {}
     onEmit = {}
     onConnect = { it() }
@@ -369,7 +375,7 @@ internal class PhoneEnd(dir: File, private val limits: PairingLimits = PATIENT) 
     calls.forEach { it.assertReportedOnce() }
     assertEquals("ran under the lock", emptyList<String>(), underLock.toList())
     assertEquals("open sockets", 0, sockets.count { !it.isClosed })
-    assertClassesOnly("pairing", logged)
+    assertClassesOnly("pairing( key not usable)?", logged)
   }
 
   companion object {

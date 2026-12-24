@@ -10,6 +10,12 @@ export interface LicenseEntry {
   license: string;
 }
 
+// What the Android modules bring in through Gradle, which pnpm does not see. A test compares it with
+// modules/platform/android/build.gradle.
+export const GRADLE_DEPENDENCIES: LicenseEntry[] = [
+  { name: "com.google.zxing:core", version: "3.5.4", license: "Apache-2.0" },
+];
+
 interface PnpmLicenseRecord {
   name: string;
   versions: string[];
@@ -61,9 +67,14 @@ export function parsePnpmLicenses(json: string, readManifest: ReadManifest): Lic
       }
     }
   }
-  entries.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
-  return entries;
+  return sorted(entries);
 }
+
+const sorted = (entries: LicenseEntry[]) =>
+  entries.toSorted((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+
+export const withGradleDependencies = (entries: LicenseEntry[]) =>
+  sorted([...entries, ...GRADLE_DEPENDENCIES]);
 
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
   const { execSync } = await import("node:child_process");
@@ -80,9 +91,18 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     "utf-8",
   ).trim();
 
+  // ZXing's own LICENSE without its jai-imageio part, and of its NOTICE only the Barcode4J part: the rest is
+  // about modules this app does not use.
+  const zxingLicense = readFileSync(
+    resolve(mobileDir, "licenses/zxing-LICENSE.txt"),
+    "utf-8",
+  ).trim();
+
   const pnpmJson = execSync("pnpm licenses list --prod --json", { cwd: mobileDir }).toString();
-  const dependencies = parsePnpmLicenses(pnpmJson, (dir) =>
-    JSON.parse(readFileSync(resolve(dir, "package.json"), "utf-8")),
+  const dependencies = withGradleDependencies(
+    parsePnpmLicenses(pnpmJson, (dir) =>
+      JSON.parse(readFileSync(resolve(dir, "package.json"), "utf-8")),
+    ),
   );
 
   const out = {
@@ -90,6 +110,7 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     leaflet: leafletLicense,
     pako: pakoLicense,
     brouter: brouterLicense,
+    zxing: zxingLicense,
     terrain: TERRAIN_ATTRIBUTION,
     dependencies,
   };

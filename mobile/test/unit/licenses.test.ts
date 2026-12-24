@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parsePnpmLicenses } from "../../scripts/licenses.js";
+import {
+  GRADLE_DEPENDENCIES,
+  parsePnpmLicenses,
+  withGradleDependencies,
+} from "../../scripts/licenses.js";
 
 const sample = JSON.stringify({
   MIT: [
@@ -45,5 +50,38 @@ describe("parsePnpmLicenses", () => {
       MIT: [{ name: "x", versions: ["1.0.0"], paths: [], license: "MIT" }],
     });
     expect(() => parsePnpmLicenses(noPath, plainManifest)).toThrow(/install path for x/);
+  });
+});
+
+describe("the libraries that come through Gradle", () => {
+  const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf-8");
+
+  it("are the ones the platform module ships, at the exact version it names", () => {
+    const shipped = read("modules/platform/android/build.gradle")
+      .split("\n")
+      .filter((line) => /^\s*(implementation|api|runtimeOnly)\b/.test(line))
+      .filter((line) => !line.includes("project("))
+      .map((line) => line.match(/['"]([^'"]+)['"]/)?.[1]);
+    expect(shipped).toEqual(GRADLE_DEPENDENCIES.map((d) => `${d.name}:${d.version}`));
+    for (const { version } of GRADLE_DEPENDENCIES) expect(version).toMatch(/^\d+(\.\d+)+$/);
+  });
+
+  it("are listed among the packages, in order", () => {
+    const listed = withGradleDependencies(parsePnpmLicenses(sample, plainManifest));
+    expect(listed.map((d) => d.name)).toEqual([
+      "com.google.zxing:core",
+      "expo",
+      "tslib",
+      "tslib",
+      "zod",
+    ]);
+  });
+
+  it("ship ZXing's licence text and the notice of the part it took from Barcode4J", () => {
+    const text = read("licenses/zxing-LICENSE.txt");
+    expect(text).toContain("Apache License");
+    expect(text).toContain("END OF TERMS AND CONDITIONS");
+    expect(text).toContain("NOTICES FOR BARCODE4J");
+    expect(read("app/about.tsx")).toContain("<LicenseBlock text={licenses.zxing} />");
   });
 });

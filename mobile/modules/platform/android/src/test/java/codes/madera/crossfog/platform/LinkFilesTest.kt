@@ -14,11 +14,37 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+/** Runs [block] while nothing in [folder] can be looked up. */
+internal fun whileNotSearchable(folder: File, block: () -> Unit) {
+  assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+  check(folder.setExecutable(false))
+  try {
+    block()
+  } finally {
+    folder.setExecutable(true)
+  }
+}
+
 class LinkFilesTest {
   @get:Rule val tmp = TemporaryFolder()
 
   private val dir get() = File(tmp.root, "link")
   private val pin = ByteArray(32) { (it + 1).toByte() }
+
+  @Test
+  fun aPinThatCannotBeReadIsNotNoPin() {
+    // A folder in its place is there and gives no bytes, whoever runs the test.
+    File(dir, StoredNames.LINK_PIN_FILE).mkdirs()
+    assertThrows(IOException::class.java) { FilePinStore(dir, {}).get() }
+  }
+
+  @Test
+  fun aPinThatCannotBeLookedUpIsNotNoPin() {
+    val store = FilePinStore(dir, {})
+    store.put(pin)
+    whileNotSearchable(dir) { assertThrows(IOException::class.java) { store.get() } }
+    assertArrayEquals(pin, store.get())
+  }
 
   @Test
   fun aPinReadsBackAfterItWasPut() {
@@ -225,17 +251,6 @@ class LinkFilesTest {
     val counts = SetAsideCounts(dir, { throw IOException("sync") })
     counts.set(first, 3)
     assertEquals(3, counts.of(first))
-  }
-
-  /** Runs [block] while nothing in [folder] can be looked up. */
-  private fun whileNotSearchable(folder: File, block: () -> Unit) {
-    assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
-    check(folder.setExecutable(false))
-    try {
-      block()
-    } finally {
-      folder.setExecutable(true)
-    }
   }
 
   @Test
