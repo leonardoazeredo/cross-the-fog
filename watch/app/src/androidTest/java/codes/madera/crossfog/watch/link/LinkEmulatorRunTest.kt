@@ -3,22 +3,19 @@ package codes.madera.crossfog.watch.link
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
-import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import codes.madera.crossfog.link.ActivityOutbox
 import codes.madera.crossfog.link.ByteStream
-import codes.madera.crossfog.link.Clock
 import codes.madera.crossfog.link.CloseInfo
 import codes.madera.crossfog.link.CloseReason
 import codes.madera.crossfog.link.LinkConfig
 import codes.madera.crossfog.link.LinkEvents
-import codes.madera.crossfog.link.PairingOffer
+import codes.madera.crossfog.link.PinStore
 import codes.madera.crossfog.link.RouteOffer
 import codes.madera.crossfog.link.SecureSession
 import codes.madera.crossfog.link.SessionDriver
 import codes.madera.crossfog.link.Sessions
 import codes.madera.crossfog.link.WatchRouteStore
-import codes.madera.crossfog.link.spkiHash
 import codes.madera.crossfog.watch.data.repository.GpxRepositoryImpl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -47,10 +45,7 @@ class LinkEmulatorRunTest {
     private val app: Context = InstrumentationRegistry.getInstrumentation().targetContext
     private val dir = File(app.filesDir, "link-emulator-run")
     private val alias = "crossfog.link.test.emulator-run"
-    private val clock =
-        object : Clock {
-            override fun nowMillis() = SystemClock.elapsedRealtime()
-        }
+    private val clock = ElapsedClock
     private val config = LinkConfig()
 
     /** The app's context with every folder and preference file the link uses moved to the test's own. */
@@ -99,26 +94,12 @@ class LinkEmulatorRunTest {
 
     private fun run() {
         check(dir.mkdirs()) { "no folder" }
-        val identity = WatchKeystoreIdentity.loadOrCreate(alias)
         val context = OwnFolders()
         val pins = FilePinStore(context.getDir(WatchLinkNames.LINK_DIR, Context.MODE_PRIVATE), ::fsyncDirectory)
-
-        val offer = PairingOffer(clock, config)
-        val pairingSocket =
-            ServerSocket(port("linkWatchPort"), 1, InetAddress.getByName(LOOPBACK)).use { server ->
-                server.soTimeout = WAIT_MS
-                val qr = offer.payload(identity.spkiHash(), "tcp:$HOST:${port("linkWatchForward")}")
-                // Whole when the script sees it: its name is what says this half listens.
-                val file = File(dir, "qr.tmp").apply { writeText(qr.encode()) }
-                check(file.renameTo(File(dir, "qr"))) { "no QR file" }
-                server.accept().also { File(dir, "qr").delete() }
-            }
-        val pairing =
-            Link(pairingSocket) { raw, events ->
-                Sessions.pairingWatch(raw, identity, offer, pins, clock, config, events)
-            }
-        assertEquals(CloseReason.PAIRING_COMPLETE, pairing.end("pairing"))
+        pair(pins)
         assertTrue("no phone is pinned", pins.get() != null)
+        // The pairing made it.
+        val identity = WatchKeystoreIdentity.load(alias)
 
         val link = createWatchLink(context, GpxRepositoryImpl(context))
         link.outbox.add(track("walk").toByteArray(), "emulator-run") { WALK_ID }
@@ -147,6 +128,69 @@ class LinkEmulatorRunTest {
         assertFalse("the confirmed walk's file is still there", link.outbox.holds(WALK_ID))
         val route = File(context.getDir("gpx", Context.MODE_PRIVATE), "${WatchLinkNames.ROUTE_FILE_PREFIX}$ROUTE_ID.gpx")
         assertTrue("the saved route is not the one the phone sent", route.isFile && route.readText() == track("route"))
+    }
+
+    /** Through the app's own [WatchPairing], but for the network: an emulator is reached only through `adb forward`. */
+    private fun pair(pins: PinStore) {
+        val logged = CopyOnWriteArrayList<String>()
+        val pairing =
+            WatchPairing(
+                pins = { pins },
+                identity =
+                    LinkIdentity(
+                        isPresent = { WatchKeystoreIdentity.exists(alias) },
+                        load = { WatchKeystoreIdentity.load(alias) },
+                        make = { WatchKeystoreIdentity.loadOrCreate(alias) },
+                        replace = { WatchKeystoreIdentity.replace(alias) },
+                    ),
+                requestWifi = { _, _ -> Loopback },
+                phoneReplaced = {},
+                clock = clock,
+                log = { logged += it },
+                listen = { ServerSocket(port("linkWatchPort"), 4, it) },
+                hint = { "tcp:$HOST:${port("linkWatchForward")}" },
+            )
+        pairing.open()
+        try {
+            val shown = awaitPairing(pairing, "a code", logged) { it as? PairingState.Showing }
+            // Whole when the script sees it: its name is what says this half listens.
+            val file = File(dir, "qr.tmp").apply { writeText(shown.code.text) }
+            check(file.renameTo(File(dir, "qr"))) { "no QR file" }
+            awaitPairing(pairing, "a phone", logged) { state -> state.takeIf { it == PairingState.Pairing || it is PairingState.Ended } }
+            File(dir, "qr").delete()
+            val end = awaitPairing(pairing, "its end", logged) { it as? PairingState.Ended }
+            assertEquals(PairingState.Paired, end)
+            // It says so once the driver has ended.
+            awaitPairing(pairing, "the end of its driver", logged) { logged.firstOrNull { line -> line == "pairing ended: Paired" } }
+            assertEquals("pairing: $logged", 1, logged.size)
+        } finally {
+            pairing.leave()
+        }
+    }
+
+    /** What [pick] finds in the state, or a failure at once when the attempt has ended without it. */
+    private fun <T : Any> awaitPairing(
+        pairing: WatchPairing,
+        what: String,
+        logged: List<String>,
+        pick: (PairingState) -> T?,
+    ): T {
+        val until = clock.nowMillis() + WAIT_MS
+        while (true) {
+            val state = pairing.state.value
+            pick(state)?.let { return it }
+            assertTrue("pairing: no $what: $state $logged", state !is PairingState.Ended || state == PairingState.Paired)
+            assertTrue("pairing: no $what in time: $state $logged", clock.nowMillis() < until)
+            Thread.sleep(POLL_MS)
+        }
+    }
+
+    private object Loopback : PairingWifi {
+        override fun await() = InetAddress.getByName(LOOPBACK) as Inet4Address
+
+        override fun cancel() = Unit
+
+        override fun release() = Unit
     }
 
     private fun port(name: String) = checkNotNull(args.getString(name)).toInt()

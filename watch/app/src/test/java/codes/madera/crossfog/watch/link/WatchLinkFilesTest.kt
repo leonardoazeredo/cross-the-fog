@@ -30,6 +30,13 @@ class WatchLinkFilesTest {
     }
 
     @Test
+    fun aPinThatCannotBeReadIsNotNoPin() {
+        // A folder in its place is there and gives no bytes, whoever runs the test.
+        File(dir, WatchLinkNames.PIN_FILE).mkdirs()
+        assertThrows(IOException::class.java) { FilePinStore(dir, {}).get() }
+    }
+
+    @Test
     fun aPinOfTheWrongSizeReadsAsNoPin() {
         dir.mkdirs()
         File(dir, WatchLinkNames.PIN_FILE).writeBytes(ByteArray(31))
@@ -108,6 +115,13 @@ class WatchLinkFilesTest {
         } finally {
             folder.setExecutable(true)
         }
+    }
+
+    @Test
+    fun aPinThatCannotBeLookedUpIsNotNoPin() {
+        val store = FilePinStore(dir, {})
+        store.put(pin)
+        whileNotSearchable(dir) { assertThrows(IOException::class.java) { store.get() } }
     }
 
     @Test
