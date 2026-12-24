@@ -16,6 +16,7 @@ import androidx.compose.ui.test.Locales
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -32,6 +33,7 @@ import codes.madera.crossfog.watch.R
 import codes.madera.crossfog.watch.presentation.design.theme.GlanceMapTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -123,17 +125,24 @@ class PairingScreenTest {
     @Test
     fun aWrongCodeIsToBeScannedAgain() {
         assertWaits(PairingState.Showing(code, PairingNotice.WRONG_CODE), R.string.pairing_wrong_code)
-        node(R.string.pairing_scan_again).assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(R.string.pairing_qr_description)).assertIsDisplayed()
+        assertAroundTheCode(R.string.pairing_wrong_code, R.string.pairing_scan_again)
         node(R.string.pairing_scan_with_phone).assertDoesNotExist()
     }
 
     @Test
     fun aLostConnectionIsToBeScannedAgain() {
         assertWaits(PairingState.Showing(code, PairingNotice.CONNECTION_LOST), R.string.pairing_connection_lost)
-        node(R.string.pairing_scan_again).assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(R.string.pairing_qr_description)).assertIsDisplayed()
+        assertAroundTheCode(R.string.pairing_connection_lost, R.string.pairing_scan_again)
         node(R.string.pairing_scan_with_phone).assertDoesNotExist()
+    }
+
+    private fun assertAroundTheCode(
+        above: Int,
+        below: Int,
+    ) {
+        val picture = compose.onNodeWithContentDescription(text(R.string.pairing_qr_description)).assertIsDisplayed().getBoundsInRoot()
+        assertTrue("not above", node(above).assertIsDisplayed().getBoundsInRoot().bottom <= picture.top)
+        assertTrue("not below", node(below).assertIsDisplayed().getBoundsInRoot().top >= picture.bottom)
     }
 
     @Test

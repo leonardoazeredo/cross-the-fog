@@ -42,12 +42,12 @@ class PairingQrScreenTest {
     val compose = createComposeRule()
 
     private val payload = "crossfog:1:" + "A".repeat(43) + ":" + "b".repeat(22) + ":tcp:255.255.255.255:65535"
+    private var code by mutableStateOf(PairingCode(payload))
     private var language by mutableStateOf("en")
     private var fontScale by mutableStateOf(1f)
     private var notice by mutableStateOf<PairingNotice?>(null)
 
     private fun draw() {
-        val code = PairingCode(payload)
         compose.setContent {
             DeviceConfigurationOverride(
                 DeviceConfigurationOverride.Locales(LocaleList(language)) then DeviceConfigurationOverride.FontScale(fontScale),
@@ -75,10 +75,17 @@ class PairingQrScreenTest {
     @Test
     fun thePictureReadsBack() {
         draw()
+        assertReads(payload)
+        val another = payload.replace('b', 'c')
+        code = PairingCode(another)
+        assertReads(another)
+    }
+
+    private fun assertReads(text: String) {
         val map = pixels()
         val colors = IntArray(map.width * map.height) { i -> if (map[i % map.width, i / map.width] == Color.Black) 0 else 0xFFFFFF }
         val picture = BinaryBitmap(HybridBinarizer(RGBLuminanceSource(map.width, map.height, colors)))
-        assertTrue("it reads as something else", QRCodeReader().decode(picture).text == payload)
+        assertTrue("it reads as something else", QRCodeReader().decode(picture).text == text)
     }
 
     /** No pixel between black and white, and none out of its square, with everything on the screen that there can be. */

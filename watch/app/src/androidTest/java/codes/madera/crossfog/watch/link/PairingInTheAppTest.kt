@@ -354,6 +354,17 @@ class PairingInTheAppTest {
         assertFalse("the listener was closed", servers.last().isClosed)
     }
 
+    /** Ambient mode has taken the screen away by then, so only what stands above it can hear of this. */
+    @Test
+    fun theWatchFaceEndsItOutOfAmbientModeToo() {
+        openToCode()
+        press(KeyEvent.KEYCODE_SLEEP)
+        eventually("ambient mode") { node(R.string.pairing_qr_description) == null }
+        shell("am start -W -a android.intent.action.MAIN -c android.intent.category.HOME")
+        eventually("end of the pairing") { pairing.state.value == PairingState.Idle }
+        assertGaveEverythingBack()
+    }
+
     @Test
     fun howItEndedIsStillThereAfterTheWatchFace() {
         wifi = Wifi.NONE
