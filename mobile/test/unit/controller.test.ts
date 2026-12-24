@@ -1875,6 +1875,95 @@ it("logs the reason before the pending copy is looked up", async () => {
   warn.mockRestore();
 });
 
+// The saved backup imported again: the same fingerprint for the saved and the pending copy.
+describe("a verdict on the saved copy while the same file is imported", () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
+  const reimporting = async () => {
+    const h = createHarness();
+    await saveToStore(h.store, bSrc, "b.zip");
+    await h.c.start();
+    await h.c.onWebMessage(ready);
+    h.picks.push({ uri: bSrc, name: "b.zip" });
+    return h;
+  };
+  const stillWaitingThenKept = async (h: Harness) => {
+    expect((await h.store.pending())?.sha256).toBe(sha(B));
+    expect(h.busy).toEqual([true]);
+    expect(h.remounts.count).toBe(1);
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ type: "reload", role: "pending" });
+    await h.c.onWebMessage(loadedB);
+    expect(h.busy).toEqual([true, false]);
+    expect(await h.store.pending()).toBeNull();
+    expect((await h.store.current())?.sha256).toBe(sha(B));
+    expect(h.notified).toEqual([]);
+  };
+
+  it.each([
+    ["good", loadedB],
+    ["bad", badVerdict(sha(B))],
+  ])("leaves the pending copy alone between the staging and the wait (%s)", async (_w, verdict) => {
+    const h = await reimporting();
+    const begin = h.store.beginImport;
+    vi.spyOn(h.store, "beginImport").mockImplementation(async (...args) => {
+      const meta = await begin(...args);
+      await h.c.onWebMessage(verdict);
+      return meta;
+    });
+    await h.c.onWebMessage(pickBackup);
+    await stillWaitingThenKept(h);
+  });
+
+  it("leaves it alone when an earlier page was served that file as the pending one", async () => {
+    const h = createHarness();
+    await h.c.start();
+    h.picks.push({ uri: bSrc, name: "b.zip" }, { uri: bSrc, name: "b.zip" });
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    await h.c.onWebMessage(loadedB);
+    await h.c.onWebMessage({ v: 1, type: "retryReload" });
+    await h.c.onWebMessage(ready);
+    expect(h.sent.at(-1)).toMatchObject({ type: "reload", role: "current" });
+    const begin = h.store.beginImport;
+    vi.spyOn(h.store, "beginImport").mockImplementation(async (...args) => {
+      const meta = await begin(...args);
+      await h.c.onWebMessage(badVerdict(sha(B)));
+      return meta;
+    });
+    await h.c.onWebMessage(pickBackup);
+    expect((await h.store.pending())?.sha256).toBe(sha(B));
+  });
+
+  it("leaves it alone after the reload, before the new page is ready", async () => {
+    const h = await reimporting();
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(badVerdict(sha(B)));
+    await stillWaitingThenKept(h);
+  });
+
+  it("leaves it alone when the new page is served it while the store is read", async () => {
+    const h = await reimporting();
+    const gate = deferred<void>();
+    const pending = h.store.pending;
+    vi.spyOn(h.store, "pending").mockImplementationOnce(async () => {
+      await gate.promise;
+      return pending();
+    });
+    const verdict = h.c.onWebMessage(badVerdict(sha(B)));
+    await vi.waitFor(() => expect(h.store.pending).toHaveBeenCalled());
+    await h.c.onWebMessage(pickBackup);
+    await h.c.onWebMessage(ready);
+    gate.resolve();
+    await verdict;
+    await stillWaitingThenKept(h);
+  });
+});
+
 it("ends the import when the copy cannot be sent to the page", async () => {
   const h = await savedThenImportingB();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

@@ -52,6 +52,9 @@ export function createController(deps: ControllerDeps): Controller {
 
   let activeFingerprint: string | null = null;
   let activeAbort: AbortController | null = null;
+  // The copy this page was served as the pending one. The saved copy can be the same file, so the fingerprint alone
+  // does not say which of the two a verdict is on.
+  let servedPending: string | null = null;
 
   let lastBackAt: number | null = null;
   // The restore stages and promotes the saved fog itself; an import or a clear meanwhile would overwrite it.
@@ -80,6 +83,7 @@ export function createController(deps: ControllerDeps): Controller {
 
   async function doRemount(): Promise<void> {
     stopPageRequests();
+    servedPending = null;
     pageReady = false;
     deps.remount();
   }
@@ -127,6 +131,7 @@ export function createController(deps: ControllerDeps): Controller {
     const pending = await store.pending();
     if (pending) {
       activeFingerprint = pending.sha256;
+      servedPending = pending.sha256;
       deps.send({
         v: 1,
         type: "reload",
@@ -210,9 +215,11 @@ export function createController(deps: ControllerDeps): Controller {
     // The page has its verdict, so a stream still sending to it has nothing left to fail. Before the store is read:
     // a throw from it meanwhile would end the import a second time.
     if (msg.fingerprint === activeFingerprint) stopPageRequests();
+    // Asked before the store is: the page can be reloaded and served the pending copy during the read.
+    const onPending = msg.fingerprint === servedPending;
     try {
       const pending = await store.pending();
-      if (!pending || pending.sha256 !== msg.fingerprint) {
+      if (!onPending || pending?.sha256 !== msg.fingerprint) {
         if (pending === null) {
           const current = await store.current();
           if (current?.sha256 === msg.fingerprint) {
