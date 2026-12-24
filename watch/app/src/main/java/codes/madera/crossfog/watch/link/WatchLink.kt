@@ -85,31 +85,17 @@ internal class WatchLink(
             0
         }
 
-    private fun paired(): Boolean {
-        if (readPin() == null) return false
-        // Not knowing is not unpairing: the pin stays and the next read asks again.
-        val present =
-            try {
-                identityPresent()
-            } catch (e: Exception) {
-                return false
+    private fun paired(): Boolean =
+        try {
+            when {
+                pins.get() == null -> false
+                identityPresent() -> true
+                // Asked again there, because a pairing may have made its key and stored its pin since the first answer.
+                pins.clearIfStale { !identityPresent() } -> false
+                else -> pins.get() != null
             }
-        if (!present) clearPin()
-        return present
-    }
-
-    private fun readPin(): ByteArray? =
-        try {
-            pins.get()
         } catch (e: Exception) {
-            null
+            // Not knowing is not unpairing: the pin stays and the next read asks again.
+            false
         }
-
-    private fun clearPin() {
-        try {
-            pins.clear()
-        } catch (e: Exception) {
-            // The next read asks again.
-        }
-    }
 }

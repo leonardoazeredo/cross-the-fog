@@ -31,30 +31,25 @@ internal class LinkState(
   private val transport: ((QrPayload) -> Unit)? = null,
 ) {
   fun status(): LinkStatus {
-    // A pin store that cannot be read is no proof of a pairing.
-    val pinned = try {
-      pins.get() != null
+    var cleared = false
+    val paired = try {
+      when {
+        pins.get() == null -> false
+        identityPresent() -> true
+        else -> {
+          // The watch trusts this phone's key, and with that key gone (a lost Keystore entry) no session can
+          // be made, so the pin is a pairing in name only: clear it. Asked again there, because a pairing may
+          // have made its key and stored its pin since the first answer.
+          cleared = pins.clearIfStale { !identityPresent() }
+          !cleared && pins.get() != null
+        }
+      }
     } catch (e: Exception) {
+      // A pin store that cannot be read is no proof of a pairing, and a Keystore that cannot answer says
+      // nothing about the key. The next status asks again.
       false
     }
-    if (!pinned) return LinkStatus(paired = false, reachable = false)
-    // The watch trusts this phone's key, and with that key gone (a lost Keystore entry) no session can
-    // be made, so the pin is a pairing in name only: clear it. A Keystore that cannot answer says nothing about the key.
-    val present = try {
-      identityPresent()
-    } catch (e: Exception) {
-      return LinkStatus(paired = false, reachable = false)
-    }
-    if (!present) {
-      try {
-        pins.clear()
-      } catch (e: Exception) {
-        // The next status asks again.
-        return LinkStatus(paired = false, reachable = false)
-      }
-      return LinkStatus(paired = false, reachable = false).also(onChange)
-    }
-    return LinkStatus(paired = true, reachable = false)
+    return LinkStatus(paired, reachable = false).also { if (cleared) onChange(it) }
   }
 
   fun pair(qr: String) {
