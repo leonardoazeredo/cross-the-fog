@@ -120,12 +120,13 @@ function loaders(files, unzip) {
   const fogMap = new FogParser.FogMap();
   const importStats = { corrupt: 0, failed: "" };
   const calls = { fog: 0 };
+  const map = { fitBounds() {} };
   const scope = {
     fogMap, importStats, ImportMessages, FogParser,
     console: { warn: (...a) => warns.push(a) },
     pako: realPako, FogWriter,
     FogZip: { unzip: unzip || (() => files.map((f) => ({ name: "Sync/" + f.name, data: f.bytes }))) },
-    map: { fitBounds() {} }, fogChanged() { calls.fog++; },
+    map, fogChanged() { calls.fog++; },
     setLoad: (m) => shown.push(m),
   };
   const names = Object.keys(scope);
@@ -146,7 +147,7 @@ function loaders(files, unzip) {
     ${fnText("loadFromInput")}
     ${fnText("loadFromZip")}
     return { loadFromInput, loadFromZip };`);
-  return { api: make(...names.map((k) => scope[k])), shown, warns, fogMap, importStats, calls };
+  return { api: make(...names.map((k) => scope[k])), shown, warns, fogMap, map, importStats, calls };
 }
 const asFile = (f) => ({ name: f.name, arrayBuffer: async () => f.bytes.buffer.slice(f.bytes.byteOffset, f.bytes.byteOffset + f.bytes.byteLength) });
 const zipFile = { arrayBuffer: async () => new ArrayBuffer(0) };
@@ -249,6 +250,18 @@ const last = (r) => r.shown[r.shown.length - 1];
     await r.api.loadFromZip({ arrayBuffer: async () => { throw new TypeError("gone"); } });
     assert.equal(last(r), "Couldn't open that .zip.", "a file that cannot be read is not called a wrong one");
   }
+  for (const source of ["folder", "zip"]) // a map that cannot be moved to the import does not take its fog, its status line or its success away
+    for (const broken of ["latLngBounds", "fitBounds"]) {
+      const files = [goodTile(good[0]), junkTile(nameOf(1))];
+      const r = loaders(files);
+      (broken === "fitBounds" ? r.map : r.fogMap)[broken] = () => { throw new TypeError("near " + nameOf(2)); };
+      await (source === "folder" ? r.api.loadFromInput(files.map(asFile)) : r.api.loadFromZip(zipFile));
+      const what = `${source}, ${broken}`;
+      assert.equal(r.calls.fog, 1, `the fog is redrawn: ${what}`);
+      assert.equal(last(r), "1 tiles loaded ✓, but 1 tile could not be read (damaged files).", what);
+      assert.deepEqual(r.importStats, { corrupt: 1, failed: "" }, what);
+      assert.deepEqual(r.warns.slice(1), [["[import] map not moved:", "TypeError"]], what);
+    }
   { // an entry the unzip could not unpack is counted beside the good ones
     const r = loaders([], () => [{ name: "Sync/" + good[0], data: goodBytes(good[0]) }, { name: "Sync/" + nameOf(1), data: null }]);
     await r.api.loadFromZip(zipFile);
