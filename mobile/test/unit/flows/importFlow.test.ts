@@ -877,9 +877,9 @@ describe("an import whose staged copy is gone", () => {
   }
 
   it("is not ended a second time by a store read that fails meanwhile", async () => {
-    const { flow, notified, busy, ended, finish } = await endingImport();
+    const { flow, notified, busy, waiting, ended, finish } = await endingImport();
     expect(flow.waiting()).toBeNull();
-    await flow.fail();
+    await flow.fail(waiting);
     finish();
     await ended;
     expect(notified).toEqual([COPY.importFailed]);
@@ -927,9 +927,11 @@ describe("an import whose staged copy is gone", () => {
     const { flow, notified } = setup({ discardPending });
     await flow.pick();
     const first = flow.waiting();
-    await flow.fail();
+    await flow.fail(first);
     await flow.pick();
     if (first) await flow.copyGone(first);
+    await flow.fail(first);
+    await flow.fail(null);
     expect(first).not.toBeNull();
     expect(notified).toEqual([COPY.importFailed]); // the first one's
     expect(discardPending).not.toHaveBeenCalled();
@@ -1302,6 +1304,13 @@ describe("one file shared twice", () => {
 
     held.open();
     await first;
+    // the queued share waits for the import, which goes on, and is the last to hold the file
+    expect(t.released).toEqual([]);
+    const ended = t.flow.loaded(LOADED_OK);
+    await t.tick();
+    t.reads.shift()?.();
+    await ended;
+    expect(t.begun).toEqual(["b.zip", "b.zip"]);
     expect(t.released).toEqual([B]);
   });
 
