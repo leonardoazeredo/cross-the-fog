@@ -140,9 +140,10 @@ class PairingScreenTest {
         above: Int,
         below: Int,
     ) {
-        val picture = compose.onNodeWithContentDescription(text(R.string.pairing_qr_description)).assertIsDisplayed().getBoundsInRoot()
-        assertTrue("not above", node(above).assertIsDisplayed().getBoundsInRoot().bottom <= picture.top)
-        assertTrue("not below", node(below).assertIsDisplayed().getBoundsInRoot().top >= picture.bottom)
+        val picture = compose.onNodeWithContentDescription(text(R.string.pairing_qr_description)).assertIsDisplayed()
+        val place = picture.getBoundsInRoot()
+        assertTrue("not above", node(above).assertIsDisplayed().getBoundsInRoot().bottom <= place.top)
+        assertTrue("not below", node(below).assertIsDisplayed().getBoundsInRoot().top >= place.bottom)
     }
 
     @Test
@@ -231,7 +232,8 @@ class PairingScreenTest {
                         ?.invoke(it)
                 }.single()
         if (layout.hasVisualOverflow) misfits += "cut off: $where"
-        val radius = compose.onRoot().fetchSemanticsNode().size.width / 2f
+        val screen = compose.onRoot().fetchSemanticsNode()
+        val radius = screen.size.width / 2f
         val range =
             compose
                 .onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
