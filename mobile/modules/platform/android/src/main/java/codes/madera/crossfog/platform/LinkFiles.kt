@@ -12,19 +12,29 @@ import java.nio.file.Files
 /**
  * Replaces `dir/name` with [bytes] in one step: the new content is written and synced under a
  * temporary name, renamed over the old file, and the directory entry is synced, so a crash leaves the
- * old content or the new, never part of either.
+ * old content or the new, never part of either. A step that fails throws. [renamed] runs once the new file
+ * has replaced the old one, so a caller of a call that throws can tell which of them is there.
  */
-internal fun writeFileAtomically(dir: File, name: String, bytes: ByteArray, syncDir: (File) -> Unit) {
+internal fun writeFileAtomically(
+  dir: File,
+  name: String,
+  bytes: ByteArray,
+  syncDir: (File) -> Unit,
+  // A seam for the test of a file that cannot be written, synced or closed.
+  open: (File) -> FileOutputStream = ::FileOutputStream,
+  renamed: () -> Unit = {},
+) {
   if (!dir.isDirectory) {
-    if (!dir.mkdirs()) throw IOException("cannot create the link directory")
+    if (!dir.mkdirs()) throw IOException("cannot create the directory")
     syncDir(dir.parentFile!!)
   }
   val tmp = File(dir, "$name.tmp")
-  FileOutputStream(tmp).use { out ->
+  open(tmp).use { out ->
     out.write(bytes)
     out.fd.sync()
   }
-  if (!tmp.renameTo(File(dir, name))) throw IOException("cannot rename the link file")
+  if (!tmp.renameTo(File(dir, name))) throw IOException("cannot rename the file")
+  renamed()
   syncDir(dir)
 }
 
