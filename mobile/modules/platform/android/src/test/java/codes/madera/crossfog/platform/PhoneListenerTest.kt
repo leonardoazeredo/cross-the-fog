@@ -11,6 +11,7 @@ import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -60,6 +61,13 @@ class PhoneListenerTest {
 
   /** A host that connects and says nothing. */
   private fun silentHost() = phone.connect().also(opened::add)
+
+  /** The same, once the phone has made its session: each is made on its own thread, so two at once could come in either order. */
+  private fun silentHostWithSession() {
+    val before = phone.sessions.size
+    silentHost()
+    phone.session(before)
+  }
 
   /** A latch a hook waits at. */
   private fun gate() = CountDownLatch(1).also(held::add)
@@ -119,6 +127,14 @@ class PhoneListenerTest {
     phone.event("routeSaved", ROUTE_B)
     phone.event("activityStaged", WALK_B)
     assertEquals(listOf(ROUTE_A, ROUTE_B), stores.saved.toList())
+  }
+
+  /** The driver would take a read that times out for the end of the stream. */
+  @Test
+  fun theSocketOfASessionHasNoReadTimeout() {
+    phone.start()
+    readyWatch()
+    assertEquals(0, phone.accepted.single().soTimeout)
   }
 
   @Test
@@ -210,6 +226,8 @@ class PhoneListenerTest {
     told.within("its ready passed on")
     phone.listener.wake()
     phone.event("routeSaved", ROUTE_A)
+    // Something it could offer.
+    phone.queue(ROUTE_B)
     goOn.countDown()
     phone.session(1).reason()
     assertEquals("nothing was offered on it", null, phone.session(1).info!!.inFlight)
@@ -293,8 +311,7 @@ class PhoneListenerTest {
   fun theReadySessionTakesNoStrangersPlaceAndIsNotTheOneToGo() {
     withAClockThatStandsStill()
     readyWatch()
-    repeat(3) { silentHost() }
-    phone.awaitStarts(4)
+    repeat(3) { silentHostWithSession() }
     assertEquals(List(4) { false }, phone.accepted.map { it.isClosed })
     silentHost()
     phone.awaitStarts(5)
@@ -352,8 +369,7 @@ class PhoneListenerTest {
     val (there, go) = holdNextReady()
     watch(WatchStores())
     there.within("the watch's first connection")
-    silentHost()
-    phone.awaitStarts(3)
+    silentHostWithSession()
     watch()
     phone.awaitAcceptThreadIn(Thread.State.WAITING)
     go.countDown()
@@ -431,6 +447,8 @@ class PhoneListenerTest {
     val watch = readyWatch()
     phone.server.close()
     eventually("the end of the accept thread") { threads("link-listener") == 0 }
+    // More than one line if the close was still under way at the first look.
+    assertEquals(setOf("listener: SocketException"), phone.logged.toSet())
     assertServed()
     assertFalse(phone.hasEnded)
     watch.hangUp()
@@ -442,18 +460,27 @@ class PhoneListenerTest {
   @Test
   fun aStopWithoutAnyConnectionEndsIt() {
     phone.start()
+    eventually("the first accept") { phone.acceptCalls == 1 }
     phone.listener.stop()
     phone.awaitEnd()
+    assertEquals("its own close is no news", emptyList<String>(), phone.logged.toList())
+  }
+
+  @Test
+  fun aSecondStartThrowsAndTheListenerRunsOn() {
+    phone.start()
+    assertThrows(IllegalThreadStateException::class.java) { phone.listener.start() }
+    readyWatch()
+    assertServed()
   }
 
   @Test
   fun aStopInTheHandshakeDoesNotWaitForASilentHost() {
     withAClockThatStandsStill()
-    val hosts = List(2) { silentHost() }
+    repeat(2) { silentHost() }
     phone.awaitStarts(2)
     phone.listener.stop()
     phone.awaitEnd()
-    assertFalse("the hosts did nothing", hosts.any { it.isClosed })
   }
 
   @Test

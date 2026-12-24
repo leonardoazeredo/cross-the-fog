@@ -242,8 +242,6 @@ internal class ListenerEnd(
 
   fun connect() = LoopbackSocket().apply { connect(InetSocketAddress(LOOPBACK, server.localPort), 0) }
 
-  fun awaitAccepted(count: Int) = eventually("connection $count") { accepted.size >= count }
-
   fun awaitStarts(count: Int) = eventually("driver $count") { starts.size >= count }
 
   fun session(index: Int): Seen {
