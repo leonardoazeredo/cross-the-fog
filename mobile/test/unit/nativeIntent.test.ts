@@ -27,6 +27,26 @@ describe("redirectSystemPath", () => {
     expect(queued).toEqual([]);
   });
 
-  it("leaves other links alone", () =>
-    expect(redirectSystemPath({ path: "/about", initial: false })).toBe("/about"));
+  it.each([
+    "crossfog:1:made-up-watch:made-up-code:tcp:192.0.2.1:4000",
+    "crossfog:27:made-up-watch",
+    `crossfog:1:made-up-watch:made-up-code:file:///x/fog.zip`,
+  ])("neither passes a scanned pairing code on nor logs or queues it", (path) => {
+    const logs = Object.keys(console).flatMap((name) => {
+      const method = name as "log";
+      return typeof console[method] === "function"
+        ? [vi.spyOn(console, method).mockImplementation(() => {})]
+        : [];
+    });
+    for (const initial of [true, false]) {
+      expect(redirectSystemPath({ path, initial }) === "/").toBe(true);
+    }
+    expect(logs.some((log) => log.mock.calls.length > 0)).toBe(false);
+    expect(queued.length).toBe(0);
+    vi.restoreAllMocks();
+  });
+
+  it.each(["/about", "crossfog://about", "crossfog://pair", "/pair"])("leaves %s alone", (path) =>
+    expect(redirectSystemPath({ path, initial: false })).toBe(path),
+  );
 });

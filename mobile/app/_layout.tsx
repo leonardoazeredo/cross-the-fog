@@ -1,5 +1,6 @@
 import { Stack } from "expo-router";
 import { ShareIntentProvider } from "expo-share-intent";
+import { COPY } from "../src/copy.js";
 import { logCrash } from "../src/platform/crashLog.js";
 import { ShareIntentBridge } from "../src/ShareIntentBridge.js";
 
@@ -16,6 +17,12 @@ export default function RootLayout() {
       <Stack>
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="about" options={{ presentation: "modal", title: "About" }} />
+        <Stack.Screen
+          name="pair"
+          // A second quick tap must not open a second camera over the first.
+          dangerouslySingular
+          options={{ presentation: "modal", title: COPY.pairTitle }}
+        />
       </Stack>
       <ShareIntentBridge />
     </ShareIntentProvider>
