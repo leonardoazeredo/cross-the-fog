@@ -12,13 +12,15 @@ import java.io.IOException
 /**
  * Replaces `dir/name` with [bytes] in one step: the new content is written and synced under a
  * temporary name, renamed over the old file, and the directory entry is synced, so a crash leaves the
- * old content or the new, never part of either.
+ * old content or the new, never part of either. [onRenamed] runs once `name` is the new content,
+ * also when the directory sync after it then throws.
  */
 internal fun writeFileAtomically(
     dir: File,
     name: String,
     bytes: ByteArray,
     syncDir: (File) -> Unit,
+    onRenamed: () -> Unit = {},
 ) {
     if (!dir.isDirectory) {
         if (!dir.mkdirs()) throw IOException("cannot create the link directory")
@@ -30,6 +32,7 @@ internal fun writeFileAtomically(
         out.fd.sync()
     }
     if (!tmp.renameTo(File(dir, name))) throw IOException("cannot rename the link file")
+    onRenamed()
     syncDir(dir)
 }
 

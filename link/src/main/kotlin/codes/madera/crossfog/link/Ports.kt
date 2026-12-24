@@ -67,10 +67,14 @@ interface WatchRouteStore {
 
 /** The watch's queue of recorded activities for the phone. */
 interface ActivityOutbox {
-  /** The oldest activity not yet deleted, or null. */
+  /** The activity to send next, or null. One whose [delete] returned is not offered again, even while it cannot be removed. */
   fun next(): ActivityOffer?
 
-  /** Removes a stored activity; deleting one that is gone is not an error. */
+  /**
+   * Takes an activity the peer has stored out of the queue; deleting one that is gone is not an error. An
+   * outbox that cannot remove it does better to stop offering it than to throw: a throw closes the session
+   * [CloseReason.STORE_FAILED] with the activity still first in the queue, and counts against it in [ItemLedger].
+   */
   fun delete(activityId: String)
 }
 
