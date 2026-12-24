@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createFakeWatchLink } from "../../../src/link/fakeWatchLink";
-import type { ActivityOffer } from "../../../src/link/types";
+import { type ActivityOffer, PairError } from "../../../src/link/types";
 import { route as routeRecord } from "../history/fixtures";
 
 const offer = (n: number, extra: Partial<ActivityOffer> = {}): ActivityOffer => ({
@@ -118,6 +118,20 @@ describe("fake watch link", () => {
 
   it("pair marks the link paired but not reachable", async () => {
     const link = createFakeWatchLink();
+    await link.pair("qr");
+    expect(await link.status()).toEqual({ paired: true, reachable: false });
+  });
+
+  it("fails one pairing with the reason it was told, changes nothing by it, and then pairs", async () => {
+    const link = createFakeWatchLink();
+    const seen = vi.fn();
+    link.on("linkStatus", seen);
+    link.failNextPair("refused");
+    const e = await link.pair("qr").catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(PairError);
+    expect((e as PairError).reason).toBe("refused");
+    expect(seen).not.toHaveBeenCalled();
+    await link.cancelPair();
     await link.pair("qr");
     expect(await link.status()).toEqual({ paired: true, reachable: false });
   });

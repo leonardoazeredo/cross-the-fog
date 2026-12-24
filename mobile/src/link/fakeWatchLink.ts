@@ -1,11 +1,13 @@
 import { z } from "zod";
 import type { RouteRecord } from "../bridge/protocol.js";
-import type {
-  ActivityOffer,
-  LinkStatus,
-  PendingActivity,
-  WatchLink,
-  WatchLinkEvents,
+import {
+  type ActivityOffer,
+  type LinkStatus,
+  PairError,
+  type PairFailure,
+  type PendingActivity,
+  type WatchLink,
+  type WatchLinkEvents,
 } from "./types.js";
 
 export interface FakeWatchLink extends WatchLink {
@@ -19,6 +21,8 @@ export interface FakeWatchLink extends WatchLink {
   /** A queued route the native side could not read; `discardUnreadableRoutes` removes and counts it. */
   stageUnreadableRoute(id: string): void;
   setStatus(status: LinkStatus): void;
+  /** The next `pair` rejects with this reason and changes nothing; the one after it succeeds again. */
+  failNextPair(reason: PairFailure): void;
   /** The watch saved a queued route; without `revision` it speaks like a watch that sends none. */
   confirmRoute(routeId: string, revision?: string): void;
   /** The phone gave up on a queued route and moved it out of the queue; it leaves `queued()`. */
@@ -38,6 +42,7 @@ export function createFakeWatchLink(): FakeWatchLink {
   const routes = new Map<string, RouteRecord>();
   const releasedIds: string[] = [];
   let currentStatus: LinkStatus = { paired: false, reachable: false };
+  let nextPairFailure: PairFailure | null = null;
   const listeners: Listeners = {
     activityStaged: new Set(),
     linkStatus: new Set(),
@@ -62,9 +67,14 @@ export function createFakeWatchLink(): FakeWatchLink {
 
   return {
     async pair() {
+      const reason = nextPairFailure;
+      nextPairFailure = null;
+      if (reason) throw new PairError(reason);
       currentStatus = { paired: true, reachable: false };
       emit("linkStatus", { ...currentStatus });
     },
+    // A pairing here is over at once, so there is never one to end.
+    async cancelPair() {},
     async unpair() {
       currentStatus = { paired: false, reachable: false };
       emit("linkStatus", { ...currentStatus });
@@ -115,6 +125,9 @@ export function createFakeWatchLink(): FakeWatchLink {
     },
     stageUnreadableRoute(id) {
       unreadableRoutes.add(id);
+    },
+    failNextPair(reason) {
+      nextPairFailure = reason;
     },
     setStatus(status) {
       currentStatus = { ...status };
