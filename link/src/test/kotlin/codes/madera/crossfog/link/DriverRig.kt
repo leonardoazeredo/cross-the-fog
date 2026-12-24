@@ -74,14 +74,21 @@ class SeenInput(inner: InputStream) : FilterInputStream(inner) {
   }
 }
 
-/** A socket's output; [send] stands in for the write itself. */
+/** A socket's output; [send] stands in for the write itself, [flushed] says whether a flush followed the last one. */
 class SeenOutput(inner: OutputStream) : FilterOutputStream(inner) {
   @Volatile var send: (ByteArray) -> Unit = { inner.write(it) }
+  @Volatile var flushed = false
   @Volatile var thread: Thread? = null
 
   override fun write(b: ByteArray) {
     thread = Thread.currentThread()
+    flushed = false
     send(b)
+  }
+
+  override fun flush() {
+    super.flush()
+    flushed = true
   }
 }
 
@@ -108,6 +115,7 @@ class DriverEnd(val socket: Socket, config: LinkConfig, make: (ByteStream, LinkE
   @Volatile var onClock: () -> Unit = {}
   @Volatile var endOutput: () -> Unit = { socket.shutdownOutput() }
   @Volatile var closeStreams: () -> Unit = { socket.close() }
+  @Volatile var onEnd: () -> Unit = {}
 
   val driver = SessionDriver(
     input,
@@ -133,6 +141,7 @@ class DriverEnd(val socket: Socket, config: LinkConfig, make: (ByteStream, LinkE
         "closedWith was not heard".takeIf { infos.isEmpty() },
       )
       ended.countDown()
+      onEnd()
     },
   ) { make(it, this) }
 

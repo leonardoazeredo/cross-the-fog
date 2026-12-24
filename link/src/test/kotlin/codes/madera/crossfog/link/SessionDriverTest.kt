@@ -1,7 +1,9 @@
 package codes.madera.crossfog.link
 
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -30,7 +32,7 @@ class SessionDriverTest {
 
   private val walk = ItemRef(ItemKind.ACTIVITY, ACT_1)
 
-  /** Small enough to need no wait, big enough to be cut anywhere: its frame is [size] bytes. */
+  /** Small enough to need no wait, big enough to be cut anywhere: its frame has a body of [size] bytes, behind the 4-byte prefix. */
   private fun walkOf(size: Int) = activity(ACT_1, gpx = "g".repeat(size + 1 - Messages.encodedSize(activity(ACT_1, gpx = "g")).toInt()))
 
   private fun routeOf(size: Int) = route(ROUTE_A, gpx = "g".repeat(size + 1 - Messages.encodedSize(route(ROUTE_A, gpx = "g")).toInt()))
@@ -60,6 +62,7 @@ class SessionDriverTest {
       p.phone.driver.close()
       assertEquals(CloseReason.LOCAL, p.phone.end())
       assertEquals(CloseReason.PEER_CLOSED, p.watch.end())
+      assertTrue("each end flushed the last it sent", p.phone.output.flushed && p.watch.output.flushed)
     }
     assertEquals(setOf(ACT_1), sink.stored.keys)
     assertEquals(setOf(ROUTE_A), saved.saved.keys)
@@ -413,6 +416,42 @@ class SessionDriverTest {
   }
 
   @Test
+  fun aCloseAndAWakeFromAnotherThreadReturnWhileAStoreIsBlocked() {
+    val storing = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val p = DriverPair(outbox = DriverOutbox(activity()), sink = SinkThen { storing.countDown(); release.within("the calls' return") })
+    p.start().use {
+      storing.within("the store")
+      p.phone.driver.wake()
+      p.phone.driver.close()
+      release.countDown()
+      assertEquals(CloseReason.LOCAL, p.phone.end())
+      assertTrue(p.phone.logged.isEmpty())
+      p.watch.end()
+    }
+  }
+
+  @Test
+  fun aPeerThatGoesOnSendingCannotHoldTheEndPastItsLimit() {
+    val p = DriverPair(phoneConfig = PATIENT.copy(closeTimeoutMs = 300), outbox = DriverOutbox(walkOf(Framing.MAX_FRAME_BYTES)))
+    val inTheWalk = CountDownLatch(1)
+    // a slow link: the walk alone would take longer than the test waits
+    p.phone.input.before = {
+      if (p.phone.input.bytes > 100_000) {
+        inTheWalk.countDown()
+        Thread.sleep(50)
+      }
+    }
+    p.start().use {
+      inTheWalk.within("the middle of the walk")
+      p.phone.driver.close()
+      assertEquals(CloseReason.LOCAL, p.phone.end(onlyThis = true))
+      assertFalse("the peer was still sending", p.phone.drained)
+      p.watch.end()
+    }
+  }
+
+  @Test
   fun aCloseFromReadyEndsTheSession() {
     val p = DriverPair()
     p.phone.onReady = { p.phone.driver.close() }
@@ -479,6 +518,7 @@ class SessionDriverTest {
   @Test
   fun aReadThatThrowsIsTheEndOfTheStream() {
     val p = DriverPair()
+    val seenWhileLogging = seenWhileLogging(p.phone, p.phone.closed)
     p.start().use {
       p.awaitReady()
       p.phone.awaitBlockedRead()
@@ -487,7 +527,8 @@ class SessionDriverTest {
       p.watch.socket.setSoLinger(true, 0)
       p.watch.socket.close()
       assertEquals(CloseReason.TLS_TRUNCATED, p.phone.end())
-      assertEquals("link reader: SocketException", p.phone.logged.first())
+      assertEquals(listOf("link reader: SocketException"), p.phone.logged.toList())
+      assertEquals("the session was told only after the line", listOf(false), seenWhileLogging)
       p.watch.end()
     }
   }
@@ -548,6 +589,83 @@ class SessionDriverTest {
   }
 
   @Test
+  fun anEndOfTheOutputThatThrowsDoesNotCutShortTheWaitForThePeer() {
+    val p = DriverPair(outbox = DriverOutbox(walkOf(Framing.MAX_FRAME_BYTES)))
+    val held = CountDownLatch(1)
+    val outputEnded = CountDownLatch(1)
+    p.phone.input.before = {
+      if (p.phone.input.bytes > 100_000 && held.count > 0) {
+        held.countDown()
+        outputEnded.within("the end of the output")
+        // time in which a driver that did not wait would close
+        Thread.sleep(200)
+      }
+    }
+    p.phone.endOutput = {
+      p.phone.socket.shutdownOutput()
+      outputEnded.countDown()
+      throw IOException("secret")
+    }
+    p.start().use {
+      held.within("the middle of the walk")
+      p.phone.driver.close()
+      assertEquals(CloseReason.LOCAL, p.phone.end())
+      assertTrue("the phone read to the watch's end before it closed", p.phone.drained)
+      assertEquals(listOf("link writer: IOException"), p.phone.logged.toList())
+      p.watch.end()
+    }
+  }
+
+  @Test
+  fun anInterruptLeftBehindByTheCloseOfTheStreamsDoesNotBringTheEndForward() {
+    val p = DriverPair(phoneConfig = PATIENT.copy(closeTimeoutMs = 200))
+    val closing = CountDownLatch(1)
+    p.phone.onReady = { p.phone.driver.close() }
+    // the reader is the thread waited for first, and still busy when the streams are closed
+    p.phone.input.before = {
+      if (p.phone.ready.count == 0L) {
+        closing.within("the close of the streams")
+        Thread.sleep(300)
+      }
+    }
+    p.phone.closeStreams = {
+      p.phone.socket.close()
+      Thread.currentThread().interrupt()
+      closing.countDown()
+    }
+    p.start().use {
+      assertEquals(CloseReason.LOCAL, p.phone.end())
+      p.watch.end()
+    }
+  }
+
+  @Test
+  fun aClockThatThrowsAtTheEndStillClosesTheStreams() {
+    val p = DriverPair()
+    p.phone.onClosed = { p.phone.onClock = { throw IllegalStateException("secret") } }
+    p.start().use {
+      p.awaitReady()
+      p.phone.driver.close()
+      assertEquals(CloseReason.LOCAL, p.phone.end())
+      assertEquals(listOf("link session: IllegalStateException"), p.phone.logged.toList())
+      p.watch.end()
+    }
+  }
+
+  @Test
+  fun aThrowFromTheEndSignalIsLoggedAndGoesNoFurther() {
+    val p = DriverPair()
+    p.phone.onEnd = { throw IllegalStateException("secret") }
+    p.start().use {
+      p.awaitReady()
+      p.phone.driver.close()
+      assertEquals(CloseReason.LOCAL, p.phone.end())
+      assertEquals(listOf("link session: IllegalStateException"), p.phone.logged.toList())
+      p.watch.end()
+    }
+  }
+
+  @Test
   fun anInterruptLeftBehindByTheAppStopsNothing() {
     val sink = object : ActivitySink {
       override fun store(offer: ActivityOffer): SaveResult = SaveResult.SAVED.also { Thread.currentThread().interrupt() }
@@ -579,6 +697,40 @@ class SessionDriverTest {
       assertEquals(listOf("link writer: IOException"), p.phone.logged.toList())
       p.watch.end()
     }
+  }
+
+  @Test
+  fun aSendThatFailsAfterClosedWithLeavesItsLine() {
+    val p = DriverPair()
+    val closing = CountDownLatch(1)
+    val seenWhileLogging = seenWhileLogging(p.phone, closing)
+    p.phone.closeStreams = {
+      closing.countDown()
+      p.phone.socket.close()
+    }
+    p.start().use {
+      p.awaitReady()
+      p.phone.awaitBlockedRead()
+      p.phone.output.send = {
+        p.phone.closed.within("closedWith")
+        throw IOException("secret")
+      }
+      p.phone.driver.close()
+      assertEquals(CloseReason.LOCAL, p.phone.end())
+      assertEquals(listOf("link writer: IOException"), p.phone.logged.toList())
+      assertEquals("the streams were closed only after the line", listOf(false), seenWhileLogging)
+      p.watch.end()
+    }
+  }
+
+  /**
+   * Holds each line for a while and notes whether [next] came meanwhile: what a throw leads to must wait for its line,
+   * or the line can be lost to it. Looking only for the line would fail now and then, not always.
+   */
+  private fun seenWhileLogging(end: DriverEnd, next: CountDownLatch): List<Boolean> {
+    val seen = CopyOnWriteArrayList<Boolean>()
+    end.onLog = { seen += next.await(300, TimeUnit.MILLISECONDS) }
+    return seen
   }
 
   @Test
