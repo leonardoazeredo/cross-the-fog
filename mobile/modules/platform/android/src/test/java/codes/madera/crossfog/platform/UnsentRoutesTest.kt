@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -75,6 +76,56 @@ class UnsentRoutesTest {
   @Test
   fun anOutboxWithNoItemsIsZero() {
     assertEquals(0, discard())
+  }
+
+  @Test
+  fun aRouteWhoseReadFailsIsCountedAndRemoved() {
+    store().stage(a, route(a))
+    val removed = discardUnreadableRoutes(listOf(a), { throw IOException("x") }, { store().release(it) }, { reports += it })
+    assertEquals(1, removed)
+    assertFalse(File(dir, "$a.bin").exists())
+  }
+
+  // The folder cannot be searched while the route is judged, and can again by the time it is deleted.
+  @Test
+  fun aRouteThatCannotBeLookedUpIsCountedAndRemoved() {
+    assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+    val s = store()
+    s.stage(a, route(a))
+    val removed = discardUnreadableRoutes(
+      listOf(a),
+      { id ->
+        check(dir.setExecutable(false))
+        try {
+          s.read(id)
+        } finally {
+          dir.setExecutable(true)
+        }
+      },
+      { s.release(it) },
+      { reports += it },
+    )
+    assertEquals(1, removed)
+    assertFalse(File(dir, "$a.bin").exists())
+  }
+
+  // The page queues a route again between the judging of it and its delete: the new copy must not be the one deleted.
+  @Test
+  fun aRouteQueuedAgainWhileTheDiscardRunsKeepsItsNewCopy() {
+    store(other).stage(a, route(a))
+    store(other).stage(b, route(b))
+    val shared = StagingStore(dir, sealing, StoreKind.STAGING, {}, delete = { it.name != "$a.bin" && it.delete() })
+    var queueing: Thread? = null
+    val removed = discardUnreadableRoutes({ shared }) {
+      val thread = Thread { shared.stage(b, route(b)) }
+      queueing = thread
+      thread.start()
+      // Limited: while the discard holds the store, the thread cannot finish before this returns.
+      thread.join(1000)
+    }
+    queueing!!.join()
+    assertEquals(1, removed)
+    assertEquals(route(b).toList(), shared.read(b)?.toList())
   }
 
   // A delete that fails is reported by its class alone, and the item is not counted: it is still

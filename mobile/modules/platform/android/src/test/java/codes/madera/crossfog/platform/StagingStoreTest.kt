@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -223,6 +224,37 @@ class StagingStoreTest {
     } finally {
       parent.setExecutable(true)
     }
+  }
+
+  // "Could not find out" must not read as "not there": a set-aside or a release would report success with the file
+  // still there.
+  @Test
+  fun anItemThatCannotBeLookedUpThrowsFromEveryCallThatAsksForIt() {
+    assumeFalse("root searches any folder", System.getProperty("user.name") == "root")
+    val parent = tmp.newFolder("parent")
+    val s = StagingStore(File(parent, "staging"), key, StoreKind.STAGING, {})
+    s.stage(a, byteArrayOf(1))
+    s.setAside(a)
+    s.stage(a, byteArrayOf(2))
+    val calls = mapOf<String, () -> Unit>(
+      "holds" to { s.holds(a) },
+      "read" to { s.read(a) },
+      "readAside" to { s.readAside(a) },
+      "setAside" to { s.setAside(a) },
+      "release" to { s.release(a) },
+    )
+    check(parent.setExecutable(false))
+    val failures = try {
+      calls.mapValues { (_, call) -> runCatching(call).exceptionOrNull() }
+    } finally {
+      parent.setExecutable(true)
+    }
+    assertEquals("returned normally", emptySet<String>(), failures.filterValues { it == null }.keys)
+    for ((name, failure) in failures) {
+      assertEquals(name, IOException::class.java, failure!!.javaClass)
+      assertFalse("$name names a path", failure.message!!.contains(tmp.root.name))
+    }
+    assertArrayEquals(byteArrayOf(2), s.read(a))
   }
 
   @Test
