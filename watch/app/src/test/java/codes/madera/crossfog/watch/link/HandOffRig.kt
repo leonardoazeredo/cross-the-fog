@@ -528,6 +528,11 @@ internal class HandOffRig(
                         this@HandOffRig.address = address
                         stored += address
                     }
+
+                    override fun clear() {
+                        step("clear")
+                        this@HandOffRig.address = null
+                    }
                 },
             recording = {
                 step("recording?")
