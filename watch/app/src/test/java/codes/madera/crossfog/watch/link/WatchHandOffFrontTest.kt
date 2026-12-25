@@ -178,7 +178,7 @@ class WatchHandOffFrontTest {
             eventually("its confirmation") { rig.link.outbox.queuedCount() == 0 }
             awaitWalk(ID_B)
             assertEquals(listOf("hand-off: closed PEER_CLOSED"), rig.loggedByHandOff)
-            assertEquals("the address of a phone that answered", listOf(phone.address), rig.stored.toList())
+            assertTrue("the address of a phone that answered", rig.stored.toList() == listOf(phone.address))
             assertOpeningTries("nothing is owed, as the walk went out", false)
         }
 
@@ -361,8 +361,8 @@ class WatchHandOffFrontTest {
         gate.open()
         awaitWalk(ID_A)
         assertEquals("one new attempt", 2, attempts)
-        assertEquals("one dial", listOf(phone.address), rig.dialled.drop(before))
-        assertEquals(phone.address, rig.address)
+        assertTrue("one dial, of the new phone", rig.dialled.drop(before) == listOf(phone.address))
+        assertTrue("the new phone's address is stored", rig.address == phone.address)
     }
 
     @Test
@@ -375,7 +375,7 @@ class WatchHandOffFrontTest {
         rig.handOff.paired()
         awaitWalk(ID_A)
         assertEquals("one new attempt", 4, attempts)
-        assertEquals(listOf(phone.address), rig.dialled.toList())
+        assertTrue("one dial, of the new phone", rig.dialled.toList() == listOf(phone.address))
     }
 
     @Test

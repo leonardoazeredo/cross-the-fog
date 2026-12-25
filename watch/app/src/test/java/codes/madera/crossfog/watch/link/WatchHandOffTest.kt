@@ -521,7 +521,7 @@ class WatchHandOffTest {
             lose()
             gate.open()
             rig.awaitIdle()
-            assertEquals(listOf(phone.address), rig.stored.toList())
+            assertTrue("the address is stored once", rig.stored.toList() == listOf(phone.address))
         }
 
     @Test
