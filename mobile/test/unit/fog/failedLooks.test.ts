@@ -21,9 +21,9 @@ interface Phone {
   store: FogStore;
 }
 
-function phone(files?: Map<string, Uint8Array>): Phone {
+function phone(files?: Map<string, Uint8Array>, from = "2026-10-01T09:00:00.000Z"): Phone {
   const fs = createMemoryFileStore({ sources, ...(files && { files: new Map(files) }) });
-  let clock = Date.parse("2026-10-01T09:00:00.000Z");
+  let clock = Date.parse(from);
   const store = createFogStore(fs, {
     sha256Hex: async (b) => sha(b),
     now: () => (clock += 1000),
@@ -586,9 +586,172 @@ describe("a start at which a file cannot be deleted", () => {
       await save(p, "a");
       await stage(p, "b");
       harm(p);
+      vi.mocked(console.warn).mockClear();
       expect(await p.store.recover()).toEqual({ discardedPending: told });
       expect(names(p)).toEqual([...left].sort());
+      expect(lines()).toEqual(
+        told ? [] : [["crossfog: fog store dropped an import after a Clear that was cut short"]],
+      );
     }
+  });
+});
+
+describe("the pointer that a Clear cut short has left", () => {
+  const locked = new Set<string>();
+  beforeEach(() => locked.clear());
+
+  /** The app before its clean-up. What is in `locked` cannot be deleted. */
+  function nextStart(before: Phone): Phone {
+    const p = phone(before.fs.files, "2026-10-02T09:00:00.000Z");
+    const { remove } = p.fs;
+    p.fs.remove = async (name) => {
+      if (locked.has(name)) throw new Error("locked");
+      return remove(name);
+    };
+    return p;
+  }
+  async function afterCutClear(setUp: (p: Phone) => Promise<unknown> = async () => undefined) {
+    const before = phone();
+    await save(before, "a");
+    await setUp(before);
+    before.fs.files.delete(zip("a"));
+    return nextStart(before);
+  }
+  const withOrphan = async (p: Phone) => void p.fs.files.set(orphan, new Uint8Array([0]));
+
+  it.each<[string, string, ((p: Phone) => Promise<unknown>) | undefined]>([
+    ["a zip that nothing names", orphan, withOrphan],
+    ["the pointer itself", "current-000001.json", undefined],
+    ["the zip of an import", zip("b"), (p) => stage(p, "b")],
+    [
+      "a zip beside a second pointer like it",
+      orphan,
+      async (p) => {
+        await withOrphan(p);
+        addOlderPointer(p);
+        p.fs.files.delete(zip("old"));
+      },
+    ],
+  ])("is no saved copy while %s cannot be deleted, and goes with it", async (_w, stuck, setUp) => {
+    let p = await afterCutClear(setUp);
+    const before = names(p);
+    locked.add(stuck);
+    for (let start = 0; start < 3; start++) {
+      p = nextStart(p);
+      await p.store.recover();
+      expect(await p.store.current()).toBeNull();
+      expect(names(p)).toEqual(before);
+    }
+    locked.clear();
+    p = nextStart(p);
+    await p.store.recover();
+    expect(names(p)).toEqual([]);
+  });
+
+  it("is no saved copy either while pending.json cannot be read", async () => {
+    const p = await afterCutClear((q) => stage(q, "b"));
+    const { readText } = p.fs;
+    p.fs.readText = async (name) => (name === "pending.json" ? null : readText(name));
+    await p.store.recover();
+    expect(await p.store.current()).toBeNull();
+    expect(names(p)).toEqual([zip("b"), "current-000001.json", "pending.json"].sort());
+  });
+
+  it("is still no answer when it is damaged, or a damaged one is above it", async () => {
+    for (const damaged of ["current-000001.json", "current-000002.json"]) {
+      const p = await afterCutClear();
+      p.fs.files.set(damaged, new Uint8Array([123]));
+      locked.add("current-000001.json").add("current-000002.json");
+      await p.store.recover();
+      await expect(p.store.current()).rejects.toThrow("the saved fog could not be read");
+    }
+  });
+
+  it("is looked at anew by a second clean-up in the same run, which finds what the next start would", async () => {
+    const p = await afterCutClear(withOrphan);
+    locked.add(orphan);
+    await p.store.recover();
+    expect(await p.store.current()).toBeNull();
+    // The cleared file, picked again: the pointer names a zip that is there.
+    await stage(p, "a");
+    expect(await p.store.recover()).toEqual({ discardedPending: true });
+    expect((await p.store.current())?.name).toBe("a.zip");
+    expect(await afterRestart(p)).toBe("a");
+  });
+
+  describe.each<[string, (p: Phone) => Promise<unknown>]>([
+    ["went at the start", (p) => p.store.recover()],
+    [
+      "went with the next Clear",
+      async (p) => {
+        await withOrphan(p);
+        locked.add(orphan);
+        await p.store.recover();
+        locked.clear();
+        await p.store.clear();
+      },
+    ],
+    [
+      "stays",
+      async (p) => {
+        await withOrphan(p);
+        locked.add(orphan);
+        await p.store.recover();
+      },
+    ],
+  ])("and that %s", (_w, start) => {
+    it.each<[string, Name, (p: Phone) => Promise<unknown>]>([
+      ["another file", "old", async () => undefined],
+      ["the same file", "a", async () => undefined],
+      ["and a second clean-up in the same run", "old", (p) => p.store.recover()],
+      [
+        "and a second clean-up whose list is empty",
+        "old",
+        async (p) => {
+          const { list } = p.fs;
+          p.fs.list = async () => [];
+          await p.store.recover();
+          p.fs.list = list;
+        },
+      ],
+      [
+        "and a second clean-up whose list throws",
+        "old",
+        async (p) => {
+          const { list } = p.fs;
+          p.fs.list = async () => Promise.reject(new TypeError("path detail"));
+          await p.store.recover();
+          p.fs.list = list;
+        },
+      ],
+    ])(
+      "is not taken for an import that is kept after it, which stays saved when a later one is dropped (%s)",
+      async (_f, name, then) => {
+        const p = await afterCutClear();
+        await start(p);
+        // Refused at its last step by the zip that cannot be deleted: the pointer is written by then.
+        await save(p, name).catch(() => undefined);
+        await then(p);
+        expect((await p.store.current())?.name).toBe(`${name}.zip`);
+        await stage(p, "b");
+        await p.store.discardPending().catch(() => undefined);
+        expect((await p.store.current())?.name).toBe(`${name}.zip`);
+        // With the old pointer gone the new one has its name.
+        const left = locked.has(orphan) ? [orphan, "current-000002.json"] : ["current-000001.json"];
+        expect(names(p)).toEqual([zip(name), ...left].sort());
+        expect(await afterRestart(p)).toBe(name);
+      },
+    );
+
+    it("does not name the cleared file again when that is imported again and dropped", async () => {
+      const p = await afterCutClear();
+      await start(p);
+      await stage(p, "a");
+      await p.store.discardPending().catch(() => undefined);
+      expect(names(p)).not.toContain(zip("a"));
+      expect(await p.store.current()).toBeNull();
+      expect(await afterRestart(p)).toBeNull();
+    });
   });
 });
 

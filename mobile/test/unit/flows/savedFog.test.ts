@@ -596,6 +596,8 @@ describe("a start", () => {
   const files = (p: Phone) => [...p.fs.files.keys()].sort();
   const lines = () => warn.mock.calls.map((call: unknown[]) => call.join(" "));
   const savedOnly = [`${sha(A)}.zip`, "current-000001.json"];
+  const stuckZip = `${sha(B)}.zip`;
+  const DROPPED_UNTOLD = "crossfog: fog store dropped an import after a Clear that was cut short";
 
   const again = (p: Phone) => phone(null, new Map(p.fs.files));
   function refuseDelete(p: Phone, name: string): void {
@@ -843,6 +845,7 @@ describe("a start", () => {
   it("does not speak of the saved fog after a Clear that was cut short beside a staged import", async () => {
     const before = await killedInAnImport("a");
     const outcomes: (string | null)[] = [];
+    const logged: string[][] = [];
     for (let kill = 1; ; kill++) {
       const fs = createMemoryFileStore({ files: new Map(before.fs.files), crashAtMutation: kill });
       const store = createFogStore(fs, { sha256Hex: async (b) => sha(b), now: () => 0 });
@@ -851,13 +854,126 @@ describe("a start", () => {
         () => false,
       );
       const p = await phone(null, fs.files);
+      warn.mockClear();
       await p.c.start();
       const shows = await settlePage(p);
       expect(p.said, `killed at ${kill}`).toEqual(shows ? [SAID.importFailed] : []);
       outcomes.push(shows);
+      logged.push(lines());
       if (done) break;
     }
     expect(outcomes).toEqual([sha(A), null, null, null, null]);
+    const told = ["crossfog: controller dropped an import that was not finished"];
+    expect(logged).toEqual([told, [DROPPED_UNTOLD], [DROPPED_UNTOLD], [], []]);
+  });
+
+  it("logs a line, and says nothing, when it drops an import that was made after a Clear that failed", async () => {
+    let p = await started("a");
+    refuseDelete(p, "current-000001.json");
+    await expect(p.c.onWebMessage({ v: 1, type: "clearSavedFog" }, p.load.now)).rejects.toThrow();
+    await pick(p);
+    expect(files(p)).toEqual([`${sha(B)}.zip`, "current-000001.json", PENDING]);
+    for (const logged of [[DROPPED_UNTOLD], []]) {
+      p = await again(p);
+      await p.c.start();
+      expect(await settlePage(p)).toBeNull();
+      expect(p.said).toEqual([]);
+      expect(lines()).toEqual(logged);
+      expect(files(p)).toEqual([]);
+      warn.mockClear();
+    }
+  });
+
+  describe.each<[string, () => Promise<Phone>]>([
+    [
+      "a Clear that the zip of a refused import has stopped",
+      async () => {
+        const p = await started("a");
+        refuseDelete(p, stuckZip);
+        await pick(p);
+        await p.c.onWebMessage({ v: 1, type: "ready" }, p.load.now);
+        await p.c.onWebMessage(
+          { v: 1, type: "loaded", fingerprint: sha(B), ok: false, reason: "noTiles" },
+          p.load.now,
+        );
+        await expect(
+          p.c.onWebMessage({ v: 1, type: "clearSavedFog" }, p.load.now),
+        ).rejects.toThrow();
+        expect(files(p)).toEqual([stuckZip, "current-000001.json"]);
+        return p;
+      },
+    ],
+    [
+      "a Clear that was cut short beside a staged import",
+      async () => {
+        const p = await killedInAnImport("a");
+        p.fs.files.delete(`${sha(A)}.zip`);
+        return p;
+      },
+    ],
+  ])("after %s", (_w, cut) => {
+    /** The next start, at which the zip that stopped the Clear cannot be deleted either. */
+    async function nextStart(p: Phone): Promise<Phone> {
+      const next = await again(p);
+      refuseDelete(next, stuckZip);
+      await next.c.start();
+      return next;
+    }
+
+    it("the phone has no saved fog at any start while a zip cannot be deleted, and is empty when it can", async () => {
+      const restored = await withoutFog();
+      let p = await cut();
+      const left = files(p);
+      for (let start = 1; start <= 3; start++) {
+        p = await nextStart(p);
+        expect(await settlePage(p), `start ${start}`).toBeNull();
+        expect(p.sent).toContainEqual({ v: 1, type: "none" });
+        await backup(p);
+        expect(p.said).toEqual([SAID.backupSaved]);
+        expect(await fogIn(p.backupPath)).toBeNull();
+        expect(files(p)).toEqual(left);
+
+        const restoring = await nextStart(p);
+        restoring.restoring.file = restored;
+        await settlePage(restoring);
+        await restore(restoring);
+        expect(restoring.said).toEqual([SAID.restoredNoFog]);
+
+        // The file whose zip is stuck, and another one.
+        for (const file of [B, new Uint8Array([7, 8])]) {
+          const importing = await nextStart(p);
+          await settlePage(importing);
+          importing.db.sources[bSrc] = file;
+          await share(importing);
+          expect(await settlePage(importing)).toBe(sha(file));
+          expect(importing.asked).toEqual([]);
+          await backup(importing);
+          expect(importing.said).toEqual([SAID.backupSaved]);
+          expect(await fogIn(importing.backupPath)).toEqual({ name: "b.zip", bytes: file });
+          expect(await settlePage(await nextStart(importing))).toBe(sha(file));
+        }
+        // Not the first: its backup is restored at each start.
+        for (const db of open.splice(1)) db.cleanup();
+      }
+      const free = await again(p);
+      await free.c.start();
+      expect(await settlePage(free)).toBeNull();
+      expect(files(free)).toEqual([]);
+      expect(free.said).toEqual([]);
+      expectNoDetailLogged();
+    });
+
+    it("a restore of the very fog that was cleared brings it back for good", async () => {
+      const source = await started("a");
+      await backup(source);
+      const p = await nextStart(await cut());
+      await settlePage(p);
+      p.restoring.file = source.backupPath;
+      await restore(p);
+      expect(p.said).toEqual([SAID.restored]);
+      expect(await settlePage(p)).toBe(sha(A));
+      expect(await settlePage(await nextStart(p))).toBe(sha(A));
+    });
   });
 
   it("logs a line when it tells of an import that an earlier start could not see", async () => {
