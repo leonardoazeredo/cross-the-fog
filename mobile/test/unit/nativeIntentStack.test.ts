@@ -286,15 +286,16 @@ describe("mounted by React", () => {
     "two links, at once or some turns apart, in the app that %s launched",
     async (start) => {
       const app = startApp(bundle);
-      const root = app.mount(start);
-      expect(await root.settled()).toEqual(start === null ? ["index"] : [opened(start)[1]]);
       for (const first of THREE)
         for (const second of THREE)
           for (const apart of [0, 1, 3]) {
+            const root = app.mount(start);
+            expect(await root.settled()).toEqual(start === null ? ["index"] : [opened(start)[1]]);
             app.open(first);
             await turns(apart);
             app.open(second);
             expect(await root.settled(), `${first} ${second} ${apart}`).toEqual(opened(second));
+            root.end();
           }
     },
   );
@@ -337,7 +338,8 @@ describe("mounted by React", () => {
         await first.settled();
         if (end === "before the second mounts") first.end();
         const second = app.mount();
-        await turns(2);
+        // By then the new root holds the links and shows nothing yet.
+        await turns(5);
         if (end === "while it mounts") first.end();
         expect(await second.settled()).toEqual(["index"]);
         if (end === "once it is there") first.end();

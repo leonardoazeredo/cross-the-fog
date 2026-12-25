@@ -60,6 +60,7 @@ export async function bundleApp(): Promise<string> {
       "process.env.EXPO_OS": '"android"',
       __DEV__: "false",
       requestAnimationFrame: "setImmediate",
+      cancelAnimationFrame: "clearImmediate",
       // Turns alone move everything on. React holds the first screen back for 300 ms.
       setTimeout: "setImmediate",
       clearTimeout: "clearImmediate",
