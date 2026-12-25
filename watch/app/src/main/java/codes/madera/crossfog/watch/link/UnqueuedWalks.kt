@@ -95,7 +95,7 @@ internal class UnqueuedWalks(
         change { walks ->
             val walk = walks.remove(fileName) ?: return@change false
             val noted = walk.noted
-            if (noted != null && noted.fileName != fileName) {
+            if (noted != null && noted.fileName != fileName && mayHold(noted)) {
                 val moved = walk.copy(fileName = noted.fileName, sha256 = noted.sha256, noted = null)
                 walks.putIfAbsent(noted.fileName, moved)
             }
@@ -189,6 +189,10 @@ internal class UnqueuedWalks(
         walks[fileName] = walk.copy(sha256 = ahead?.sha256 ?: walk.sha256, noted = rename)
         true
     }
+
+    // A failure to look counts as there: an entry too many is given up by a retry, a dropped one is never sent.
+    private fun mayHold(noted: NotedRename): Boolean =
+        runCatching { bytesOf(noted.fileName, noted.sha256) != null }.getOrDefault(true)
 
     /** The noted file's bytes if it is there with that hash. A failure to look is logged and reads as not. */
     private fun bytesOf(noted: NotedRename): ByteArray? {

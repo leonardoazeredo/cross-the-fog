@@ -459,12 +459,39 @@ class UnqueuedWalksTest {
     }
 
     @Test
+    fun deletingTheFileOfARenameThatWroteNothingLeavesNoWalkCounted() {
+        val walks = waitingWalk()
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { walks.renaming("a.gpx", "b.gpx", "new title".toByteArray(), write = { error("no room") }) {} }
+        }
+        val old = File(gpxDir, "a.gpx")
+        runBlocking { walks.deleting(old) { old.delete() } }
+        assertEquals(WaitingWalks(0), walks.waiting { outbox() })
+    }
+
+    @Test
+    fun aNotedFileThatCannotBeLookedAtKeepsTheWalk() {
+        waitingWalk()
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                walks().renaming("a.gpx", "b.gpx", "new title".toByteArray(), write = {
+                    save("b.gpx", "new title")
+                    error("killed")
+                }) {}
+            }
+        }
+        val old = File(gpxDir, "a.gpx")
+        runBlocking { walks(read = { throw IOException("cannot look") }).deleting(old) { old.delete() } }
+        assertSends(walks(), "new title")
+    }
+
+    @Test
     fun deletingAFileNeverReplacesTheWalkThatHasTheNotedName() {
         val walks = waitingWalk()
         assertThrows(IllegalStateException::class.java) {
             runBlocking { walks.renaming("a.gpx", "b.gpx", "new title".toByteArray(), write = { error("no room") }) {} }
         }
-        walks.put(walk("b.gpx", save("b.gpx", "a later walk"), ID_B))
+        walks.put(walk("b.gpx", save("b.gpx", "new title"), ID_B))
         val old = File(gpxDir, "a.gpx")
         runBlocking { walks.deleting(old) { old.delete() } }
         val box = outbox()
