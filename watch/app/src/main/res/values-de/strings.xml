@@ -604,7 +604,6 @@
     <string name="gpx_bike_recordings_will_appear_here">"Hier erscheinen Radaufzeichnungen."</string>
     <string name="gpx_brouter_loop_title">"BRouter-Rundtour %1$s %2$s"</string>
     <string name="gpx_brouter_route_title">"BRouter-Route %1$s"</string>
-    <string name="gpx_brouter_unavailable">"BRouter nicht verfügbar"</string>
     <string name="gpx_change_end">"Ende ändern"</string>
     <string name="gpx_change_start">"Start ändern"</string>
     <string name="gpx_check_loop_data_save_it_or_try_another">"Rundtour prüfen, speichern oder eine andere suchen."</string>

@@ -107,10 +107,7 @@ internal object AtomicStreamWriter {
             runCatching { partFile.delete() }
             existingLen = 0L
         } else if (partFile.exists() && existingLen > startOffset) {
-            safeLogWarn(
-                TAG,
-                "Truncating partial $safeName from $existingLen to resumeOffset=$startOffset before append",
-            )
+            options.disk.log("event=partial_truncate from=$existingLen to=$startOffset")
             RandomAccessFile(partFile, "rw").use { raf ->
                 raf.setLength(startOffset)
             }
@@ -208,19 +205,14 @@ internal object AtomicStreamWriter {
                 "$timingFields flushMs=$flushDurationMs fsyncMs=$fsyncDurationMs " +
                     "commitDurationMs=$promotionDurationMs"
             val diagnosticContext = options.diagnosticContext?.let { "$it " }.orEmpty()
-            val logMessage =
-                "Disk write $safeName: written=${writtenSincePart}B durationMs=$writeDurationMs " +
-                    "outputThroughputMiBps=${String.format(Locale.US, "%.2f", writeThroughputMiBps)} " +
-                    "fsync=${options.fsync} " +
-                    timingSummary
-            val telemetryMessage =
+            val message =
                 "event=atomic_output_complete $diagnosticContext" +
-                    "file=$safeName written=${writtenSincePart}B " +
+                    "written=${writtenSincePart}B " +
                     "durationMs=$writeDurationMs " +
                     "outputThroughputMiBps=${String.format(Locale.US, "%.2f", writeThroughputMiBps)} " +
                     "$timingSummary fsync=${options.fsync}"
-            safeLogDebug(TAG, logMessage)
-            if (captureTiming) DebugTelemetry.log(TAG, telemetryMessage)
+            safeLogDebug(TAG, message)
+            if (captureTiming) DebugTelemetry.log(TAG, message)
 
             return WriteResult(
                 bytesCopied = bytesCopied,

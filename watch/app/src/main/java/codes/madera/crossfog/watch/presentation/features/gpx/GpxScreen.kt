@@ -180,7 +180,6 @@ fun GpxScreen(
     var renameError by remember { mutableStateOf<String?>(null) }
     var guidanceMessageTitle by remember { mutableStateOf<String?>(null) }
     var guidanceMessageBody by remember { mutableStateOf<String?>(null) }
-    var navigateAfterGuidanceMessage by remember { mutableStateOf(false) }
     var guidanceStartingPath by remember { mutableStateOf<String?>(null) }
     val listMode = GpxListMode.fromStoredPage(lastVisitedGpxListPage)
     val showActivities = listMode != GpxListMode.TRACKS
@@ -399,10 +398,10 @@ fun GpxScreen(
 
     fun startGuidance(gpxFile: GpxFileState) {
         if (guidanceStartingPath != null) {
+            val sameGpx = guidanceStartingPath == gpxFile.path
             DebugTelemetry.log(
                 "TurnByTurnStart",
-                "event=tap_ignored reason=already_starting activeFile=${guidanceStartingPath?.telemetryToken() ?: "na"} " +
-                    "requestedFile=${gpxFile.path.telemetryToken()}",
+                "event=tap_ignored reason=already_starting sameGpx=$sameGpx",
             )
             return
         }
@@ -410,8 +409,7 @@ fun GpxScreen(
         guidanceStartingPath = gpxFile.path
         DebugTelemetry.log(
             "TurnByTurnStart",
-            "event=tap file=${gpxFile.path.telemetryToken()} title=${gpxFile.displayTitle.telemetryToken()} " +
-                "autoStartRecording=$autoStartRecordingWithGuidance recordingActiveOrSaving=$recordingActiveOrSaving",
+            "event=tap autoStartRecording=$autoStartRecordingWithGuidance recordingActiveOrSaving=$recordingActiveOrSaving",
         )
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         gpxViewModel.startTurnByTurnGuidance(gpxFile.path) { result ->
@@ -424,30 +422,22 @@ fun GpxScreen(
                 }
                 DebugTelemetry.log(
                     "TurnByTurnStart",
-                    "event=tap_complete success=${result.isSuccess} elapsedMs=$elapsedMs file=${gpxFile.path.telemetryToken()}",
+                    "event=tap_complete success=${result.isSuccess} elapsedMs=$elapsedMs",
                 )
                 result
-                    .onSuccess { startResult ->
+                    .onSuccess {
                         if (autoStartRecordingWithGuidance && !recordingActiveOrSaving) {
                             onStartRecording()
                         }
-                        val warning = startResult.warningMessage
-                        if (warning != null) {
-                            guidanceMessageTitle = resources.getString(R.string.gpx_brouter_unavailable)
-                            guidanceMessageBody = warning
-                            navigateAfterGuidanceMessage = true
-                        } else {
-                            navController.navigate(WatchRoutes.NAVIGATE) {
-                                launchSingleTop = true
-                                restoreState = true
-                            }
+                        navController.navigate(WatchRoutes.NAVIGATE) {
+                            launchSingleTop = true
+                            restoreState = true
                         }
                     }.onFailure { error ->
                         guidanceMessageTitle = resources.getString(R.string.gpx_guidance_failed)
                         guidanceMessageBody =
                             error.routeToolFailureMessage(resources)?.takeIf { it.isNotBlank() }
                                 ?: resources.getString(R.string.gpx_the_gpx_could_not_be_started_for_guidance)
-                        navigateAfterGuidanceMessage = false
                     }
             }
         }
@@ -542,14 +532,6 @@ fun GpxScreen(
             onDismiss = {
                 guidanceMessageTitle = null
                 guidanceMessageBody = null
-                val shouldNavigate = navigateAfterGuidanceMessage
-                navigateAfterGuidanceMessage = false
-                if (shouldNavigate) {
-                    navController.navigate(WatchRoutes.NAVIGATE) {
-                        launchSingleTop = true
-                        restoreState = true
-                    }
-                }
             },
             lines = listOf(guidanceMessageBody.orEmpty()),
         )
@@ -902,11 +884,6 @@ internal fun activityDetailsMetrics(
 
 private const val GPX_HELP_PREFS = "gpx_screen_help_prefs"
 private const val GPX_HELP_SHOWN_KEY = "gpx_help_shown"
-
-private fun String.telemetryToken(): String =
-    substringAfterLast('/')
-        .replace(Regex("\\s+"), "_")
-        .take(100)
 
 @Suppress("CyclomaticComplexMethod", "FunctionNaming", "LongMethod", "LongParameterList")
 @Composable

@@ -649,7 +649,6 @@
     <string name="gpx_bike_recordings_will_appear_here">"Aquí aparecerán las grabaciones de bici."</string>
     <string name="gpx_brouter_loop_title">"Circular BRouter %1$s %2$s"</string>
     <string name="gpx_brouter_route_title">"Ruta BRouter %1$s"</string>
-    <string name="gpx_brouter_unavailable">"BRouter no disponible"</string>
     <string name="gpx_change_end">"Cambiar final"</string>
     <string name="gpx_change_start">"Cambiar inicio"</string>
     <string name="gpx_check_loop_data_save_it_or_try_another">"Revisa los datos de la circular, guárdala o prueba otra."</string>

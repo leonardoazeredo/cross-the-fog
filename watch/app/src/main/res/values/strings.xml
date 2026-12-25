@@ -616,7 +616,6 @@
     <string name="gpx_bike_recordings_will_appear_here">"Bike recordings will appear here."</string>
     <string name="gpx_brouter_loop_title">"BRouter loop %1$s %2$s"</string>
     <string name="gpx_brouter_route_title">"BRouter route %1$s"</string>
-    <string name="gpx_brouter_unavailable">"BRouter unavailable"</string>
     <string name="gpx_change_end">"Change end"</string>
     <string name="gpx_change_start">"Change start"</string>
     <string name="gpx_check_loop_data_save_it_or_try_another">"Check loop data, save it, or try another."</string>

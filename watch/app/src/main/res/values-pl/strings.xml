@@ -694,7 +694,6 @@
     <string name="gpx_bike_recordings_will_appear_here">"Tu pojawią się zapisy rowerowe."</string>
     <string name="gpx_brouter_loop_title">"Pętla BRouter %1$s %2$s"</string>
     <string name="gpx_brouter_route_title">"Trasa BRouter %1$s"</string>
-    <string name="gpx_brouter_unavailable">"BRouter niedostępny"</string>
     <string name="gpx_change_end">"Zmień koniec"</string>
     <string name="gpx_change_start">"Zmień początek"</string>
     <string name="gpx_check_loop_data_save_it_or_try_another">"Sprawdź dane pętli, zapisz ją lub spróbuj innej."</string>

@@ -45,17 +45,8 @@ import org.mapsforge.core.model.LatLong
 import java.io.File
 import kotlin.math.roundToInt
 
-data class GpxGuidanceStartResult(
-    val warningMessage: String? = null,
-)
-
-private fun String.telemetryToken(): String =
-    replace(Regex("\\s+"), "_")
-        .take(100)
-
 private data class GpxGuidanceBuildResult(
     val session: GpxGuidanceSession,
-    val warningMessage: String? = null,
     val guidanceMode: String = "exact_gpx",
 )
 
@@ -963,9 +954,10 @@ class GpxViewModel internal constructor(
                         file
                     }
                 }
+            val nowActive = path in newActive
             DebugTelemetry.log(
                 "GpxViewModel",
-                "event=toggle_active_optimistic path=${File(path).name.telemetryToken()} active=${path in newActive}",
+                "event=toggle_active_optimistic active=$nowActive activeCount=${newActive.size}",
             )
             gpxRepository.setActiveGpxFiles(newActive)
         }
@@ -982,19 +974,13 @@ class GpxViewModel internal constructor(
     @Suppress("LongMethod")
     fun startTurnByTurnGuidance(
         path: String,
-        onComplete: (Result<GpxGuidanceStartResult>) -> Unit,
+        onComplete: (Result<Unit>) -> Unit,
     ) {
         viewModelScope.launch {
             val buildStartElapsedMs = SystemClock.elapsedRealtime()
             DebugTelemetry.log(
                 "TurnByTurnStart",
-                "event=build_start file=${File(
-                    path,
-                ).name.telemetryToken()} activeSession=${_turnByTurnGuidanceSession.value?.trackId?.let {
-                    File(
-                        it,
-                    ).name.telemetryToken()
-                } ?: "none"}",
+                "event=build_start activeSession=${_turnByTurnGuidanceSession.value != null}",
             )
             val result =
                 withContext(Dispatchers.IO) {
@@ -1026,7 +1012,7 @@ class GpxViewModel internal constructor(
                         "event=build_success elapsedMs=${(SystemClock.elapsedRealtime() - buildStartElapsedMs).coerceAtLeast(
                             0L,
                         )} " +
-                            "file=${File(path).name.telemetryToken()} points=${session.trackPoints.size} " +
+                            "points=${session.trackPoints.size} " +
                             "instructions=${session.instructions.size} distanceMeters=${session.totalDistanceMeters.toInt()} " +
                             "guidanceMode=${buildResult.guidanceMode} geometry=original_gpx " +
                             "embeddedHints=${session.instructions.count {
@@ -1034,8 +1020,7 @@ class GpxViewModel internal constructor(
                             }} " +
                             "generatedTurns=${session.instructions.count {
                                 it.source == RouteInstructionSource.GPX_GEOMETRY
-                            }} " +
-                            "warning=${buildResult.warningMessage?.telemetryToken() ?: "none"}",
+                            }}",
                     )
                 }.onFailure { error ->
                     DebugTelemetry.log(
@@ -1043,13 +1028,10 @@ class GpxViewModel internal constructor(
                         "event=build_failure elapsedMs=${(SystemClock.elapsedRealtime() - buildStartElapsedMs).coerceAtLeast(
                             0L,
                         )} " +
-                            "file=${File(
-                                path,
-                            ).name.telemetryToken()} error=${error.javaClass.simpleName.telemetryToken()} " +
-                            "message=${error.localizedMessage?.telemetryToken() ?: "na"}",
+                            "error=${error.javaClass.simpleName}",
                     )
                 }
-            onComplete(result.map { GpxGuidanceStartResult(warningMessage = it.warningMessage) })
+            onComplete(result.map { })
         }
     }
 
