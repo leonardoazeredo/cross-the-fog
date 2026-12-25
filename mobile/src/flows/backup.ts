@@ -64,6 +64,12 @@ export function createBackupFlows(deps: BackupFlowsDeps): BackupFlows {
             case "restored":
               deps.alert(COPY.restoreDone);
               return true;
+            case "restoredFogStays":
+              deps.alert(COPY.restoreDoneFogStays);
+              return true;
+            case "restoredNoFog":
+              deps.alert(COPY.restoreDoneNoFog);
+              return true;
             case "fogNotReplaced":
               deps.alert(COPY.restoreFogNotReplaced);
               return true;

@@ -31,6 +31,7 @@ detekt = "1.23.8"
 benchmarkMacro = "1.5.0"
 uiAutomator = "2.4.0"
 healthServices = "1.1.0"
+zxing = "3.5.4"
 
 [libraries]
 androidx-health-services = { module = "androidx.health:health-services-client", version.ref = "healthServices" }
@@ -96,6 +97,9 @@ androidx-wear-ambient = { group = "androidx.wear", name = "wear", version.ref = 
 
 # Theme
 androidsvg = { module = "com.caverock:androidsvg", version.ref = "androidsvg" }
+
+# QR code of the pairing screen
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 # Ktor & Networking
 ktor-server-core = { group = "io.ktor", name = "ktor-server-core", version.ref = "ktor" }

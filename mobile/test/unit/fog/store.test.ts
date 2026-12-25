@@ -189,6 +189,10 @@ it("RF3: a crash during clear leaves the old copy or nothing, never a broken poi
     expect([...fs2.files.keys()].filter((n) => n.startsWith("current-"))).toHaveLength(
       cur === null ? 0 : 1,
     );
+    // a zip with no pointer would stay for good
+    expect([...fs2.files.keys()].filter((n) => n.endsWith(".zip"))).toHaveLength(
+      cur === null ? 0 : 1,
+    );
   }
 });
 
@@ -286,9 +290,13 @@ it("clear only removes pointer files, not other files in storage", async () => {
   expect(fs.files.has("current-000001.json")).toBe(false);
 });
 
-it.each(["current-000001.json", "current-000002.json"])(
-  "a clear that cannot remove %s leaves the newest copy saved",
-  async (stuck) => {
+it.each([
+  ["current-000001.json", "b.zip"],
+  // its zip went before it, as the user asked
+  ["current-000002.json", null],
+])(
+  "a clear that cannot remove %s does not fall back to the older copy (%s at the next start)",
+  async (stuck, saved) => {
     // An older pointer is left by a promote whose delete of it failed.
     const { remove, list } = fs;
     fs.remove = async (name) => {
@@ -307,6 +315,9 @@ it.each(["current-000001.json", "current-000002.json"])(
     await expect(store.clear()).rejects.toThrow("locked");
 
     expect((await store.current())?.sha256).toBe(sha(B));
+    const next = createFogStore(createMemoryFileStore({ files: new Map(fs.files) }), deps);
+    await next.recover();
+    expect((await next.current())?.name ?? null).toBe(saved);
   },
 );
 

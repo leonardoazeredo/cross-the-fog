@@ -65,7 +65,17 @@ describe("backup flows", () => {
   });
 
   it.each([
-    ["restored", true, COPY.restoreDone],
+    ["restored", true, "Restored: history, routes, fog and settings."],
+    [
+      "restoredFogStays",
+      true,
+      "Restored: history, routes and settings. This backup has no saved fog, so the fog on this phone stays.",
+    ],
+    [
+      "restoredNoFog",
+      true,
+      "Restored: history, routes and settings. This backup has no saved fog.",
+    ],
     ["wrongPassphrase", false, COPY.restoreWrongPassphrase],
     ["notABackup", false, COPY.restoreNotABackup],
     ["fogNotReplaced", true, COPY.restoreFogNotReplaced],

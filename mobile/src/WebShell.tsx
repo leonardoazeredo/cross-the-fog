@@ -77,7 +77,7 @@ function devAddActivity(flows: ComposedFlows, notify: (text: string) => void): (
 
 function buildController(
   webViewRef: React.RefObject<ShellWebView | null>,
-  setWebKey: (fn: (k: number) => number) => void,
+  setWebKey: (load: number) => void,
   initialLoadDone: React.RefObject<boolean>,
   setBusy: (on: boolean) => void,
   askPassphrase: (mode: PassphraseRequest["mode"]) => Promise<PassphraseAnswer | null>,
@@ -170,9 +170,9 @@ function buildController(
     guard,
     fs,
     send,
-    remount() {
+    remount(load) {
       initialLoadDone.current = false;
-      setWebKey((k) => k + 1);
+      setWebKey(load);
     },
     pickFile: Constants.expoConfig?.extra?.e2e === true ? pickE2eFixture : pickBackupFile,
     confirmReplace: (name) => alerts.confirm(COPY.replaceTitle(name), undefined, COPY.replace),
@@ -276,7 +276,8 @@ export function WebShell(): React.JSX.Element {
   const onWebMessage = createWebMessageHandler({
     send,
     abandonExport: (id) => exportFlow.abandon(id),
-    onMessage: controller.onWebMessage,
+    // The key of this render: a WebView that was replaced keeps its own, so what it posted last is not taken for the new page's.
+    onMessage: (msg) => controller.onWebMessage(msg, webKey),
   });
 
   const linkHandlers = createLinkHandlers({
@@ -313,10 +314,10 @@ export function WebShell(): React.JSX.Element {
         onOpenWindow={linkHandlers.onOpenWindow}
         onMessage={(event) => onWebMessage(event.nativeEvent)}
         onContentProcessDidTerminate={() => {
-          void controller.onProcessGone();
+          void controller.onProcessGone(webKey);
         }}
         onRenderProcessGone={() => {
-          void controller.onProcessGone();
+          void controller.onProcessGone(webKey);
         }}
         style={{ flex: 1, backgroundColor: PAGE_BG }}
       />

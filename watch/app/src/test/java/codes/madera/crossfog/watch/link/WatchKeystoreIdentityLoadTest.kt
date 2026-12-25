@@ -1,7 +1,9 @@
 package codes.madera.crossfog.watch.link
 
+import codes.madera.crossfog.link.Identity
 import codes.madera.crossfog.link.spkiHash
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -71,6 +73,31 @@ class WatchKeystoreIdentityLoadTest {
                 assertThrows(RuntimeException::class.java) { WatchKeystoreIdentity.replace() }
             }
         assertTrue("the stub that making a key meets on the JVM", "KeyGenParameterSpec" in e.message!!)
+    }
+
+    /** The four as a pairing gets them: one in the place of another compiles too. */
+    @Test
+    fun aPairingAsksForEachUnderItsOwnName() {
+        val keys = softwareKeys()
+        val key = keys.getKey("watch", "changeit".toCharArray())
+        val chain = keys.getCertificateChain("watch")
+        val identity = keystoreIdentity()
+
+        fun assertMakes(call: () -> Identity) {
+            val e = assertThrows(RuntimeException::class.java) { call() }
+            assertTrue("no key was made", "KeyGenParameterSpec" in e.message!!)
+        }
+        withKeystore({ key }, chain) {
+            assertTrue(identity.isPresent())
+            assertArrayEquals(key.encoded, identity.load().key.encoded)
+            assertArrayEquals(key.encoded, identity.make().key.encoded)
+            assertMakes(identity.replace)
+        }
+        withKeystore({ null }, chain) {
+            assertFalse(identity.isPresent())
+            assertThrows(IllegalStateException::class.java) { identity.load() }
+            assertMakes(identity.make)
+        }
     }
 
     @Test
