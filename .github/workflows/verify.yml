@@ -49,14 +49,62 @@ jobs:
 
       - run: pnpm verify
 
-      # TRIAL, to be reverted: the parts that the failure of link's test hid.
-      - name: TRIAL watch tests
+      # TRIAL, to be reverted: what failed, then the same failure forced, without and with the fix.
+      - name: TRIAL what failed
         if: ${{ !cancelled() }}
-        working-directory: watch
-        run: ./gradlew :app:testDebugUnitTest :link:test --continue
-      - name: TRIAL web build and knip
+        working-directory: ${{ github.workspace }}
+        run: |
+          cat > "$RUNNER_TEMP/failures.py" <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for f in glob.glob("link/build/test-results/test/TEST-*.xml"):
+              for case in ET.parse(f).getroot().iter("testcase"):
+                  for bad in list(case.findall("failure")) + list(case.findall("error")):
+                      print(case.get("name"), case.get("time"), "s:", (bad.get("message") or "").split("\n")[0][:200])
+                      print("\n".join((bad.text or "").split("\n")[1:9]))
+          PY
+          python3 -I "$RUNNER_TEMP/failures.py"
+
+      - name: TRIAL the failure forced, without and with the fix
         if: ${{ !cancelled() }}
-        run: pnpm build:web && pnpm knip
+        working-directory: ${{ github.workspace }}
+        run: |
+          cat > "$RUNNER_TEMP/slow.py" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path("link/src/test/kotlin/codes/madera/crossfog/link/SessionDriverTest.kt")
+          s = p.read_text()
+          old, new = ("p.watch.onLog = { failed.countDown() }", "p.watch.onLog = { failed.countDown(); Thread.sleep(500) }") if sys.argv[1] == "before" else ("    var writes = -1\n", "    var writes = -1\n    p.watch.onLog = { Thread.sleep(500) }\n")
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          PY
+          cat > "$RUNNER_TEMP/fix.py" <<'PY'
+          import pathlib
+
+          p = pathlib.Path("link/src/test/kotlin/codes/madera/crossfog/link/SessionDriverTest.kt")
+          s = p.read_text()
+
+          def swap(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+
+          swap("    val failed = CountDownLatch(1)\n    var writes = -1\n", "    var writes = -1\n")
+          swap('    p.watch.input.before = { if (hold) failed.within("the failed send") }\n    p.watch.onLog = { failed.countDown() }\n',
+               '''    // The driver logs a failed send before it records it, so a log line would let the reader on too early. The writer ends only after.
+              p.watch.input.before = { if (hold) eventually("the failed send") { p.watch.output.thread?.isAlive == false } }
+          ''')
+          p.write_text(s)
+          PY
+          link() { (cd watch && ./gradlew :link:test --rerun -q --tests "$1" > /dev/null 2>&1); }
+          file=link/src/test/kotlin/codes/madera/crossfog/link/SessionDriverTest.kt
+          python3 -I "$RUNNER_TEMP/slow.py" before
+          if link '*aWriteAfterASendFailedThrows'; then echo "without the fix: passed"; else echo "without the fix: failed"; python3 -I "$RUNNER_TEMP/failures.py"; fi
+          git checkout -q "$file"
+          python3 -I "$RUNNER_TEMP/fix.py"
+          python3 -I "$RUNNER_TEMP/slow.py" after
+          for round in 1 2 3; do
+            if link '*SessionDriverTest'; then echo "with the fix, round $round: passed"; else echo "with the fix, round $round: failed"; python3 -I "$RUNNER_TEMP/failures.py"; fi
+          done
+          git checkout -q "$file"
 
       # Gradle prints no totals, and a test task with nothing to run passes. Numbers only. Both Gradle builds
       # write link's results to one folder, so those are the watch build's run.
@@ -84,25 +132,3 @@ jobs:
           count link link/build/test-results/test
           count watch watch/app/build/test-results/testDebugUnitTest
           exit "$status"
-
-      - name: TRIAL what failed, and link's driver tests again and again
-        if: ${{ !cancelled() }}
-        working-directory: watch
-        run: |
-          cat > "$RUNNER_TEMP/failures.py" <<'PY'
-          import glob, sys, xml.etree.ElementTree as ET
-          for f in glob.glob(sys.argv[1] + "/TEST-*.xml"):
-              for case in ET.parse(f).getroot().iter("testcase"):
-                  for bad in list(case.findall("failure")) + list(case.findall("error")):
-                      print(case.get("classname").split(".")[-1], case.get("name"), case.get("time"), "s:", (bad.get("message") or "").split("\n")[0][:200])
-          PY
-          results=../link/build/test-results/test
-          echo "first runs:"; python3 "$RUNNER_TEMP/failures.py" "$results"
-          ls "$HOME/.gradle/jdks" || true
-          for round in $(seq 1 15); do
-            if ./gradlew :link:test --tests '*SessionDriverTest' --rerun -q > /dev/null 2>&1; then
-              echo "round $round: passed"
-            else
-              echo "round $round: failed"; python3 "$RUNNER_TEMP/failures.py" "$results"
-            fi
-          done
