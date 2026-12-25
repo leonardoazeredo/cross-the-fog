@@ -167,6 +167,7 @@ export async function newProcess(from: string, files: Files) {
 
 /** What one process of the app does, on the phone that it finds. */
 export interface Act {
+  /** Two acts that differ in more than their files have two names. */
   name: string;
   files: Files;
   run(from: string, plan: Plan): Promise<Run>;
@@ -189,7 +190,7 @@ export const restore = (
   files: Files,
   before: "in the test" | "went well" | "did not open" = "went well",
 ): Act => ({
-  name: `restore of ${of}`,
+  name: `restore of ${of}${before === "went well" ? "" : `, the start before it ${before}`}`,
   files,
   async run(from, plan) {
     const app = await newProcess(from, files);
@@ -207,9 +208,10 @@ const costOf = (call: string, fault: Fault, faults: number) =>
   fault === "throws" && call.startsWith("look") ? faults : 1;
 
 /**
- * Runs `act` with every plan that `budget` pays for, out of `faults` in all, with two exceptions. A further fault is only tried where the ones
- * before it have led to something new: with the same phone, the same calls to come and the same end it would do what it
- * does without them. And a look that is made twice in a row is not wrong both times: the code can ask no more of it.
+ * Runs `act` with every plan that `budget` pays for, out of `faults` in all, with two exceptions. A further fault is only
+ * tried where the ones before it have led to something new: with the same phone, the same calls to come and the same end
+ * it would do what it does without them. And a look that is made twice in a row is not wrong both times: the code can ask
+ * no more of it.
  */
 async function everyPlan(
   act: (plan: Plan) => Promise<Run>,
@@ -319,7 +321,7 @@ export async function everythingThatCanGoWrong(test: Case): Promise<Tally> {
   };
 
   async function left(act: Act, from: string, budget: number): Promise<Map<string, Left>> {
-    const id = JSON.stringify([act.name, act.files, from]);
+    const id = JSON.stringify([act.name, act.files, from, test.faults]);
     const known = leftByAct.get(id);
     if (known && known.budget >= budget) return known.left;
     const phones = new Map<string, Left>();
@@ -423,8 +425,9 @@ function problems({ before, later }: Case, end: Healthy, how: string): string[] 
   }
   // A restored file that no check answered for makes room when the next restore fails, and the owner is told.
   if (restores.length > 1 && end.notice === "olderHistoryIsBack") allowed.add(mine ?? "made");
-  // Known limit: a stand-in that could not be told that it is one.
-  if (how.includes(`throws at write ${LIVE_DB}`) && whole("old")) allowed.add("made");
+  // Known limit: a stand-in that could not be told that it is one, twice.
+  const failedWrites = how.split(`throws at write ${LIVE_DB}`).length - 1;
+  if (failedWrites > 1 && whole("old")) allowed.add("made");
   if (!live || (live.part && mineOpens) || !allowed.has(live.of)) {
     const said = restores.map((of) => `${of} ${told[of]}`).join(", ");
     found.push(`told ${said}, and ${live?.part ? "a part of " : ""}${live?.of} is live`);
