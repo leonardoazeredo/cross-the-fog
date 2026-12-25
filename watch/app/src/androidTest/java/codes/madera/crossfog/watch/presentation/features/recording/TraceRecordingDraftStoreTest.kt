@@ -133,7 +133,7 @@ class TraceRecordingDraftStoreTest {
             assertTrue(File(draftDir, "current.json").exists())
         }
 
-    // The real directory sync and a rename over an existing file, which only a device has.
+    // The real directory sync, which only a device has.
     @Test
     fun aSecondSaveReplacesTheDraftAndLeavesNoTemporaryFile() =
         runBlocking {

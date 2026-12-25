@@ -91,7 +91,8 @@ class TraceRecordingDraftStoreTest {
 
             current.delete()
             store.keep(3.0)
-            assertEquals(3.0, store().load()!!.distanceMeters, 0.0)
+            store.keep(4.0)
+            assertEquals(4.0, store().load()!!.distanceMeters, 0.0)
             assertEquals(listOf("current.json"), files())
         }
 
