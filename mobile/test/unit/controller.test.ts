@@ -129,7 +129,7 @@ function createHarness(
     exitApp: () => {
       exited.value = true;
     },
-    releaseSource: (uri) => {
+    releaseSource: ({ uri }) => {
       released.push(uri);
       return opts.releaseFails
         ? Promise.reject(new Error(`cannot delete ${uri} under /data/user/0`))

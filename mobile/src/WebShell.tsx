@@ -94,10 +94,6 @@ function buildController(
   const fs = createExpoFileStore(fogDir);
   const store = createFogStore(fs, { sha256Hex, now: Date.now });
   const guard = createReloadGuard(fs);
-  const releaseSource = makeReleaseSource({
-    cache: Paths.cache.uri,
-    inbox: `${Paths.document.uri}Inbox/`,
-  });
   // A message sent while the page is not loaded is lost; the page asks again through `ready`.
   const send = createSend({
     post: (raw) => webViewRef.current?.postMessage(raw),
@@ -189,7 +185,7 @@ function buildController(
       router.navigate("/pair");
     },
     exitApp: BackHandler.exitApp,
-    releaseSource,
+    releaseSource: makeReleaseSource(Platform.OS),
     setBusy,
     now: Date.now,
     chunkBytes: CHUNK_BYTES,
