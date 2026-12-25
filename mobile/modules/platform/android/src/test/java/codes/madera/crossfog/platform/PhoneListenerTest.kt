@@ -51,7 +51,7 @@ class PhoneListenerTest {
   }
 
   private fun watch(stores: WatchStores = this.stores, vanishAt: Long = Long.MAX_VALUE) =
-    WatchEnd(phone, stores, vanishAt = vanishAt).also(opened::add)
+    WatchEnd(phone.connect(), stores, vanishAt = vanishAt).also(opened::add)
 
   /** A watch whose session is ready on the phone, which can come after the watch's own ready. */
   private fun readyWatch(): WatchEnd {
@@ -75,16 +75,7 @@ class PhoneListenerTest {
   private fun walk(id: String) = ActivityOffer(id, null, "1", "<gpx/>")
 
   /** Holds the next session at the moment it is about to be ready; returns what says that it is there and what lets it go. */
-  private fun holdNextReady(): Pair<CountDownLatch, CountDownLatch> {
-    val there = CountDownLatch(1)
-    val go = gate()
-    phone.beforeReady = {
-      phone.beforeReady = {}
-      there.countDown()
-      go.within("the turn of the held session")
-    }
-    return there to go
-  }
+  private fun holdNextReady() = held.holdNext("the turn of the held session") { phone.beforeReady = it }
 
   /** Holds the next [count] loads of the key. */
   private fun holdNextLoads(count: Int): Pair<CountDownLatch, CountDownLatch> {
@@ -275,7 +266,7 @@ class PhoneListenerTest {
     phone.start()
     readyWatch()
     silentHost()
-    val stranger = WatchEnd(phone, WatchStores(), PairingKeys.other).also(opened::add)
+    val stranger = WatchEnd(phone.connect(), WatchStores(), PairingKeys.other).also(opened::add)
     assertEquals(CloseReason.TLS_REFUSED, stranger.reason())
     assertServed()
     assertEquals(1L, phone.session(0).closed.count)
@@ -492,6 +483,126 @@ class PhoneListenerTest {
     assertEquals("the watch hears a close, not a cut", CloseReason.PEER_CLOSED, watch.reason())
     assertEquals(CloseReason.LOCAL, phone.session(0).reason())
     phone.awaitEnd()
+  }
+
+  /** The driver hears of a stop only after the chunk, and the chunk may hold a whole walk. */
+  @Test
+  fun aWalkInTheChunkTheSessionWorksThroughAtAStopIsNotStoredAndTheWatchKeepsIt() {
+    phone.start()
+    val (there, go) = held.holdNext("the store") { phone.beforeStore = it }
+    stores.walks += walk(WALK)
+    val watch = watch()
+    there.within("the walk at the phone")
+    phone.listener.stop()
+    go.countDown()
+    watch.reason()
+    phone.awaitEnd()
+    assertEquals("the walk still waits on the watch", listOf(WALK), stores.walks.map { it.activityId })
+    assertEquals(emptyList<String>(), phone.staged())
+    assertEquals(emptyList<Any>(), phone.emitted.toList())
+  }
+
+  /** The first session is told to close by a second watch's, and a walk may be in its hands then too. */
+  @Test
+  fun aWalkInTheHandsOfASessionThatIsReplacedIsNotStoredAndTheWatchKeepsIt() {
+    phone.start()
+    val (there, go) = held.holdNext("the store") { phone.beforeStore = it }
+    stores.walks += walk(WALK)
+    watch()
+    there.within("the walk at the phone")
+    watch(WatchStores())
+    eventually("two ready sessions") { phone.readySessions == 2 }
+    go.countDown()
+    assertEquals(CloseReason.STORE_FAILED, phone.session(0).reason())
+    assertEquals("the walk still waits on the watch", listOf(WALK), stores.walks.map { it.activityId })
+    assertEquals(emptyList<String>(), phone.staged())
+    assertEquals(emptyList<Any>(), phone.emitted.toList())
+  }
+
+  /** Stops the listener where [at] holds a session whose hello and walk have arrived with the end of the handshake. */
+  private fun stopBeforeReady(at: (() -> Unit) -> Unit) {
+    phone.start()
+    phone.queue(ROUTE_A)
+    phone.losesWrites = true
+    val stores = CountDownLatch(1)
+    phone.beforeStore = stores::countDown
+    val (there, go) = held.holdNext("the stop", at)
+    HastyWatch(phone.connect(), listOf(walk(WALK))).also(opened::add).send()
+    there.within("the session's step")
+    phone.listener.stop()
+    go.countDown()
+    phone.awaitEnd()
+    assertEquals("the session never came to the walk", 0L, stores.count)
+    assertEquals(CloseReason.STORE_FAILED, phone.session(0).reason())
+    assertEquals("nothing was offered on it", null, phone.session(0).info!!.inFlight)
+    assertTrue(phone.isQueued(ROUTE_A))
+    assertEquals(emptyList<String>(), phone.staged())
+    assertEquals(emptyList<Any>(), phone.emitted.toList())
+  }
+
+  /** An unpair then comes too late for the handshake. */
+  @Test
+  fun aStopRightAfterTheHandshakesLookAtThePinStoresNoWalkAndOffersNoRoute() = stopBeforeReady { phone.afterPin = it }
+
+  @Test
+  fun aStopRightBeforeReadyStoresNoWalkAndOffersNoRoute() = stopBeforeReady { phone.beforeReady = it }
+
+  /** That the hasty watch's walk does arrive: without a stop it is stored. */
+  @Test
+  fun theSameWatchWithoutAStopHasItsWalkStored() {
+    phone.start()
+    HastyWatch(phone.connect(), listOf(walk(WALK))).also(opened::add).send()
+    phone.event("activityStaged", WALK)
+    assertEquals(listOf(WALK), phone.staged())
+  }
+
+  @Test
+  fun aStopWhileTheQueueIsReadOffersNoRoute() {
+    phone.start()
+    phone.queue(ROUTE_A)
+    val (there, go) = held.holdNext("the read of the queue") { phone.onNextQueued = it }
+    watch()
+    there.within("the read of the queue")
+    phone.listener.stop()
+    go.countDown()
+    phone.awaitEnd()
+    assertEquals("nothing was offered", null, phone.session(0).info!!.inFlight)
+    assertTrue(phone.isQueued(ROUTE_A))
+    assertEquals(emptyList<String>(), stores.saved.toList())
+  }
+
+  /** The walk is on the phone by then, so the watch must hear it. */
+  @Test
+  fun aStoreThatIsUnderWayAtAStopFinishesAndIsConfirmed() {
+    phone.start()
+    val (there, go) = held.holdNext("the event of the store") { phone.onEmit = it }
+    stores.walks += walk(WALK)
+    val watch = watch()
+    there.within("the stored walk's event")
+    phone.listener.stop()
+    go.countDown()
+    watch.reason()
+    assertEquals(emptyList<ActivityOffer>(), stores.walks.toList())
+    assertEquals(listOf(WALK), phone.staged())
+  }
+
+  // The log.
+
+  @Test
+  fun eachConnectionThatClosesLeavesOneLineWithTheReason() {
+    phone.start()
+    readyWatch().hangUp()
+    assertEquals(CloseReason.PEER_CLOSED, phone.session(0).reason())
+    val stranger = WatchEnd(phone.connect(), WatchStores(), PairingKeys.other).also(opened::add)
+    stranger.reason()
+    assertEquals(CloseReason.TLS_FAILED, phone.session(1).reason())
+    // Not even a log that throws may keep the ledger from hearing of the close.
+    phone.onLog = { throw IllegalStateException("no log") }
+    vanishedInARoute()
+    phone.listener.stop()
+    assertEquals(CloseReason.LOCAL, phone.session(2).reason())
+    val lines = listOf("listener: closed PEER_CLOSED", "listener: closed TLS_FAILED", "listener: closed LOCAL")
+    assertEquals(lines, phone.logged.toList())
   }
 
   @Test
