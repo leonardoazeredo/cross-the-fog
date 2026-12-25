@@ -21,6 +21,7 @@ import {
   databaseFileIsShort,
   getDatabaseKeyHex,
   KeyLostError,
+  KeyUnavailableError,
   keyPresence,
   keyState,
   resetKeys,
@@ -383,11 +384,18 @@ async function settle(files: DatabaseFiles, history: ReadyHistory): Promise<Outc
  */
 export async function prepareRestore(): Promise<MakesRoom> {
   let found = await openAndSettle();
-  // One failed open, or one failed read of the key, is no reason to give a file up.
-  if (found.history.kind !== "ready" && found.copyStays) found = await openAndSettle();
+  // One failed open, or one failed read of the key, is no reason to give a file up. A file that is known to be of no use
+  // is not asked again: a call that fails then would leave nothing known of it.
+  if (found.history.kind !== "ready" && found.copyStays && !found.live) {
+    found = await openAndSettle();
+  }
   const { history, copyStays, live } = found;
   if (history.kind === "ready") await history.db.close();
   if (!copyStays) return "nothing";
+  // No file was opened, so nothing says which of the two makes room. The restore needs that key as well.
+  if (history.kind === "failed" && history.error instanceof KeyUnavailableError) {
+    throw history.error;
+  }
   // A start keeps both, a restore can keep one. A copy that is a history makes room only for a live file that may be the
   // only one too, and a copy that gives no answer also for one of which nothing is known.
   if (live === "onlyHere") return "copy";

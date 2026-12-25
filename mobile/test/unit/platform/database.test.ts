@@ -1190,6 +1190,32 @@ describe("the file that makes room for the one a restore sets aside", () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain("/data/x");
   });
 
+  it("is still a live file that was found to be of no use, when a later call fails", async () => {
+    disk.set(REPLACED_DB, "old");
+    COPY["gives no answer"]?.();
+    let asked = 0;
+    openFile = async () => {
+      throw asked++ === 0 ? wrongKey() : new Error("Error code 1: SQL logic error");
+    };
+    verdict("live", none);
+    expect(await prepareRestore()).toEqual(both("live"));
+  });
+
+  it("is not decided while the key cannot be read, which says nothing about the files", async () => {
+    readKey = async () => {
+      throw new KeyUnavailableError();
+    };
+    // Nothing to decide.
+    expect(await prepareRestore()).toEqual(["nothing", "live", undefined]);
+    disk.set(REPLACED_DB, "old");
+    await expect(prepareRestore()).rejects.toBeInstanceOf(KeyUnavailableError);
+    expect([...disk].sort()).toEqual([
+      [LIVE_DB, "live"],
+      [REPLACED_DB, "old"],
+    ]);
+    expect(header.size).toBe(0);
+  });
+
   it.each(["the open", "the key"])("is not a file that failed once, by %s", async (what) => {
     disk.set(REPLACED_DB, "old");
     let failed = false;
