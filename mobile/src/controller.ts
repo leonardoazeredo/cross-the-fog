@@ -158,7 +158,8 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   async function doRemount(): Promise<void> {
-    // One that died before its verdict may have died of its copy at once, however late the phone heard of it.
+    // One that died before its verdict may have died of its copy at once, however late the phone heard of it. One that died
+    // after it passes too, but `handleLoaded` has counted its notices as shown by then.
     const diedLoading = page.over && page.copy && !page.copy.unsendable;
     if (!diedLoading && deps.now() - page.toldAt >= SHOWN_MS) noticesShown(page);
     endPage();
