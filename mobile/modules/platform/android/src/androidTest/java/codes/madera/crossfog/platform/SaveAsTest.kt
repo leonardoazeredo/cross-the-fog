@@ -16,7 +16,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
-// createDocument needs a person at the picker, so only the two copies run here, on file:// targets.
+// createDocument needs a person at the picker, so only the two copies run here, on file:// targets and on
+// RefusesWtProvider.
 @RunWith(AndroidJUnit4::class)
 class SaveAsTest {
   private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -113,7 +114,7 @@ class SaveAsTest {
   }
 
   @Test
-  fun aCopyThatFailsMidwayDeletesTheDocument() {
+  fun aSourceThatVanishesLeavesNoEmptyDocument() {
     val source = File(dir, "s.bin").apply { writeBytes(data(10)) }
     val target = pickerDocument("t.bin")
     // The source goes away after its length is read and before it is opened, as a cache cleanup could do it.
@@ -152,6 +153,69 @@ class SaveAsTest {
     val target = pickerDocument("t.bin").apply { setReadOnly() }
 
     assertThrows(IOException::class.java) { saveAs.copyToUri(source.path, Uri.fromFile(target)) }
+    assertFalse(target.exists())
+  }
+
+  private fun existingDocument() = File(dir, "old.bin").apply { writeBytes(data(100)) }
+
+  @Test
+  fun aMissingSourceKeepsTheFileThatWasThere() {
+    val target = existingDocument()
+
+    assertThrows(IOException::class.java) { saveAs.copyToUri(File(dir, "gone.bin").path, Uri.fromFile(target)) }
+    assertArrayEquals(data(100), target.readBytes())
+  }
+
+  @Test
+  fun aSourceOutsideTheCacheKeepsTheFileThatWasThere() {
+    val outside = File(context.filesDir, "secret.bin").apply { writeBytes(data(4)) }
+    val target = existingDocument()
+    try {
+      assertThrows(IllegalArgumentException::class.java) { saveAs.copyToUri(outside.path, Uri.fromFile(target)) }
+    } finally {
+      outside.delete()
+    }
+    assertArrayEquals(data(100), target.readBytes())
+  }
+
+  @Test
+  fun aSaveOverALongerFileLeavesOnlyTheNewBytes() {
+    val source = File(dir, "s.bin").apply { writeBytes(data(10)) }
+    val target = existingDocument()
+
+    assertEquals(10L, saveAs.copyToUri(source.path, Uri.fromFile(target)))
+    assertArrayEquals(data(10), target.readBytes())
+  }
+
+  @Test
+  fun aSaveOverALongerFileLeavesOnlyTheNewBytesWithAProviderThatRefusesWt() {
+    val source = File(dir, "s.bin").apply { writeBytes(data(10)) }
+    val target = existingDocument()
+    val uri = Uri.parse("content://${RefusesWtProvider.AUTHORITY}/${target.name}")
+
+    assertEquals(10L, saveAs.copyToUri(source.path, uri))
+    assertArrayEquals(data(10), target.readBytes())
+  }
+
+  @Test
+  fun aFileHandedOverAsAPipeThatEndsAtOnceStays() {
+    val target = existingDocument()
+    val uri = Uri.parse("content://${RefusesWtProvider.AUTHORITY}/${RefusesWtProvider.PIPE}/${target.name}")
+    var deleted = false
+    val saver = SaveAs(context.contentResolver, context.cacheDir, deleteDocument = { deleted = true })
+
+    assertThrows(IOException::class.java) { saver.copyToUri(File(dir, "gone.bin").path, uri) }
+    assertFalse(deleted)
+    assertArrayEquals(data(100), target.readBytes())
+  }
+
+  @Test
+  fun aHalfWrittenFileThatWasThereIsDeleted() {
+    val source = File(dir, "s.bin").apply { writeBytes(data(10)) }
+    val target = existingDocument()
+    val saver = SaveAs(context.contentResolver, context.cacheDir, lengthOf = { it.length() + 1 })
+
+    assertThrows(IOException::class.java) { saver.copyToUri(source.path, Uri.fromFile(target)) }
     assertFalse(target.exists())
   }
 

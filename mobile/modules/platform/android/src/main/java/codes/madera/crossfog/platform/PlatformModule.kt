@@ -1,10 +1,14 @@
 package codes.madera.crossfog.platform
 
+import android.app.Activity
+import android.content.Intent
 import android.util.Log
 import android.net.Uri
-import expo.modules.kotlin.activityresult.AppContextActivityResultLauncher
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
+import expo.modules.kotlin.exception.toCodedException
 import expo.modules.kotlin.functions.Coroutine
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
@@ -40,7 +44,7 @@ class PlatformModule : Module() {
     }
 
   private val saveAs by lazy { SaveAs(context.contentResolver, context.cacheDir) }
-  private lateinit var createLauncher: AppContextActivityResultLauncher<CreateInput, Uri?>
+  private val saveAsRequest = SaveAsRequest()
 
   override fun definition() = ModuleDefinition {
     Name("Platform")
@@ -71,13 +75,28 @@ class PlatformModule : Module() {
     // drops nothing that works); Keys refuses otherwise.
     AsyncFunction("resetKeys") { keyCall { keys.resetKeys() } }
 
-    RegisterActivityContracts {
-      createLauncher = registerForActivityResult(CreateDocumentContract())
+    // The system "save as" picker; the answer is the new document's URI, or null when the user backs out. On the main
+    // thread, so that the current activity cannot change between the look and the start.
+    AsyncFunction("createDocument") { name: String, mime: String, promise: Promise ->
+      val done: (Result<String?>) -> Unit = { result ->
+        result.fold({ promise.resolve(it) }, { promise.reject(it.toCodedException()) })
+      }
+      saveAsRequest.start(done, screenEnds = { appContext.throwingActivity.isFinishing }) { requestCode ->
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+          .addCategory(Intent.CATEGORY_OPENABLE)
+          .setType(mime)
+          .putExtra(Intent.EXTRA_TITLE, name)
+        appContext.throwingActivity.startActivityForResult(intent, requestCode)
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    // Heard here also when the answer goes to an activity that Android has made again since the start.
+    OnActivityResult { _, (requestCode, resultCode, data) ->
+      saveAsRequest.answer(requestCode, resultCode == Activity.RESULT_OK, data?.data?.toString())
     }
 
-    AsyncFunction("createDocument") Coroutine { name: String, mime: String ->
-      createLauncher.launch(CreateInput(name, mime))?.toString()
-    }
+    // The destroyed activity is still the current one here. Only a finishing one ends the wait.
+    OnActivityDestroys { saveAsRequest.activityDestroyed(appContext.currentActivity?.isFinishing == true) }
 
     AsyncFunction("copyToUri") Coroutine { sourcePath: String, uri: String ->
       withContext(Dispatchers.IO) { saveAs.copyToUri(sourcePath, Uri.parse(uri)).toDouble() }
