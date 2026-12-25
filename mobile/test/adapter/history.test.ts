@@ -1077,3 +1077,46 @@ describe("a panel that throws", () => {
     expect(log).toHaveBeenCalledWith("crossfog: updating the history panel failed");
   });
 });
+
+describe("a reveal cache that never answers", () => {
+  // Opens, then answers no request.
+  const request = () => ({});
+  const silent = {
+    open: () => {
+      const req: { result: unknown; onsuccess?: () => void } = {
+        result: {
+          transaction: () => ({
+            objectStore: () => ({
+              get: request,
+              getAllKeys: request,
+              put: request,
+              delete: request,
+            }),
+          }),
+        },
+      };
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    },
+  } as unknown as IDBFactory;
+
+  it("holds five walks back by one limit, not by one for every call", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const cache = await openFogCache(silent, true);
+      const { lists, sync, needTrack, fogMap } = await setup({ cache });
+      const ids = [1, 2, 3, 4, 5].map((n) => `${n}${WALKER.slice(1)}`);
+      lists(...ids);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(needTrack).toHaveBeenCalledTimes(5);
+      for (const [i, id] of ids.entries()) sendTrack(sync, id, walk(i * 1000, i * 1000 + 300));
+      // no more time passes
+      await vi.advanceTimersByTimeAsync(0);
+      for (let i = 0; i < 5; i++) expect(visitedAt(fogMap, i * 1000 + 150)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+});
