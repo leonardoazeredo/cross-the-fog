@@ -70,10 +70,10 @@ export async function saveFileAs(
   if (!(size > 0)) throw new Error("the saved copy is incomplete");
   const uri = await createDocument(name, mime);
   if (uri === null) return null;
-  // The native copy tries to delete a document that it made or began to write when it fails or writes a byte count
-  // other than the source's length (a delete that itself fails leaves it), so a throw from it normally leaves nothing
-  // new in the folder. A file the user chose to replace stays when the copy fails with its old content still there and
-  // no byte written, unless it is empty.
+  // When the native copy fails, or writes a byte count other than the source's length, it tries to delete a document
+  // that it began to write or that is empty, as the dialog's new one is (a delete that itself fails leaves it), so a
+  // throw from it normally leaves nothing new in the folder. A file the user chose to replace stays when the copy fails
+  // with its old content still there and no byte written, unless it is empty.
   // A count that disagrees with the size read here is reported rather than shown as saved, and that document
   // is not deleted.
   if ((await copyToUri(path, uri)) !== size) throw new Error("the saved copy is incomplete");

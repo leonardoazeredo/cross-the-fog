@@ -105,12 +105,12 @@ class SaveAsCopyTest {
   private fun save(
     source: () -> Pair<InputStream, Long> = { ByteArrayInputStream(bytes(10)) to 10L },
     target: (String) -> OpenDocument? = { FakeDocument(0) },
-    targetSize: () -> Long?,
-  ) = SaveAs.save(source, { mode -> modes += mode; target(mode) }, targetSize, { deleted = true }) { reported += it }
+    empty: () -> Boolean?,
+  ) = SaveAs.save(source, { mode -> modes += mode; target(mode) }, empty, { deleted = true }) { reported += it }
 
-  // A provider that refuses "wt" by throwing [refusal] and opens "w".
-  private fun refusingWt(refusal: Exception, size: Long? = 100): (String) -> OpenDocument? =
-    { mode -> if (mode == "wt") throw refusal else FakeDocument(size) }
+  // A provider that does not give "wt" but [instead], and opens "w".
+  private fun noWt(size: Long? = 100, instead: () -> OpenDocument?): (String) -> OpenDocument? =
+    { mode -> if (mode == "wt") instead() else FakeDocument(size) }
 
   // Gives one byte and then fails, or fails at once.
   private fun failingSource(afterAByte: Boolean): () -> Pair<InputStream, Long> = {
@@ -122,66 +122,75 @@ class SaveAsCopyTest {
   }
 
   // The copy's own failure is what comes out, whatever the look at the target does.
-  private fun failedBeforeTheTargetIsOpen(targetSize: () -> Long?) {
+  private fun failedBeforeTheTargetIsOpen(empty: () -> Boolean?) {
     val failure = IOException("gone")
-    val thrown = assertThrows(IOException::class.java) { save(source = { throw failure }, targetSize = targetSize) }
+    val thrown = assertThrows(IOException::class.java) { save(source = { throw failure }, empty = empty) }
     assertSame(failure, thrown)
     assertTrue(modes.isEmpty())
   }
 
   @Test
   fun aSavedCopyIsNotDeleted() {
-    assertEquals(10L, save { 0L })
+    assertEquals(10L, save { true })
     assertArrayEquals(bytes(10), written.toByteArray())
     assertFalse(deleted)
   }
 
   @Test
   fun aMissingSourceKeepsADocumentThatHasBytes() {
-    failedBeforeTheTargetIsOpen { 1L }
+    failedBeforeTheTargetIsOpen { false }
     assertFalse(deleted)
   }
 
   @Test
   fun aMissingSourceDeletesAnEmptyDocument() {
-    failedBeforeTheTargetIsOpen { 0L }
+    failedBeforeTheTargetIsOpen { true }
     assertTrue(deleted)
   }
 
   @Test
-  fun aDocumentOfNoKnownSizeStays() {
+  fun aDocumentThatGivesNoStreamStays() {
     failedBeforeTheTargetIsOpen { null }
     assertFalse(deleted)
     assertTrue(reported.isEmpty())
   }
 
   @Test
-  fun aDocumentWhoseSizeCannotBeAskedStaysAndOnlyTheClassIsLogged() {
+  fun aDocumentThatCannotBeReadStaysAndOnlyTheClassIsLogged() {
     failedBeforeTheTargetIsOpen { throw SecurityException("no access to a made-up document") }
     assertFalse(deleted)
-    assertEquals(listOf("could not tell the size of a document after a failed save: SecurityException"), reported)
+    assertEquals(listOf("could not read a document after a failed save: SecurityException"), reported)
   }
 
   @Test
   fun aSaveOpensWithWtAndClosesWhatItOpened() {
-    save { 0L }
+    save { true }
     assertEquals(listOf("wt"), modes)
     assertEquals(listOf("write", "close"), steps)
   }
 
   @Test
   fun aFileThatWtDidNotCutIsCutBeforeTheFirstByte() {
-    save(target = { FakeDocument(100) }) { 100L }
+    save(target = { FakeDocument(100) }) { false }
     assertEquals(listOf("cut", "write", "close"), steps)
   }
 
   @Test
-  fun eachWayToRefuseWtLeadsToWAndACut() {
-    for (refusal in listOf(FileNotFoundException(), IllegalArgumentException(), UnsupportedOperationException())) {
+  fun howeverWtIsNotGivenWIsTriedAndTheFileCut() {
+    val failures = listOf(
+      FileNotFoundException(),
+      IllegalArgumentException(),
+      UnsupportedOperationException(),
+      IllegalStateException(),
+      SecurityException(),
+      IOException(),
+      null,
+    )
+    for (failure in failures) {
       modes.clear()
       steps.clear()
       written.reset()
-      assertEquals(10L, save(target = refusingWt(refusal)) { 100L })
+      assertEquals(10L, save(target = noWt { if (failure != null) throw failure else null }) { false })
       assertEquals(listOf("wt", "w"), modes)
       assertEquals(listOf("cut", "write", "close"), steps)
       assertArrayEquals(bytes(10), written.toByteArray())
@@ -190,37 +199,26 @@ class SaveAsCopyTest {
   }
 
   @Test
-  fun anyOtherFailureToOpenIsNotTriedAgain() {
-    for (failure in listOf(SecurityException(), IOException("read only"))) {
-      modes.clear()
-      val thrown = assertThrows(failure.javaClass) { save(target = { throw failure }) { 5L } }
-      assertSame(failure, thrown)
-      assertEquals(listOf("wt"), modes)
-    }
-    assertFalse(deleted)
-  }
-
-  @Test
-  fun aRefusalOfWTooFailsTheSaveAndKeepsTheFile() {
+  fun aFailureOfWTooFailsTheSaveAndKeepsTheFile() {
     val second = FileNotFoundException("w")
     val thrown = assertThrows(FileNotFoundException::class.java) {
-      save(target = { mode -> throw if (mode == "w") second else UnsupportedOperationException() }) { 5L }
+      save(target = { mode -> throw if (mode == "w") second else SecurityException() }) { false }
     }
     assertSame(second, thrown)
     assertFalse(deleted)
   }
 
   @Test
-  fun aProviderThatGivesNothingIsNotTriedAgain() {
-    assertThrows(IOException::class.java) { save(target = { null }) { 5L } }
-    assertEquals(listOf("wt"), modes)
+  fun nothingInEitherModeFailsTheSaveAndKeepsTheFile() {
+    assertThrows(IOException::class.java) { save(target = { null }) { false } }
+    assertEquals(listOf("wt", "w"), modes)
     assertFalse(deleted)
   }
 
   @Test
   fun aCutThatFailsWritesNothingAndKeepsTheFile() {
     val failure = IOException("cannot cut")
-    val thrown = assertThrows(IOException::class.java) { save(target = { FakeDocument(100, failure) }) { 100L } }
+    val thrown = assertThrows(IOException::class.java) { save(target = { FakeDocument(100, failure) }) { false } }
     assertSame(failure, thrown)
     assertEquals(listOf("cut", "close"), steps)
     assertFalse(deleted)
@@ -254,7 +252,7 @@ class SaveAsCopyTest {
 
   @Test
   fun aHalfWrittenDocumentIsDeletedAndClosed() {
-    assertThrows(IOException::class.java) { save(source = failingSource(afterAByte = true)) { 5L } }
+    assertThrows(IOException::class.java) { save(source = failingSource(afterAByte = true)) { false } }
     assertTrue(deleted)
     assertEquals(listOf("write", "close"), steps)
   }
@@ -262,7 +260,7 @@ class SaveAsCopyTest {
   @Test
   fun aCopyOfTheWrongLengthIsDeletedAlsoWhenTheDocumentHadBytes() {
     assertThrows(IOException::class.java) {
-      save(source = { ByteArrayInputStream(bytes(10)) to 11L }, target = { FakeDocument(100) }) { 5L }
+      save(source = { ByteArrayInputStream(bytes(10)) to 11L }, target = { FakeDocument(100) }) { false }
     }
     assertTrue(deleted)
   }

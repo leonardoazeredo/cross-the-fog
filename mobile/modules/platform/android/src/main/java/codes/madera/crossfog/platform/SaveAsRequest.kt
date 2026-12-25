@@ -48,7 +48,10 @@ internal class SaveAsRequest {
     take { it.code == requestCode }?.done?.invoke(Result.success(if (ok) document else null))
   }
 
-  /** A finishing activity gets no answer, not even a cancel, so the wait fails here. One made again gets it. */
+  /**
+   * A finishing activity gets no answer, not even a cancel, so the wait fails here. One made again gets it. The app has
+   * one React activity, so the one destroyed is the one that asked.
+   */
   fun activityDestroyed(finishing: Boolean) {
     if (!finishing) return
     take { true }?.done?.invoke(

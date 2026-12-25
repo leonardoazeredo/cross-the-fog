@@ -10,7 +10,6 @@ import android.system.OsConstants
 import android.util.Log
 import java.io.Closeable
 import java.io.File
-import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -40,14 +39,13 @@ private class DescriptorDocument(private val descriptor: ParcelFileDescriptor) :
 
 /**
  * Streams between app-private files and documents the user picked; nothing backup-sized is held in memory.
- * The seams exist for the tests: the default source length, document size and delete, and report are the real ones.
+ * The seams exist for the tests: the default source length, document delete and report are the real ones.
  */
 class SaveAs(
   private val resolver: ContentResolver,
   cacheDir: File,
   private val lengthOf: (File) -> Long = { it.length() },
   private val deleteDocument: (Uri) -> Unit = { deleteAt(resolver, it) },
-  private val sizeOf: (Uri) -> Long? = { sizeAt(resolver, it) },
   private val report: (String) -> Unit = { Log.w(TAG, it) },
 ) {
   private val cacheRoot = cacheDir.canonicalFile
@@ -64,7 +62,8 @@ class SaveAs(
         source.inputStream() to expected
       },
       target = { mode -> resolver.openFileDescriptor(uri, mode)?.let(::DescriptorDocument) },
-      targetSize = { sizeOf(uri) },
+      // The file is asked, not the provider's table: a size that was never recorded there can read as 0.
+      targetIsEmpty = { resolver.openInputStream(uri)?.use { it.read() == -1 } },
       delete = { deleteQuietly(uri) },
       report = report,
     )
@@ -118,24 +117,17 @@ class SaveAs(
       }
     }
 
-    private fun sizeAt(resolver: ContentResolver, uri: Uri): Long? {
-      if (uri.scheme == "file") return uri.path?.let(::File)?.takeIf { it.isFile }?.length()
-      return resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
-        if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null
-      }
-    }
-
     /**
      * Writes the source, given with its length, into the target, so that a save over a longer file leaves only the
-     * new bytes. The document may be a file that the user chose to replace, so a failure deletes it only once a
-     * regular file is open with nothing of it remaining, or when it is known to be empty, which is what the picker has
-     * just made: a leftover empty file costs less than a lost one. What is no regular file cannot be looked at or cut,
-     * and counts as begun when it opens.
+     * new bytes. The document may be a file that the user chose to replace, so a failure deletes it only once it is
+     * open and, where it is a regular file, cut to nothing, or when it is known to be empty, which is what the picker
+     * has just made: a leftover empty file costs less than a lost one. What is no regular file cannot be looked at or
+     * cut, and counts as begun when it opens.
      */
     internal fun save(
       source: () -> Pair<InputStream, Long>,
       target: (mode: String) -> OpenDocument?,
-      targetSize: () -> Long?,
+      targetIsEmpty: () -> Boolean?,
       delete: () -> Unit,
       report: (String) -> Unit,
     ): Long {
@@ -143,9 +135,9 @@ class SaveAs(
 
       fun knownEmpty() =
         try {
-          targetSize() == 0L
+          targetIsEmpty() == true
         } catch (e: Exception) {
-          report("could not tell the size of a document after a failed save: ${e.javaClass.simpleName}")
+          report("could not read a document after a failed save: ${e.javaClass.simpleName}")
           false
         }
 
@@ -169,25 +161,15 @@ class SaveAs(
       }
     }
 
-    /**
-     * "wt" first, then "w" if it is refused. Providers refuse a mode in three ways, which Android carries across
-     * processes: UnsupportedOperationException is what `DocumentsProvider.openDocument` asks for,
-     * FileNotFoundException is what `ContentProvider.openFile` names for an invalid mode, and
-     * IllegalArgumentException is what Android's own mode parser throws. Each can also mean something else; trying
-     * "w" then changes nothing, and its own failure ends the save.
-     */
+    /** "wt" first. However it is not given, "w" is tried: that does no harm, and its own failure ends the save. */
     private fun openForWriting(target: (mode: String) -> OpenDocument?): OpenDocument {
-      val document =
+      val emptied =
         try {
           target("wt")
-        } catch (e: FileNotFoundException) {
-          target("w")
-        } catch (e: IllegalArgumentException) {
-          target("w")
-        } catch (e: UnsupportedOperationException) {
-          target("w")
+        } catch (e: Exception) {
+          null
         }
-      return document ?: throw IOException("cannot open the document")
+      return emptied ?: target("w") ?: throw IOException("cannot open the document")
     }
 
     private const val BUFFER_BYTES = 1024 * 1024
