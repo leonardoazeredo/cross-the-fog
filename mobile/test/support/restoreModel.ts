@@ -408,7 +408,7 @@ function problems({ before, later }: Case, end: Healthy, how: string): string[] 
   // A key that is gone opens no old file; only a restore that worked changes that.
   const keyGone = before.key === null && key === null;
   // Nothing to go back to when the file cannot be opened; and both stay while nothing says which is the history.
-  const undecided = live !== undefined && is(live.of).verdict === "unknown";
+  const undecided = live !== undefined && live.of !== mine && is(live.of).verdict === "unknown";
   const nothingOpens = !mineOpens && live !== undefined && !opens(live.of);
   if (!end.opens && !keyGone && !undecided && !nothingOpens) found.push("no history opens");
   // SQLCipher cannot tell a wrong key from a file that is no database.

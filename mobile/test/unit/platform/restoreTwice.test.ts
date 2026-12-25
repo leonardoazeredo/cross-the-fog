@@ -61,13 +61,15 @@ describe.each([
 
 describe("starts with an empty file beside the old history, a walk after each, and then a restore", () => {
   it.each([
-    ["is sound", FINE],
-    ["has a damaged page", COUNTS],
-    ["never answers", STUCK],
+    ["the old one is sound", FINE, FINE],
+    ["the old one is sound, and nothing can check the empty one", FINE, UNCHECKED],
+    ["the old one opens, and nothing can check it", UNCHECKED, FINE],
+    ["the old one has a damaged page", COUNTS, FINE],
+    ["the old one never answers", STUCK, FINE],
   ])(
-    "lose nothing, with a kill or up to two faults at any step, when the old one %s",
-    async (_, oldFile) => {
-      const later = { old: oldFile, second: DAMAGED };
+    "lose nothing, with a kill or up to two faults at any step, when %s",
+    async (_, oldFile, made) => {
+      const later = { old: oldFile, made, second: DAMAGED };
       const { phones, wrong } = await everythingThatCanGoWrong({
         before: { disk: { [LIVE_DB]: old({ of: "made", walks: [] }), [REPLACED_DB]: old() } },
         acts: [start(later), restore("second", later, "in the test")],
