@@ -81,12 +81,12 @@ class PlatformModule : Module() {
       val done: (Result<String?>) -> Unit = { result ->
         result.fold({ promise.resolve(it) }, { promise.reject(it.toCodedException()) })
       }
-      saveAsRequest.start(done) {
+      saveAsRequest.start(done, screenEnds = { appContext.throwingActivity.isFinishing }) { requestCode ->
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
           .addCategory(Intent.CATEGORY_OPENABLE)
           .setType(mime)
           .putExtra(Intent.EXTRA_TITLE, name)
-        appContext.throwingActivity.startActivityForResult(intent, SAVE_AS_REQUEST)
+        appContext.throwingActivity.startActivityForResult(intent, requestCode)
       }
     }.runOnQueue(Queues.MAIN)
 
@@ -94,6 +94,9 @@ class PlatformModule : Module() {
     OnActivityResult { _, (requestCode, resultCode, data) ->
       saveAsRequest.answer(requestCode, resultCode == Activity.RESULT_OK, data?.data?.toString())
     }
+
+    // The destroyed activity is still the current one here. Only a finishing one ends the wait.
+    OnActivityDestroys { saveAsRequest.activityDestroyed(appContext.currentActivity?.isFinishing == true) }
 
     AsyncFunction("copyToUri") Coroutine { sourcePath: String, uri: String ->
       withContext(Dispatchers.IO) { saveAs.copyToUri(sourcePath, Uri.parse(uri)).toDouble() }
