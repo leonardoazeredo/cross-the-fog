@@ -100,13 +100,13 @@ class Keys(
   fun keyPresence(): KeyState = synchronized(LOCK) { presence() }
 
   // Only the file in its place counts: what a write leaves under a temporary name was never a usable key.
-  private fun presence(): KeyState = presenceOf(databaseKeyFile.exists()) { look(KEK_ALIAS) }
+  private fun presence(): KeyState = presenceOf(isKeyFileThere(databaseKeyFile)) { look(KEK_ALIAS) }
 
   fun databaseKey(): ByteArray = synchronized(LOCK) {
     when (presence()) {
       KeyState.FRESH -> createDatabaseKey()
       KeyState.LOST -> throw KeyLostException(
-        if (databaseKeyFile.exists()) "the Keystore key is missing" else "the database key file is missing",
+        if (isKeyFileThere(databaseKeyFile)) "the Keystore key is missing" else "the database key file is missing",
         loss = KeyLoss.ABSENT,
       )
       else -> {
@@ -115,9 +115,9 @@ class Keys(
         try {
           syncKeyFolders()
         } catch (e: Exception) {
+          log("key folder not synced: ${(e.cause ?: e).javaClass.simpleName}")
           // This may be the only key of the database that is there, which a failed sync must not keep shut.
           if (!databaseExists()) throw e
-          log("key folder not synced: ${e.javaClass.simpleName}")
         }
         readDatabaseKey()
       }
@@ -172,7 +172,11 @@ class Keys(
     }
   }
 
-  private fun databaseExists() = DATABASE_FILES.any { File(sqliteDir, it).exists() }
+  private fun databaseExists() = DATABASE_FILES.any { isKeyFileThere(File(sqliteDir, it)) }
+
+  // Under a file where a folder belongs nothing can be, though the system does not answer "absent" there.
+  private fun isKeyFileThere(file: File) =
+    file.parentFile?.isFile != true && isThere(file, "cannot tell whether a file of the key is there")
 
   // Returns the Keystore's failure instead of throwing: resetKeys checks that nothing is left and attaches the
   // failure to what it throws.
@@ -199,9 +203,10 @@ class Keys(
    * counted by `readStagedActivities` (outbox ones are not), and a replacement that finds a `.bin`
    * in `sealedDirs` logs a fixed line with no file name.
    *
-   * A Keystore that throws makes no new entry. On Android 10 and 11 `getKey` also answers null when its lookup fails,
-   * so with a `.bin` waiting it is asked twice, a pause apart. That makes the window smaller and does not close it: a
-   * Keystore that fails at both looks and works again right after still loses those items.
+   * A Keystore that throws makes no new entry, and neither does a folder of `sealedDirs` that cannot be listed. On
+   * Android 10 and 11 `getKey` also answers null when its lookup fails, so with a `.bin` waiting it is asked twice, a
+   * pause apart. That makes the window smaller and does not close it: a Keystore that fails at both looks and works
+   * again right after still loses those items.
    *
    * The pause holds the lock, so every other call of this class waits for it (the link's identity takes no part in
    * the lock), and so do the callers of a store or a link that is being made with this key. On the main thread there is
@@ -210,7 +215,7 @@ class Keys(
   fun stagingKey(sealedDirs: List<File> = emptyList()): SecretKey = synchronized(LOCK) {
     findOrMakeStagingKey(
       read = { look(STAGING_ALIAS) },
-      itemsWait = { sealedDirs.any { dir -> dir.listFiles().orEmpty().any { it.name.endsWith(".bin") } } },
+      itemsWait = { sealedDirs.any { dir -> filesIn(dir).any { it.name.endsWith(".bin") } } },
       pause = { if (!Looper.getMainLooper().isCurrentThread) Thread.sleep(KEYSTORE_RETRY_PAUSE_MS) },
     ) { itemsLost ->
       if (itemsLost) log("staging alias was missing; items staged before it cannot be read")
@@ -232,7 +237,7 @@ class Keys(
         databaseKeyFile.parentFile!!,
         databaseKeyFile.name,
         KeyWrap(kek, KEK_ALIAS).wrap(dek),
-        syncDir = { syncKeyFolders() },
+        syncDir = ::syncKeyFolder,
       ) { inPlace = true }
     } catch (e: Exception) {
       // An alias without its file reads as a lost key; a failed write must not leave one behind.
@@ -253,9 +258,13 @@ class Keys(
    */
   private fun syncKeyFolders() {
     val dir = databaseKeyFile.parentFile!!
+    syncKeyFolder(dir.parentFile!!)
+    syncKeyFolder(dir)
+  }
+
+  private fun syncKeyFolder(folder: File) {
     try {
-      syncDir(dir.parentFile!!)
-      syncDir(dir)
+      syncDir(folder)
     } catch (e: ErrnoException) {
       throw IOException("cannot sync the folder of the key", e)
     }
