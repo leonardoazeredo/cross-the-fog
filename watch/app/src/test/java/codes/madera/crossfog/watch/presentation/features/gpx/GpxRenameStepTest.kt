@@ -171,6 +171,9 @@ class GpxRenameStepTest {
                     walks.put(UnqueuedWalk("walk.gpx", sha256Hex("old walk.gpx".toByteArray()), WALK_ID, "1.4.2"))
                     repository.rename("walk.gpx", newName, walks)
                     assertEquals(case, 2, repository.files.size)
+                    // A file that could not be deleted is still in the list, so it stays on the map.
+                    val bothOn = setOf("$DIR/walk.gpx", "$DIR/$newName")
+                    if (step == Step.DELETE) assertEquals(case, bothOn, repository.active)
 
                     assertEquals(case, File(DIR, newName), repository.rename("walk.gpx", newName, walks).getOrThrow())
                     assertEquals(case, mapOf(newName to "new title"), repository.files)

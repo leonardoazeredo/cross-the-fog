@@ -42,7 +42,8 @@ internal suspend fun replaceRenamedGpx(
 
         val currentActive = gpxRepository.getActiveGpxFiles().first()
         if (sourceFile.path in currentActive || savedFile.absolutePath in currentActive) {
-            gpxRepository.setActiveGpxFiles((currentActive - sourceFile.path) + savedFile.absolutePath)
+            // The old file is switched off by its delete, so it stays on the map if it cannot be deleted.
+            gpxRepository.setActiveGpxFiles(currentActive + savedFile.absolutePath)
         }
         if (!keepsName) gpxRepository.deleteGpxFile(sourceFile.absolutePath)
         savedFile
