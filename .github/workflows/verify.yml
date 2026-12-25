@@ -12,7 +12,7 @@ concurrency:
   group: verify-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-# Nothing here saves a cache: a run then holds only what its own commit and lockfiles fetched.
+# Saves and restores no cache.
 jobs:
   verify:
     name: pnpm verify
@@ -50,7 +50,8 @@ jobs:
       - run: pnpm verify
 
       # Gradle prints no totals, and a test task with nothing to run passes. Numbers only. Both Gradle builds
-      # write link's results to one folder, so those are the watch build's run.
+      # write link's results to one folder: after a whole run they are the watch build's, and if the watch
+      # part never ran, the phone's.
       - name: Gradle test counts
         if: ${{ !cancelled() }}
         working-directory: ${{ github.workspace }}
