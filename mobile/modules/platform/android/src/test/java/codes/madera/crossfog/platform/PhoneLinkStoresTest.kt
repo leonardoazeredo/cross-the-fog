@@ -1,5 +1,6 @@
 package codes.madera.crossfog.platform
 
+import android.system.ErrnoException
 import codes.madera.crossfog.link.ActivityOffer
 import codes.madera.crossfog.link.ByteStream
 import codes.madera.crossfog.link.Clock
@@ -568,10 +569,30 @@ class PhoneLinkStoresTest {
 
   @Test
   fun aStoreThatCannotWriteMakesTheSinkThrowAndAnnounceNothing() {
-    val failing = StagingStore(stagingDir, key, StoreKind.STAGING, { throw java.io.IOException("sync failed") })
+    val failing = StagingStore(stagingDir, key, StoreKind.STAGING, { throw ErrnoException("fsync", 5) })
     val s = StagingSink(failing) { staged += it }
-    assertThrows(java.io.IOException::class.java) { s.store(activity(a)) }
+    assertThrows(ErrnoException::class.java) { s.store(activity(a)) }
     assertTrue(staged.isEmpty())
+  }
+
+  @Test
+  fun aWalkWhoseSyncFailedAfterItsRenameIsNotHeldUntilASyncWorks() {
+    var fails = true
+    val synced = mutableListOf<File>()
+    val store = StagingStore(stagingDir, key, StoreKind.STAGING, {
+      if (fails && File(stagingDir, "$a.bin").exists()) throw ErrnoException("fsync", 5)
+      synced += it
+    })
+    val s = StagingSink(store) { staged += it }
+    assertThrows(ErrnoException::class.java) { s.store(activity(a)) }
+    // The walk comes again, with its file in place.
+    assertThrows(ErrnoException::class.java) { s.store(activity(a)) }
+    assertEquals(listOf(a), store.list())
+    assertTrue(staged.isEmpty())
+    fails = false
+    synced.clear()
+    assertEquals(SaveResult.ALREADY_HELD, s.store(activity(a)))
+    assertEquals(listOf(tmp.root, stagingDir), synced)
   }
 
   // ---- the ledger's actions applied to the outbox

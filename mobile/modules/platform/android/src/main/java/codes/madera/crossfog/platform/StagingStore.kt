@@ -51,7 +51,13 @@ class StagingStore(
     beforeRename(id)
     if (!tmp.renameTo(File(dir, "$id.bin"))) throw IOException("cannot rename the staged file")
     renamed()
-    // Every time: the call that made the directory may have failed to sync its entry.
+    sync()
+  }
+
+  /** Makes what the directory lists last through a power cut; throws when it cannot. */
+  @Synchronized
+  fun sync() {
+    // The parent every time: the call that made the directory may have failed to sync its entry.
     syncDir(dir.parentFile!!)
     syncDir(dir)
   }
