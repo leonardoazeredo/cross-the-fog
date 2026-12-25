@@ -65,7 +65,7 @@ class WatchHandOffTriggerTest {
     }
 
     @Test
-    fun afterAnAttemptThatDidNotTheAppWaitsFiveMinutes() {
+    fun afterAnAttemptWithNoWifiTheAppWaitsFiveMinutes() {
         attempt(ready = false)
         clock.move(5 * 60_000 - 1)
         assertAppOpens("a moment too soon", false)
@@ -395,12 +395,18 @@ class WatchHandOffTriggerTest {
         val gate = rig.gate()
         val holder = thread { synchronized(rig.link.outbox) { gate.hold() } }
         gate.awaitArrival("the hold of the outbox")
+        // The address is forgotten below.
+        rig.found += phone.address
         val triggers =
             thread {
                 rig.handOff.walkSaved()
                 rig.handOff.appOpened()
                 rig.handOff.stop()
+                rig.handOff.paired()
+                rig.handOff.forgetPhone()
+                rig.handOff.left()
                 rig.handOff.walkSaved()
+                rig.handOff.appOpened()
                 done.countDown()
             }
         assertTrue("the triggers wait", done.await(10, TimeUnit.SECONDS))

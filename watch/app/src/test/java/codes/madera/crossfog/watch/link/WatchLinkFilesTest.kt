@@ -147,7 +147,8 @@ class WatchLinkFilesTest {
 
     // The phone's last address. Made up, from the blocks that are kept for examples.
 
-    private val address = InetSocketAddress(InetAddress.getByAddress(byteArrayOf(192.toByte(), 0, 2, 200.toByte())), 61471)
+    private val ip = byteArrayOf(192.toByte(), 0, 2, 200.toByte())
+    private val address = InetSocketAddress(InetAddress.getByAddress(ip), 61471)
     private val addressFile get() = File(dir, WatchLinkNames.ADDRESS_FILE)
 
     private fun addresses(syncDir: (File) -> Unit = {}) = FileAddressStore({ dir }, syncDir)

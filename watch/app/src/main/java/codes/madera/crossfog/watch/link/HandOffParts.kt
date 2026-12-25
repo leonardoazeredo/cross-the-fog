@@ -8,17 +8,17 @@ import java.net.Socket
  * any thread may call. A `cancel` ends the wait beside it, and one that begins later, at once and with nothing. It does
  * not block, gives nothing back, and does nothing once the part was given back.
  *
- * Only `await` and `next` may wait. Everything else returns at once, the releases above all: a stop cannot cut those
- * short.
+ * Only `await` and `next` may wait, and the address store for a small file. Everything else returns at once, the
+ * releases above all: a stop cannot cut those short.
  */
 
 /** One request for Wi-Fi, made by asking for it. */
 internal interface WifiRequest {
     /**
-     * The network, or null when none came within [limitMs]. One that comes later is nobody's: [release] gives it back
-     * too.
+     * The network, or null when none came within the limit the request was made with, and not sooner. One that comes
+     * later is nobody's: [release] gives it back too.
      */
-    fun await(limitMs: Long): WifiNetwork?
+    fun await(): WifiNetwork?
 
     fun cancel()
 
@@ -27,7 +27,11 @@ internal interface WifiRequest {
 
 /** Wi-Fi while its request is held. */
 internal interface WifiNetwork {
-    /** A socket bound to this network and not connected yet, so that a stop can close it while it connects. */
+    /**
+     * A socket bound to this network and not connected yet, so that a stop can close it while it connects. Its
+     * descriptor exists, as after `Network.bindSocket`: one that `connect` has to make can outlive a `close` that comes
+     * just then.
+     */
     fun newSocket(): Socket
 
     /** Starts to look for phones on this network. A throw has started nothing. */

@@ -294,7 +294,7 @@ class WatchHandOffTest {
             phone.hangUp()
             rig.awaitIdle()
             assertEquals("one attempt", 1, rig.count("+net"))
-            assertEquals(listOf("hand-off: IllegalStateException"), rig.logged.toList())
+            assertEquals(listOf("hand-off: IllegalStateException", "hand-off: closed PEER_CLOSED"), rig.logged.toList())
             assertEquals(0, rig.link.outbox.queuedCount())
             phone.stored.clear()
         }
@@ -313,22 +313,41 @@ class WatchHandOffTest {
 
     private fun lose() = rig.requests.last().onLost()
 
-    private val ends = listOf("stop" to { rig.handOff.stop() }, "a lost network" to { lose() })
+    /** What ends an attempt from outside, and the line that says so. */
+    private class End(
+        private val name: String,
+        val line: String,
+        val now: () -> Unit,
+    ) {
+        override fun toString() = name
+    }
+
+    private val ends =
+        listOf(
+            End("a stop", "hand-off: stopped") { rig.handOff.stop() },
+            End("a lost network", "hand-off: network lost") { lose() },
+        )
+
+    /** A session that is ready outlasts this one. */
+    private val leaving = End("leaving", "hand-off: left") { rig.handOff.left() }
+
+    private val endsOfEachWait =
+        listOf("await", "dial", "next").flatMap { step -> (ends + leaving).map { step to it } }
 
     /** A dial that waits, not one that is refused: the address is one the stop must reach by closing the socket. */
     @Test
-    fun aStopAndALostNetworkEndEachWaitAtOnceAndNothingIsTakenAfter() =
-        forEach(listOf("await", "dial", "next").flatMap { step -> ends.map { step to it } }) { (step, end) ->
+    fun aStopALostNetworkAndLeavingEndEachWaitAtOnceAndNothingIsTakenAfter() =
+        forEach(endsOfEachWait) { (step, end) ->
             if (step == "dial") rig.address = phone.address
             rig.found += phone.address
             holdUntilCancelled(step)
             rig.handOff.walkSaved()
             // Once the request is there its handle is known; a lost network can be told from then on.
             rig.awaitStep(step)
-            end.second()
+            end.now()
             rig.awaitIdle()
             assertEquals(emptyList<String>(), taken(rig.steps.dropWhile { it != step }.drop(1)))
-            assertEquals("an end that was asked for is not news", emptyList<String>(), rig.logged.toList())
+            assertEquals("what the end broke is not news", listOf(end.line), rig.logged.toList())
         }
 
     @Test
@@ -340,7 +359,8 @@ class WatchHandOffTest {
             rig.awaitStep(step)
             rig.handOff.stop()
             rig.awaitIdle()
-            assertEquals(listOf("hand-off: IllegalStateException"), rig.logged.toList())
+            // On two threads: the wait is over before the throw.
+            assertEquals(listOf("hand-off: IllegalStateException", "hand-off: stopped"), rig.logged.sorted())
             rig.onCancel = {}
         }
 
@@ -377,34 +397,35 @@ class WatchHandOffTest {
     }
 
     @Test
-    fun aHostThatSaysNothingIsCutByAStopAndByALostNetwork() =
-        forEach(ends) { (_, end) ->
+    fun aHostThatSaysNothingIsCutByAStopByALostNetworkAndByLeaving() =
+        forEach(ends + leaving) { end ->
             val silent = silentHost()
             rig.address = silent.address
             rig.handOff.walkSaved()
             eventually("the connection") { silent.accepted == 1 }
             rig.awaitStep("start")
-            end()
+            end.now()
             rig.awaitIdle()
             assertEquals(1, rig.dialled.size)
         }
 
     @Test
     fun aReadySessionIsClosedByAStopAndByALostNetworkAndTheWalkInFlightStays() =
-        forEach(ends) { (_, end) ->
+        forEach(ends) { end ->
             val gate = rig.gate()
             phone.onStore = { gate.hold() }
             rig.address = phone.address
             rig.walk(ID_A)
             rig.handOff.walkSaved()
             gate.awaitArrival("the walk at the phone")
-            end()
+            end.now()
             rig.awaitStep("closed")
             gate.open()
             rig.awaitIdle()
             assertEquals(CloseReason.LOCAL, rig.reasons.single().reason)
             assertTrue(rig.isQueued(ID_A))
             assertEquals("nothing counts against the walk", emptyList<String>(), rig.ledgerTexts.toList())
+            assertEquals(listOf("hand-off: closed LOCAL"), rig.logged.toList())
         }
 
     /** It was cut, and still turns ready from bytes that had arrived. */
@@ -421,7 +442,27 @@ class WatchHandOffTest {
         assertEquals("the walk was not read", 0, rig.count("read"))
         assertNull(rig.reasons.single().inFlight)
         assertEquals(emptyList<String>(), rig.ledgerTexts.toList())
+        assertEquals("it does not count as one that met the phone", listOf("hand-off: stopped"), rig.loggedByHandOff)
     }
+
+    /** It would wait for that end of its own, and Wi-Fi with it. */
+    @Test
+    fun aSessionThatTurnsReadyAfterTheEndLosesItsSocketWhateverThePhoneDoes() =
+        forEach(ends + leaving) { end ->
+            val phonesEnd = rig.gate()
+            phone.beforeEnd = phonesEnd::hold
+            val gate = rig.holdAt("before ready")
+            rig.address = phone.address
+            rig.handOff.walkSaved()
+            gate.awaitArrival("the ready of the session")
+            end.now()
+            gate.open()
+            rig.awaitIdle()
+            assertEquals(listOf("-net", "-wake"), rig.steps.takeLast(2))
+            assertEquals(listOf(end.line), rig.loggedByHandOff)
+            phonesEnd.open()
+            phone.beforeEnd = {}
+        }
 
     /**
      * Who unpairs clears the pin and then stops; [held] is where the session is by then, always past its look at the
@@ -468,6 +509,21 @@ class WatchHandOffTest {
     @Test
     fun aStopJustBeforeReadyLetsNothingInThatHadArrived() = assertAnUnpairedSessionCarriesNothing("before ready")
 
+    /** The phone has just answered there, and the next attempt can do without a search. */
+    @Test
+    fun aNetworkLostWhileDiscoveryIsGivenBackStillStoresTheAddress() =
+        forEach(listOf("-disc", "-multi")) { step ->
+            rig.found += phone.address
+            val gate = rig.holdAt(step)
+            rig.handOff.walkSaved()
+            gate.awaitArrival(step)
+            assertEquals("the session is ready", 1, rig.count("before ready"))
+            lose()
+            gate.open()
+            rig.awaitIdle()
+            assertEquals(listOf(phone.address), rig.stored.toList())
+        }
+
     @Test
     fun aStopWhileDiscoveryIsGivenBackStoresNoAddress() =
         forEach(listOf("-disc", "-multi")) { step ->
@@ -476,6 +532,8 @@ class WatchHandOffTest {
             rig.handOff.walkSaved()
             gate.awaitArrival(step)
             assertEquals("the session is ready", 1, rig.count("before ready"))
+            // The other end that came first makes no difference.
+            if (step == "-multi") lose()
             rig.handOff.stop()
             gate.open()
             rig.awaitIdle()
