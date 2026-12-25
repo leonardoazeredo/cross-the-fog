@@ -49,7 +49,6 @@ class RecordingElevationProvider(
                 demAttempted = demAttempted,
                 demHit = demElevation != null,
                 gpsUsed = elevation != null && resolvedSource == SettingsRepository.RECORDING_ELEVATION_SOURCE_GPS,
-                demTileId = demSample?.tileId,
                 demAxisLen = demSample?.axisLen,
                 demResolutionLabel = demSample?.resolutionLabel,
             )
@@ -121,7 +120,6 @@ data class RecordingElevationResult(
     val demAttempted: Boolean,
     val demHit: Boolean,
     val gpsUsed: Boolean,
-    val demTileId: String?,
     val demAxisLen: Int?,
     val demResolutionLabel: String?,
 )
