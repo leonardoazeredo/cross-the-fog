@@ -49,7 +49,6 @@ class TraceRecordingDraftStoreTest {
             assertTrue(File(draftDir, "current.json").isFile)
             assertFalse(File(draftDir, "current.gpx").exists())
             assertFalse(File(draftDir, "current.gpx.tmp").exists())
-            assertEquals(File(draftDir, "current.json").absolutePath, store.draftPath())
 
             val recovered = requireNotNull(store.load())
 

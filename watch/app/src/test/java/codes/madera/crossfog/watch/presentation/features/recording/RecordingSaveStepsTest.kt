@@ -4,11 +4,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.io.IOException
 
 private const val PATH = "/gpx/My secret walk.gpx"
@@ -34,7 +36,7 @@ class RecordingSaveStepsTest {
     }
 
     private suspend fun save(
-        write: () -> String? = { "sha" },
+        write: suspend () -> String? = { "sha" },
         queue: () -> Boolean = { true },
         afterQueue: () -> Unit = {},
         findPath: () -> String = { PATH },
@@ -52,7 +54,16 @@ class RecordingSaveStepsTest {
                 done += "timing"
                 afterQueue()
             },
-            findPath = { findPath().also { done += "path" } },
+            findPath = {
+                // Suspends like the real one, so a cancelled save stops here.
+                yield()
+                findPath().also { done += "path" }
+            },
+            clearDraft = {
+                // Suspends like the real one, which a cancelled save would otherwise never get through.
+                yield()
+                done += "cleared"
+            },
             readBack = { path ->
                 check("readBack", PATH, path)
                 readBack().also { done += "check" }
@@ -72,7 +83,6 @@ class RecordingSaveStepsTest {
                 requestSync()
             },
             showSaved = { done += "shown" },
-            clearDraft = { done += "cleared" },
             log = { logs += it },
         )
 
@@ -81,7 +91,7 @@ class RecordingSaveStepsTest {
         runTest {
             assertTrue(save())
             finish()
-            assertEquals(listOf("write", "queue", "timing", "path", "check", "map", "sync", "shown", "cleared"), done)
+            assertEquals(listOf("write", "queue", "timing", "cleared", "path", "check", "map", "sync", "shown"), done)
             assertEquals(listOf("event=saved_gpx_verified points=2"), logs)
         }
 
@@ -89,14 +99,14 @@ class RecordingSaveStepsTest {
     fun aThrowFromTheQueueStepLeavesTheWalkSavedAndNotQueued() =
         runTest {
             assertFalse(save(queue = { throw Boom() }))
-            assertEquals(listOf("write", "queue", "timing", "path", "check", "map"), done)
+            assertEquals(listOf("write", "queue", "timing", "cleared", "path", "check", "map"), done)
         }
 
     @Test
     fun aQueueStepThatAnswersNoLeavesTheWalkSavedAndNotQueued() =
         runTest {
             assertFalse(save(queue = { false }))
-            assertEquals(listOf("write", "queue", "timing", "path", "check", "map"), done)
+            assertEquals(listOf("write", "queue", "timing", "cleared", "path", "check", "map"), done)
             assertEquals(listOf("event=saved_gpx_verified points=2"), logs)
         }
 
@@ -104,7 +114,7 @@ class RecordingSaveStepsTest {
     fun aThrowFromTheTimingStepLeavesTheWalkSavedAndQueued() =
         runTest {
             assertTrue(save(afterQueue = { throw Boom() }))
-            assertEquals(listOf("write", "queue", "timing", "path", "check", "map"), done)
+            assertEquals(listOf("write", "queue", "timing", "cleared", "path", "check", "map"), done)
             assertEquals(listOf("event=save_timing_failure error=Boom", "event=saved_gpx_verified points=2"), logs)
         }
 
@@ -112,7 +122,7 @@ class RecordingSaveStepsTest {
     fun aThrowFromThePathStepLeavesTheWalkQueuedAndNotShown() =
         runTest {
             assertTrue(save(findPath = { throw Boom() }))
-            assertEquals(listOf("write", "queue", "timing"), done)
+            assertEquals(listOf("write", "queue", "timing", "cleared"), done)
         }
 
     @Test
@@ -123,10 +133,10 @@ class RecordingSaveStepsTest {
         }
 
     @Test
-    fun aThrowFromTheSyncRequestStillClearsTheDraft() =
+    fun aThrowFromTheSyncRequestStillShowsTheWalkAsSaved() =
         runTest {
             finish(requestSync = { throw Boom() })
-            assertEquals(listOf("sync", "shown", "cleared"), done)
+            assertEquals(listOf("sync", "shown"), done)
         }
 
     @Test
@@ -174,6 +184,66 @@ class RecordingSaveStepsTest {
             assertFalse(returned)
             assertTrue(logs.none { "failure" in it })
         }
+
+    /** Runs [step] in a job that it can cancel, and waits for its end. */
+    private suspend fun kotlinx.coroutines.CoroutineScope.cancellable(step: suspend (cancel: () -> Unit) -> Unit) =
+        launch {
+            val self = coroutineContext[Job]!!
+            step { self.cancel() }
+        }.join()
+
+    @Test
+    fun aCancelDuringTheWriteStillQueuesTheWalkAndClearsTheDraft() =
+        runTest {
+            cancellable { cancel ->
+                save(
+                    write = {
+                        cancel()
+                        yield()
+                        "sha"
+                    },
+                )
+            }
+            assertEquals(listOf("write", "queue", "timing", "cleared"), done)
+            assertEquals(emptyList<String>(), logs)
+        }
+
+    @Test
+    fun aCancelBeforeTheWriteLeavesTheDraft() =
+        runTest {
+            cancellable { cancel ->
+                cancel()
+                save()
+            }
+            assertEquals(emptyList<String>(), done)
+        }
+
+    @Test
+    fun aCancelledStepIsNotLoggedAsAFailure() =
+        runTest {
+            cancellable { cancel ->
+                saveStep("event=draft_failure", { logs += it }) {
+                    cancel()
+                    yield()
+                }
+            }
+            assertEquals(emptyList<String>(), logs)
+        }
+
+    @Test
+    fun noLineOfTheViewModelTakesATitleAFileNameOrAPosition() {
+        val source =
+            File(
+                "src/main/java/codes/madera/crossfog/watch/presentation/features/recording/TraceRecordingViewModel.kt",
+            ).readText()
+        // What a string template takes in, braces or not.
+        val taken = Regex("""\$\{[^}\n]*|\$\w+""").findAll(source).map { it.value }.toList()
+        assertTrue("too few templates were found: ${taken.size}", taken.size > 100)
+        val private = Regex("""title|fileName|[Pp]ath\b|latitude|longitude|latLong|TileId|Message|\.message""")
+        assertEquals(emptyList<String>(), taken.filter { private.containsMatchIn(it) })
+        // Its one draft line goes through saveStep, which says nothing of a cancellation.
+        assertTrue("saveStep(\"event=draft_failure" in source)
+    }
 
     @Test
     fun aCancellationThatIsNotTheSavesOwnIsAFailedStep() =

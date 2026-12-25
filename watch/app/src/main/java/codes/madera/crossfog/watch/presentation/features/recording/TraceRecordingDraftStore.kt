@@ -3,13 +3,25 @@ package codes.madera.crossfog.watch.presentation.features.recording
 import android.content.Context
 import android.util.Log
 import codes.madera.crossfog.watch.data.repository.SettingsRepository
+import codes.madera.crossfog.watch.link.fsyncDirectory
+import codes.madera.crossfog.watch.link.writeFileAtomically
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.mapsforge.core.model.LatLong
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+
+private const val DRAFT_NAME = "current.json"
+
+// Neither is a draft's name: a damaged one is never read again, an unread one only once there is no draft.
+private const val DAMAGED_PREFIX = "damaged-"
+private const val UNREAD_PREFIX = "unread-"
 
 data class TraceRecordingDraftPersistStats(
     val jsonBytesWritten: Int,
@@ -17,8 +29,15 @@ data class TraceRecordingDraftPersistStats(
     val pointCount: Int,
 )
 
+/**
+ * The draft of the running recording, as `current.json`. One that cannot be read is renamed beside it and
+ * never deleted, since it may be a walk.
+ */
 class TraceRecordingDraftStore internal constructor(
     private val draftDir: File,
+    private val syncDir: (File) -> Unit = ::fsyncDirectory,
+    private val readText: (File) -> String = { it.readText() },
+    private val rename: (File, File) -> Boolean = File::renameTo,
     private val log: (String) -> Unit,
 ) {
     constructor(context: Context) : this(
@@ -26,36 +45,102 @@ class TraceRecordingDraftStore internal constructor(
         log = { Log.w("TraceRecording", it) },
     )
 
-    private val metadataFile = File(draftDir, "current.json")
-    private val metadataTempFile = File(draftDir, "current.json.tmp")
+    private val metadataFile = File(draftDir, DRAFT_NAME)
+
+    // The name writeFileAtomically writes under. A kill can leave it behind; it is never read.
+    private val metadataTempFile = File(draftDir, "$DRAFT_NAME.tmp")
     private val legacyGpxFile = File(draftDir, "current.gpx")
     private val legacyGpxTempFile = File(draftDir, "current.gpx.tmp")
 
+    // load() is under it too, so that a recording started while it runs cannot write before it has looked.
+    private val lock = Mutex()
+
+    // Set while current.json holds a draft that could not be read and could not be renamed: it stays as it is.
+    private var unreadError: Throwable? = null
+
     suspend fun load(): TraceRecordingDraft? =
-        withContext(Dispatchers.IO) {
-            runCatching(::readDraft).getOrNull().also { draft ->
-                if (draft != null) deleteLegacyGpxArtifacts()
+        lock.withLock {
+            withContext(Dispatchers.IO) {
+                val draft =
+                    if (Files.notExists(metadataFile.toPath())) takeBackUnread() else loadCurrent()
+                draft.also { if (it != null) deleteLegacyGpxArtifacts() }
             }
         }
 
-    private fun readDraft(): TraceRecordingDraft? =
-        metadataFile
-            .takeIf(File::exists)
-            ?.readText()
-            ?.let(::JSONObject)
-            ?.let { json ->
-                with(TraceRecordingDraftJson) {
-                    json.toTraceRecordingDraft()
-                }
-            }
+    private fun loadCurrent(): TraceRecordingDraft? =
+        readTwice(metadataFile).getOrElse { error ->
+            unreadError = error
+            freeDraftName()
+            null
+        }
+
+    private fun takeBackUnread(): TraceRecordingDraft? {
+        val unread = draftDir.listFiles { file -> file.name.startsWith(UNREAD_PREFIX) }.orEmpty().sorted()
+        for (file in unread) {
+            val draft =
+                readTwice(file).getOrElse { error ->
+                    if (isDamaged(error)) setAside(file, error) else logFailure("draft_still_unread", error)
+                    null
+                } ?: continue
+            // Only as current.json is it cleared by a save or a discard, so one that stays is not restored:
+            // it would come back after it was saved.
+            return draft.takeIf { rename(file, metadataFile) }
+        }
+        return null
+    }
+
+    private fun readTwice(file: File): Result<TraceRecordingDraft> =
+        runCatching { readDraft(file) }.recoverCatching { error ->
+            logFailure("draft_read_failure", error)
+            readDraft(file)
+        }
+
+    private fun readDraft(file: File): TraceRecordingDraft =
+        with(TraceRecordingDraftJson) {
+            JSONObject(readText(file)).toTraceRecordingDraft()
+        }
+
+    // Only what the content itself throws. Anything else (I/O, memory) may pass, so the file is read again later.
+    private fun isDamaged(error: Throwable): Boolean = error is JSONException || error is IllegalArgumentException
+
+    /** Whether current.json may be written or deleted. */
+    private fun freeDraftName(): Boolean {
+        val error = unreadError ?: return true
+        if (setAside(metadataFile, error)) unreadError = null
+        return unreadError == null
+    }
+
+    private fun setAside(
+        file: File,
+        error: Throwable,
+    ): Boolean {
+        val prefix = if (isDamaged(error)) DAMAGED_PREFIX else UNREAD_PREFIX
+        // A free name each time: a rename would replace one that was set aside before.
+        val target =
+            generateSequence(1) { it + 1 }
+                .map { File(draftDir, "$prefix$it.json") }
+                .first { !it.exists() }
+        val moved = rename(file, target)
+        logFailure(if (moved) "draft_set_aside" else "draft_set_aside_failure", error)
+        return moved
+    }
+
+    // By class only, since a message can hold the path or a piece of the content.
+    private fun logFailure(
+        event: String,
+        error: Throwable,
+    ) = log("event=$event error=${error.javaClass.simpleName}")
 
     suspend fun save(
         state: TraceRecordingUiState,
         lastUiAction: String?,
-    ) = withContext(Dispatchers.IO) {
-        if (!draftDir.exists()) {
-            draftDir.mkdirs()
-        }
+    ) = lock.withLock { withContext(Dispatchers.IO) { write(state, lastUiAction) } }
+
+    private fun write(
+        state: TraceRecordingUiState,
+        lastUiAction: String?,
+    ): TraceRecordingDraftPersistStats {
+        if (!freeDraftName()) throw IOException("cannot set the unread draft aside")
         val json =
             JSONObject()
                 .put("active", state.active)
@@ -90,10 +175,9 @@ class TraceRecordingDraftStore internal constructor(
                     },
                 )
         val jsonBytes = json.toString().toByteArray(Charsets.UTF_8)
-        metadataTempFile.writeBytes(jsonBytes)
-        metadataTempFile.renameAtomicallyTo(metadataFile)
+        writeFileAtomically(draftDir, DRAFT_NAME, jsonBytes, syncDir)
         deleteLegacyGpxArtifacts()
-        TraceRecordingDraftPersistStats(
+        return TraceRecordingDraftPersistStats(
             jsonBytesWritten = jsonBytes.size,
             gpxBytesWritten = 0,
             pointCount = state.points.size,
@@ -105,15 +189,17 @@ class TraceRecordingDraftStore internal constructor(
      * no caller can do more about it. By class only, since the message holds the path.
      */
     suspend fun clear(reason: String) {
-        withContext(Dispatchers.IO) {
-            runCatching { Files.deleteIfExists(metadataFile.toPath()) }
-                .onFailure { log("event=draft_clear_failure reason=$reason error=${it.javaClass.simpleName}") }
-            metadataTempFile.delete()
-            deleteLegacyGpxArtifacts()
+        lock.withLock {
+            withContext(Dispatchers.IO) {
+                if (freeDraftName()) {
+                    runCatching { Files.deleteIfExists(metadataFile.toPath()) }
+                        .onFailure { log("event=draft_clear_failure reason=$reason error=${it.javaClass.simpleName}") }
+                }
+                metadataTempFile.delete()
+                deleteLegacyGpxArtifacts()
+            }
         }
     }
-
-    fun draftPath(): String = metadataFile.absolutePath
 
     private fun deleteLegacyGpxArtifacts() {
         legacyGpxFile.delete()
@@ -142,7 +228,8 @@ private object TraceRecordingDraftJson {
             externalIntegratedDistanceMeters = optionalDouble("externalIntegratedDistanceMeters"),
             stepCount = optionalInt("stepCount"),
             lastUiAction = optionalString("lastUiAction"),
-            points = (optJSONArray("points") ?: JSONArray()).toRecordedTracePoints(),
+            // Every draft has the list, so a file without it is not one and must not pass for an empty walk.
+            points = getJSONArray("points").toRecordedTracePoints(),
             recordingMetadata = optJSONObject("recordingMetadata")?.toRecordingCaptureMetadata(),
             heartRateStatistics = decodeRecordingHeartRateStatistics(optJSONObject("heartRateStatistics")?.toString()),
         )
@@ -279,13 +366,3 @@ private fun JSONObject.optionalString(key: String): String? =
     } else {
         optString(key).takeIf { it.isNotBlank() }
     }
-
-private fun File.renameAtomicallyTo(target: File) {
-    if (target.exists()) {
-        target.delete()
-    }
-    if (!renameTo(target)) {
-        copyTo(target, overwrite = true)
-        delete()
-    }
-}
