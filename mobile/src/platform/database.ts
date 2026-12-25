@@ -380,7 +380,8 @@ async function settle(files: DatabaseFiles, history: ReadyHistory): Promise<Outc
 
 /**
  * What a restore starts from: everything an earlier one left is settled, and nothing is open. Rejects when a file could
- * not be looked for, moved or deleted; a history that does not open is no reason not to restore one.
+ * not be looked for, moved or deleted, or when the key that says which of two files makes room could not be read; a
+ * history that does not open is no reason not to restore one.
  */
 export async function prepareRestore(): Promise<MakesRoom> {
   let found = await openAndSettle();
