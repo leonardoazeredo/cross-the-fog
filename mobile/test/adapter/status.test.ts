@@ -146,6 +146,29 @@ it("hide keeps the notice", () => {
   );
 });
 
+const noticeLines = () =>
+  Array.from(document.getElementById("crossfogNotice")!.children, (c) => c.textContent);
+
+it("shows two notices that come one after the other, a line each", () => {
+  status.showNotice("First.");
+  status.showNotice("Second.");
+  expect(noticeLines()).toEqual(["First.", "Second."]);
+});
+
+it("shows the same notice once", () => {
+  status.showNotice("First.");
+  status.showNotice("First.");
+  status.showNotice("Second.");
+  status.showNotice("First.");
+  expect(noticeLines()).toEqual(["First.", "Second."]);
+});
+
+it("shows a notice as text, never as markup", () => {
+  status.showNotice("<b>First.</b>");
+  expect(noticeLines()).toEqual(["<b>First.</b>"]);
+  expect(document.querySelector("#crossfogNotice b")).toBeNull();
+});
+
 it("the dev button drops the cache", async () => {
   const cache: FogCache = {
     get: vi.fn(),

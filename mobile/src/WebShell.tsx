@@ -30,7 +30,12 @@ import { subscribeIncoming } from "./import/incomingQueue.js";
 import { pickBackupFile } from "./import/pick.js";
 import { createNativeWatchLink } from "./link/watchLink.js";
 import { createScratch, pickRestoreFile, saveFileAs } from "./platform/backupPlatform.js";
-import { createDatabase, historyGate, restoreNoticeRead } from "./platform/database.js";
+import {
+  createDatabase,
+  historyGate,
+  restoreNoticeDue,
+  restoreNoticeRead,
+} from "./platform/database.js";
 import { createExpoFileStore } from "./platform/expoFileStore.js";
 import { createExportFs } from "./platform/exportFiles.js";
 import { createOpenBackup } from "./platform/expoSqliteDriver.js";
@@ -250,6 +255,7 @@ export function WebShell(): React.JSX.Element {
       result: alerts.result,
       notice: alerts.notice,
       noticeRead: restoreNoticeRead,
+      noticeDue: restoreNoticeDue,
     });
   }, [alerts]);
 

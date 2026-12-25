@@ -45,7 +45,7 @@ export const COPY = {
   restoredHistoryDamagedOlderBack:
     "The restored history was damaged, so your earlier history is back. Restore your backup again.",
   restoredHistoryDamagedKept:
-    "The restored history is damaged. Some walks may be missing. Restore your backup again.",
+    "The restored history is damaged. Some or all walks may be missing. Restore your backup again.",
   restoreRunning: "A restore is running. Try again when it is done.",
   restoreBusy: "Wait for the import to finish, then try again.",
   restoreConfirmTitle: "Replace everything on this phone with this backup?",

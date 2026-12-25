@@ -131,7 +131,11 @@ export function createStatus(doc: Document, actions: StatusActions, now: () => n
     },
 
     showNotice(text) {
-      noticeEl.textContent = text;
+      // Two failures can be told one after the other, and the second must not hide the first.
+      if (Array.from(noticeEl.children).some((line) => line.textContent === text)) return;
+      const line = doc.createElement("div");
+      line.textContent = text;
+      noticeEl.appendChild(line);
     },
 
     hide() {

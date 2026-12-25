@@ -2,11 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { migrate } from "../../../src/db/schema.js";
 import { createActivityStore } from "../../../src/history/activityStore.js";
 import { createMemoryActivityStore } from "../../../src/history/memoryStores.js";
-import type { ActivityStore } from "../../../src/history/types.js";
 import { createNodeSqliteDriver } from "../../support/nodeSqliteDriver.js";
 import { activity } from "./fixtures.js";
 
-const impls: [string, () => Promise<ActivityStore>][] = [
+const impls: [string, () => Promise<ReturnType<typeof createActivityStore>>][] = [
   [
     "sqlite",
     async () => {
@@ -21,13 +20,13 @@ const impls: [string, () => Promise<ActivityStore>][] = [
 describe.each(impls)("activity store (%s)", (_name, make) => {
   it("stores a new activity", async () => {
     const s = await make();
-    expect(await s.add(activity())).toEqual({ stored: true });
+    expect(await s.add(activity())).toMatchObject({ stored: true });
   });
 
   it("leaves the first record alone when the same id comes again", async () => {
     const s = await make();
     await s.add(activity({ gpx: "first" }));
-    expect(await s.add(activity({ gpx: "second" }))).toEqual({ stored: false });
+    expect(await s.add(activity({ gpx: "second" }))).toMatchObject({ stored: false });
     expect(await s.gpx(activity().id)).toBe("first");
     expect(await s.list()).toHaveLength(1);
   });

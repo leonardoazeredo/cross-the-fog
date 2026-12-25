@@ -8,7 +8,7 @@ export type HistoryDatabase =
   | {
       kind: "ready";
       db: SqlDriver;
-      /** A later open can still put an older file in the place of this one, so nothing here is the only copy yet. */
+      /** A later open can still put an older file in the place of this one, so a walk that comes in now stays staged too. */
       provisional?: boolean;
       /** What a start did about a damaged restored file; it is here at every start until the owner has read it. */
       restoreNotice?: RestoreNotice;
