@@ -272,6 +272,8 @@ internal class WatchPairing(
             }
             // Outside anything that catches: a pin that cannot be read is not one that is not there.
             val isPaired = pins.get() != null
+            // An attempt that was left meanwhile must not clear the pin or make a key.
+            goOn()
             val key = if (isPaired) keyBesideAPin(pins) else identity.withoutAPin(::keyNotUsable)
             goOn()
             if (key == null) return PairingState.KeyUnusable(again = keyWasUnusable)

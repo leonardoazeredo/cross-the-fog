@@ -83,7 +83,7 @@ class WatchPairingLeaveTest {
             rig.awaitIdle()
             assertEquals("shown after the leave", shown, rig.states.size)
             // The look for the key is one step. With no pin stored all it can do is make one that nothing relies on.
-            val key = if (step == "get" || step == "key?") listOf("key?", "load") else emptyList()
+            val key = if (step == "key?") listOf("load") else emptyList()
             val asked = rig.steps.drop(taken).filter { (it in beforeTheCode && it !in key) || it == "start" }
             assertEquals("asked for after the leave", emptyList<String>(), asked)
             rig.assertStored(null)
@@ -151,6 +151,21 @@ class WatchPairingLeaveTest {
         rig.at["closed"] = { (rig.clock as ManualClock).run { onRead = { move(RUNS_OUT_MS) } } }
         rig.leaveAtOnce()
         rig.awaitIdle()
+    }
+
+    @Test
+    fun leavingWhileThePinIsReadKeepsItAndMakesNoKey() {
+        rig.stored.put(HandOffKeys.other.spkiHash())
+        rig.hasKey = false
+        val gate = rig.holdAt("get")
+        rig.pairing.open()
+        gate.awaitArrival("the look for the pin")
+        rig.leaveAtOnce()
+        gate.open()
+        rig.awaitIdle()
+        assertEquals("get", rig.steps.last { it != "release" })
+        rig.assertStored(HandOffKeys.other)
+        assertEquals(listOf("pairing ended: left"), rig.logged.toList())
     }
 
     /** One step, which is done to its end: a pin that goes with its key, and a key that nothing relies on yet. */
