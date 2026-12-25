@@ -24,8 +24,8 @@ export type RestoreResult =
   | "noSpace";
 
 /**
- * A restore failed after it staged the fog store's pending copy and discarded it again. A page the renderer's
- * death had served that copy is still showing it, so the caller reloads the page; `cause` is the original failure.
+ * A restore failed after it staged the fog store's pending copy and discarded it again. A page that waited for a shared
+ * file's import beside the restore can still show that copy, so the caller reloads the page; `cause` is the original failure.
  * The message is the cause's when that is an `Error` (callers only ever log the class).
  */
 export class RestoreFailedAfterStagingError extends Error {
@@ -148,8 +148,6 @@ export function createRestoreFlow(deps: RestoreDeps): { run(): Promise<RestoreRe
           // Only a copy that was staged can have been served to a page.
           throw staged ? new RestoreFailedAfterStagingError(e) : e;
         }
-        // After a promote, a pending.json that stays names the saved zip: it is served as a pending copy and dropped on the
-        // page's verdict. A leftover import's zip can be gone by then, and the page waits for it until the next start.
         const dropLeftover = () =>
           fogStore.discardPending().catch((e: unknown) => {
             warnClass("restore", "could not clear a leftover import", e);
@@ -161,8 +159,10 @@ export function createRestoreFlow(deps: RestoreDeps): { run(): Promise<RestoreRe
             warnClass("restore", "could not replace the saved fog", e);
             // The history is already the backup's; the page must reload even though the fog could not follow. A promote
             // can throw after it has taken effect, so the store is asked what is saved now.
-            if (!(await isSavedCopy(fogStore, staged, "restore"))) return "fogNotReplaced";
+            const replaced = await isSavedCopy(fogStore, staged, "restore");
+            // Or the next start would tell of this copy again.
             await dropLeftover();
+            if (!replaced) return "fogNotReplaced";
           }
         } else await dropLeftover();
 

@@ -321,73 +321,10 @@ describe("import flow failures", () => {
     onlyNamesLogged();
   });
 
-  it("drops a verdict's copy instead of keeping it when no import is running", async () => {
-    const calls: string[] = [];
-    const { flow, queued, notified } = setup({
-      promotePending: async () => void calls.push("promote"),
-      discardPending: async () => void calls.push("discard"),
-    });
-
-    await flow.loaded(LOADED_OK);
-
-    expect(calls).toEqual(["discard"]);
-    expect(queued).toEqual([]);
-    expect(notified).toEqual([]);
-    expect(flow.active()).toBe(false);
-  });
-
-  it("reloads the page after dropping a verdict's copy, and leaves it alone when the drop fails", async () => {
-    const dropped = setup({});
-    await dropped.flow.loaded(LOADED_OK);
-    expect(dropped.remounts()).toBe(1);
-
-    const stuck = setup({ discardPending: fail });
-    await stuck.flow.loaded(LOADED_OK);
-    expect(stuck.remounts()).toBe(0);
-    expect(stuck.notified).toEqual([]);
-    expect(stuck.queued).toEqual([]);
-    onlyNamesLogged();
-  });
-
-  it("says once that a leftover import failed when nobody was told of it", async () => {
-    const told = setup({ discardPending: async () => "untold" });
-    await told.flow.loaded(LOADED_OK);
-    expect(told.remounts()).toBe(1);
-    expect(told.queued).toEqual([COPY.importFailed]);
-    expect(told.notified).toEqual([]);
-
-    // No page comes that could show a notice.
-    const stuck = setup({ discardPending: async () => "untold" }, fail);
-    await stuck.flow.loaded(LOADED_OK);
-    expect(stuck.queued).toEqual([]);
-    expect(stuck.notified).toEqual([COPY.importFailed]);
-    onlyNamesLogged();
-  });
-
-  it("drops a bad verdict's leftover copy with no 'not a backup' notice", async () => {
-    const calls: string[] = [];
-    const { flow, queued, notified, remounts } = setup({
-      discardPending: async () => void calls.push("discard"),
-    });
-
-    await flow.loaded({
-      v: 1,
-      type: "loaded",
-      fingerprint: META.sha256,
-      ok: false,
-      reason: "unzip",
-    });
-
-    expect(calls).toEqual(["discard"]);
-    expect(remounts()).toBe(1);
-    expect(queued).toEqual([]);
-    expect(notified).toEqual([]);
-  });
-
-  it("drops a leftover copy's verdict while the picker is open and keeps that import going", async () => {
+  it("does nothing on a verdict that no import waits for, also while the picker is open", async () => {
     const calls: string[] = [];
     let chosen: (f: SourceFile | null) => void = () => undefined;
-    const { flow } = setup(
+    const { flow, queued, notified, remounts } = setup(
       {
         promotePending: async () => void calls.push("promote"),
         discardPending: async () => void calls.push("discard"),
@@ -396,24 +333,46 @@ describe("import flow failures", () => {
       undefined,
       () => new Promise((r) => (chosen = r)),
     );
+    await flow.loaded(LOADED_OK);
     const picking = flow.pick();
-
     await flow.loaded(LOADED_OK);
 
-    expect(calls).toEqual(["discard"]);
+    expect(calls).toEqual([]);
+    expect(remounts()).toBe(0);
+    expect([...queued, ...notified]).toEqual([]);
     expect(flow.active()).toBe(true);
     chosen(null);
     await picking;
   });
 
-  it("does not reject when the page cannot be reloaded after dropping a verdict's copy", async () => {
-    const { flow, notified, queued } = setup({}, fail);
-
-    await expect(flow.loaded(LOADED_OK)).resolves.toBeUndefined();
-
-    expect(notified).toEqual([]);
-    expect(queued).toEqual([]);
-    onlyNamesLogged();
+  it("has ended before the share queued behind it asks its question, and not before it is kept", async () => {
+    let promoted!: () => void;
+    let answer!: (yes: boolean) => void;
+    const { flow } = setup(
+      {
+        promotePending: () => new Promise((resolve) => (promoted = resolve)),
+        current: async () => PREVIOUS,
+      },
+      undefined,
+      undefined,
+      undefined,
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    await flow.ended();
+    await flow.pick();
+    await flow.ended();
+    await flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" });
+    const verdict = flow.loaded(LOADED_OK);
+    let ended = false;
+    const waited = [flow.ended(), flow.ended()].map((e) => e.then(() => (ended = true)));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(ended).toBe(false);
+    promoted();
+    await Promise.all(waited);
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    answer(false);
+    await verdict;
+    expect(flow.active()).toBe(false);
   });
 
   it("still takes a queued share when the unkept copy cannot be dropped either", async () => {

@@ -55,13 +55,10 @@ export interface ImportFlow {
   refuse(file: SourceFile): Promise<void>;
   /**
    * The page's verdict on the pending copy; the caller has checked that the copy is the pending one. `judged` is the import
-   * that waited when the page was served the copy, null for a leftover's; left out, it is the running one. Any other import
-   * is left alone, and so is one that is already ending.
+   * that waited when the page was served the copy; left out, it is the running one. Any other import is left alone, and so
+   * is one that is already ending.
    */
-  loaded(
-    msg: Extract<WebToNative, { type: "loaded" }>,
-    judged?: RunningImport | null,
-  ): Promise<void>;
+  loaded(msg: Extract<WebToNative, { type: "loaded" }>, judged?: RunningImport): Promise<void>;
   /**
    * The page died: an import that waits for its verdict is abandoned, and a share queued behind it is dropped. One whose
    * file is still being picked or copied goes on, since the page never had its copy, and so does one that is already
@@ -77,6 +74,8 @@ export interface ImportFlow {
   fail(served: RunningImport | null): Promise<void>;
   /** The import that waits for the page's verdict; null when there is none or it is already ending. */
   waiting(): RunningImport | null;
+  /** Settles when no import is being ended any more; a share queued behind one may still ask its question then. */
+  ended(): Promise<void>;
   /**
    * The store no longer gives this import's staged copy, so no verdict can come: it is ended and the user told.
    * Another import, or one already ending, is left alone. Not while a restore runs: this clears the pending copy,
@@ -89,6 +88,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
   const { store } = deps;
 
   let running: RunningImport | null = null;
+  let onEnd: (() => void)[] = [];
   let pendingShare: SourceFile | null = null;
   // Two files the flow has taken in can have one address, and one release would delete the copy the other still needs
   // (a queued share's, or the one a running import is still reading). Each holds its uri until the flow is done with it,
@@ -98,6 +98,9 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
   function clearRunning(): void {
     running = null;
     deps.setBusy(false);
+    const waited = onEnd;
+    onEnd = [];
+    for (const resolve of waited) resolve();
   }
 
   const waiting = () => (running?.step === "waiting" ? running : null);
@@ -119,13 +122,12 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
   }
 
   // A promote that failed without saving the new fog leaves the copy pending and the page showing it, and the next
-  // start's recover would drop it and tell the user a second time. So the copy goes now and the previous fog comes back, with one notice.
+  // start would drop it and tell the user a second time. So the copy goes now and the previous fog comes back, with one notice.
   async function dropUnkeptCopy(): Promise<void> {
     try {
       await store.discardPending();
     } catch (e) {
-      // The copy stays, and a remount would serve it as the pending copy again and let the page's next verdict keep
-      // it after the user was told it failed. The page is left alone and the next start drops the copy.
+      // The page is left alone. The next one is served the saved fog, and the next start drops the copy.
       warnClass("import", "could not drop an import it could not keep", e);
       deps.notify(COPY.importFailed);
       await endImport();
@@ -214,8 +216,8 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       return true;
     } catch (e) {
       warnClass("import", "could not show an import", e);
-      // The native remount is a state bump that does not throw today; should one fail, the copy goes, or the
-      // next `ready` would load the import the user was just told had failed.
+      // The native remount is a state bump that does not throw today; should one fail, the copy goes, or the next start
+      // would tell of it again.
       try {
         await store.discardPending();
       } catch (e2) {
@@ -313,35 +315,10 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       await release(file);
     },
 
-    async loaded(msg, judged = running) {
+    async loaded(msg, judged = running ?? undefined) {
       // The page's death or a missing copy can have claimed the import while the controller was still reading the store.
-      // One that copies its file is about to put it in the place of a leftover, and a drop now would take that instead.
-      if (running?.step === "ending" || running?.step === "copying") return;
       const mine = waiting();
-      if (!mine) {
-        // A pending copy served while no import is waiting for a verdict is one the user was told had failed (a discard
-        // that failed, a restore whose promote failed, a store read that ended an import), or one that an earlier start
-        // left and this one could not tell of; an import still choosing its file has staged nothing. A verdict on it must
-        // not keep it.
-        let dropped: "untold" | undefined;
-        try {
-          dropped = await store.discardPending();
-        } catch (e) {
-          // No remount: it would serve the same copy again.
-          warnClass("import", "could not drop a leftover import", e);
-          return;
-        }
-        // The page is showing the copy that was just dropped.
-        try {
-          await deps.remount();
-          if (dropped === "untold") tellAfterRemount(COPY.importFailed);
-        } catch (e) {
-          warnClass("import", "could not reload after dropping a leftover import", e);
-          if (dropped === "untold") deps.notify(COPY.importFailed);
-        }
-        return;
-      }
-      if (judged !== mine) return;
+      if (!mine || judged !== mine) return;
       mine.step = "ending";
       // A copy with tiles that could not be read would drop their fog from the saved one, so it only stands where
       // nothing is saved.
@@ -364,7 +341,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
           await dropUnkeptCopy();
           return;
         }
-        // No remount: after a failed discard the page would be handed the same bad copy again.
+        // The page is left alone, as in `dropUnkeptCopy`.
         warnClass("import", "could not drop a bad import", e);
         deps.notify(COPY.importFailed);
         await endImport();
@@ -395,6 +372,10 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
 
     waiting,
 
+    async ended() {
+      if (running?.step === "ending") await new Promise<void>((resolve) => onEnd.push(resolve));
+    },
+
     async copyGone(lost) {
       if (waiting() !== lost) return;
       lost.step = "ending";
@@ -413,7 +394,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     async processGone(restoring, dying = waiting()) {
       if (!dying) return;
       // While a restore runs a missing copy may be its own, staged after this look. One that cannot be read may still be
-      // on disk, and the next `ready` would serve it with no import running, so it is dropped unread.
+      // on disk, and the next start would tell of it again, so it is dropped unread.
       let missing = false;
       try {
         missing = (await store.pending()) === null;

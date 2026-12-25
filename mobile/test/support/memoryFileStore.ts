@@ -6,6 +6,8 @@ export class SimulatedCrash extends Error {}
 export interface MemoryFileStore extends FileStore {
   files: Map<string, Uint8Array>;
   mutations: number;
+  /** `crashAtMutation` was reached; every write and delete after it throws too. */
+  crashed: boolean;
 }
 
 export function createMemoryFileStore(opts?: {
@@ -17,10 +19,12 @@ export function createMemoryFileStore(opts?: {
   const sources: Record<string, Uint8Array> = opts?.sources ?? {};
   const crashAt = opts?.crashAtMutation;
   let mutations = 0;
+  let crashed = false;
 
   function tick(fn: () => void): void {
     const next = mutations + 1;
     if (crashAt != null && next === crashAt) {
+      crashed = true;
       throw new SimulatedCrash(`crash at mutation ${next}`);
     }
     fn();
@@ -33,6 +37,9 @@ export function createMemoryFileStore(opts?: {
     },
     get mutations() {
       return mutations;
+    },
+    get crashed() {
+      return crashed;
     },
 
     async list() {

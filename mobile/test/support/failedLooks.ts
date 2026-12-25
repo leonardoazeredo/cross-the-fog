@@ -5,8 +5,11 @@ import type { MemoryFileStore } from "./memoryFileStore.js";
 export type Failure = "nothing" | "throws";
 
 export interface Faults {
-  /** The looks that fail: `times` in a row (1 when left out), from the `nth` from now on; only those `at` one file count. */
-  look?: { nth: number; times?: number; how: Failure; at?: string };
+  /**
+   * The looks that fail: `times` in a row (1 when left out), from the `nth` from now on, and the one that is number `also`;
+   * only those `at` one file count.
+   */
+  look?: { nth: number; times?: number; also?: number; how: Failure; at?: string };
   /** The `nth` write or delete from now on throws, and has its effect all the same when `after`. */
   write?: { nth: number; after: boolean };
 }
@@ -30,7 +33,9 @@ export function failAt(
   function look<T>(answer: () => T, nothing: T, name?: string): T {
     if (bad?.at !== undefined && bad.at !== name) return answer();
     looks++;
-    if (!bad || looks < bad.nth || looks >= bad.nth + (bad.times ?? 1)) return answer();
+    if (!bad) return answer();
+    const inRow = looks >= bad.nth && looks < bad.nth + (bad.times ?? 1);
+    if (!inRow && looks !== bad.also) return answer();
     if (bad.how === "throws") throw new TypeError("path detail");
     return nothing;
   }
