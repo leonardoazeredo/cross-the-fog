@@ -149,17 +149,17 @@ class SaveAsCopyTest {
   }
 
   @Test
-  fun aDocumentThatGivesNoStreamStays() {
+  fun aDocumentThatGivesNoAnswerStays() {
     failedBeforeTheTargetIsOpen { null }
     assertFalse(deleted)
     assertTrue(reported.isEmpty())
   }
 
   @Test
-  fun aDocumentThatCannotBeReadStaysAndOnlyTheClassIsLogged() {
+  fun aDocumentThatCannotBeLookedAtStaysAndOnlyTheClassIsLogged() {
     failedBeforeTheTargetIsOpen { throw SecurityException("no access to a made-up document") }
     assertFalse(deleted)
-    assertEquals(listOf("could not read a document after a failed save: SecurityException"), reported)
+    assertEquals(listOf("could not look at a document after a failed save: SecurityException"), reported)
   }
 
   @Test

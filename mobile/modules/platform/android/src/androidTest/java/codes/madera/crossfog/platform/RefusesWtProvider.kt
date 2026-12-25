@@ -7,12 +7,21 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import java.io.File
 
-/** A document provider that takes "w" only, and whose "w" does not cut. For [SaveAsTest], which owns the files. */
+/**
+ * A document provider that takes "w" and "r" only, and whose "w" does not cut. Under [PIPE] its "r" is a pipe that ends
+ * at once, as `openPipeHelper` leaves one when it could fetch nothing. For [SaveAsTest], which owns the files.
+ */
 class RefusesWtProvider : ContentProvider() {
   override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-    if (mode != "w") throw UnsupportedOperationException("only w")
+    if (mode == "r" && uri.pathSegments.first() == PIPE) {
+      val (read, write) = ParcelFileDescriptor.createPipe()
+      write.close()
+      return read
+    }
+    if (mode != "w" && mode != "r") throw UnsupportedOperationException("only w and r")
     val file = File(context!!.cacheDir, "saveas-test/${uri.lastPathSegment}")
-    return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY)
+    val access = if (mode == "r") ParcelFileDescriptor.MODE_READ_ONLY else ParcelFileDescriptor.MODE_WRITE_ONLY
+    return ParcelFileDescriptor.open(file, access)
   }
 
   override fun onCreate() = true
@@ -30,5 +39,6 @@ class RefusesWtProvider : ContentProvider() {
 
   companion object {
     const val AUTHORITY = "codes.madera.crossfog.platform.test.refuseswt"
+    const val PIPE = "pipe"
   }
 }

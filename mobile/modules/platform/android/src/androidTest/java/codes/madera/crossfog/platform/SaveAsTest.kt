@@ -198,6 +198,18 @@ class SaveAsTest {
   }
 
   @Test
+  fun aFileHandedOverAsAPipeThatEndsAtOnceStays() {
+    val target = existingDocument()
+    val uri = Uri.parse("content://${RefusesWtProvider.AUTHORITY}/${RefusesWtProvider.PIPE}/${target.name}")
+    var deleted = false
+    val saver = SaveAs(context.contentResolver, context.cacheDir, deleteDocument = { deleted = true })
+
+    assertThrows(IOException::class.java) { saver.copyToUri(File(dir, "gone.bin").path, uri) }
+    assertFalse(deleted)
+    assertArrayEquals(data(100), target.readBytes())
+  }
+
+  @Test
   fun aHalfWrittenFileThatWasThereIsDeleted() {
     val source = File(dir, "s.bin").apply { writeBytes(data(10)) }
     val target = existingDocument()

@@ -27,10 +27,13 @@ internal interface OpenDocument : Closeable {
   fun cut()
 }
 
+private fun regularSize(descriptor: ParcelFileDescriptor): Long? =
+  Os.fstat(descriptor.fileDescriptor).takeIf { OsConstants.S_ISREG(it.st_mode) }?.st_size
+
 private class DescriptorDocument(private val descriptor: ParcelFileDescriptor) : OpenDocument {
   override val output = ParcelFileDescriptor.AutoCloseOutputStream(descriptor)
 
-  override fun fileSize() = Os.fstat(descriptor.fileDescriptor).takeIf { OsConstants.S_ISREG(it.st_mode) }?.st_size
+  override fun fileSize() = regularSize(descriptor)
 
   override fun cut() = Os.ftruncate(descriptor.fileDescriptor, 0)
 
@@ -62,8 +65,9 @@ class SaveAs(
         source.inputStream() to expected
       },
       target = { mode -> resolver.openFileDescriptor(uri, mode)?.let(::DescriptorDocument) },
-      // The file is asked, not the provider's table: a size that was never recorded there can read as 0.
-      targetIsEmpty = { resolver.openInputStream(uri)?.use { it.read() == -1 } },
+      // The file's own size: a provider's table can hold 0 for a size never recorded, and a read cannot tell an empty
+      // file from a pipe that ends at once because its provider could not fetch anything.
+      targetIsEmpty = { resolver.openFileDescriptor(uri, "r")?.use { regularSize(it) == 0L } },
       delete = { deleteQuietly(uri) },
       report = report,
     )
@@ -121,7 +125,7 @@ class SaveAs(
      * Writes the source, given with its length, into the target, so that a save over a longer file leaves only the
      * new bytes. The document may be a file that the user chose to replace, so a failure deletes it only once it is
      * open and, where it is a regular file, cut to nothing, or when it is known to be empty, which is what the picker
-     * has just made: a leftover empty file costs less than a lost one. What is no regular file cannot be looked at or
+     * has just made: a leftover empty file costs less than a lost one. What is no regular file has no size to read or
      * cut, and counts as begun when it opens.
      */
     internal fun save(
@@ -137,7 +141,7 @@ class SaveAs(
         try {
           targetIsEmpty() == true
         } catch (e: Exception) {
-          report("could not read a document after a failed save: ${e.javaClass.simpleName}")
+          report("could not look at a document after a failed save: ${e.javaClass.simpleName}")
           false
         }
 
