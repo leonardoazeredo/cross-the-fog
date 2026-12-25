@@ -81,7 +81,7 @@ describe("the bench test runner", () => {
     const marker = join(tmpdir(), `bench-test-ran-${process.pid}`);
     const dir = folder({
       "a.test.js": ok("a.test.js"),
-      "b.test.js": "console.log('on stdout'); console.error('the reason'); process.exit(3)",
+      "b.test.js": `console.log('on stdout'); console.error('the reason'); ${ok("b.test.js")} process.exit(3)`,
       "c.test.js": `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`,
     });
     try {
