@@ -8,7 +8,7 @@ import kotlinx.coroutines.withContext
 /**
  * Writes the recording and does what follows. Only [write] can fail the save: once it has returned the
  * GPX is on the watch, and a save reported as failed would be saved again as a second walk.
- * [clearDraft] runs as soon as the walk is written and queued, also when the save is cancelled meanwhile.
+ * [clearDraft] runs as soon as the walk is written and queued, so that a kill soon after finds no draft.
  * It must not throw, since the walk is saved by then; it logs its own failure.
  * Answers whether the walk was queued for the phone. [readBack] gives the tokens of the line that says
  * the saved file was verified.
@@ -25,8 +25,8 @@ internal suspend fun writeRecordingThenFollow(
     log: (String) -> Unit,
 ): Boolean {
     currentCoroutineContext().ensureActive()
-    // One block that no cancel cuts: a GPX left beside its draft comes back at the next start as a walk
-    // still running, and would be saved twice.
+    // Nothing cancels a save today. Should something, it must not cut between the write and the clear: a GPX
+    // left beside its draft comes back at the next start as a walk still running, and would be saved twice.
     val queued =
         withContext(NonCancellable) {
             val sha256 = write()

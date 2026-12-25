@@ -84,7 +84,9 @@ class TraceRecordingDraftStore internal constructor(
                 } ?: continue
             // Only as current.json is it cleared by a save or a discard, so one that stays is not restored:
             // it would come back after it was saved.
-            return draft.takeIf { rename(file, metadataFile) }
+            if (rename(file, metadataFile)) return draft
+            log("event=draft_take_back_failure")
+            return null
         }
         return null
     }
@@ -106,7 +108,8 @@ class TraceRecordingDraftStore internal constructor(
     /** Whether current.json may be written or deleted. */
     private fun freeDraftName(): Boolean {
         val error = unreadError ?: return true
-        if (setAside(metadataFile, error)) unreadError = null
+        // One look that failed can have set this with no draft there: then there is nothing to move.
+        if (Files.notExists(metadataFile.toPath()) || setAside(metadataFile, error)) unreadError = null
         return unreadError == null
     }
 
@@ -175,7 +178,7 @@ class TraceRecordingDraftStore internal constructor(
                     },
                 )
         val jsonBytes = json.toString().toByteArray(Charsets.UTF_8)
-        writeFileAtomically(draftDir, DRAFT_NAME, jsonBytes, syncDir)
+        writeFileAtomically(draftDir, DRAFT_NAME, jsonBytes, syncDir, rename)
         deleteLegacyGpxArtifacts()
         return TraceRecordingDraftPersistStats(
             jsonBytesWritten = jsonBytes.size,

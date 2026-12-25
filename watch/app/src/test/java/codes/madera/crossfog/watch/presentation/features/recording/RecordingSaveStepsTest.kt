@@ -237,9 +237,14 @@ class RecordingSaveStepsTest {
                 "src/main/java/codes/madera/crossfog/watch/presentation/features/recording/TraceRecordingViewModel.kt",
             ).readText()
         // What a string template takes in, braces or not.
-        val taken = Regex("""\$\{[^}\n]*|\$\w+""").findAll(source).map { it.value }.toList()
+        val taken = Regex("""\$\{[^}]*|\$\w+""").findAll(source).map { it.value }.toList()
         assertTrue("too few templates were found: ${taken.size}", taken.size > 100)
-        val private = Regex("""title|fileName|[Pp]ath\b|latitude|longitude|latLong|TileId|Message|\.message""")
+        // An error, and what a failed result holds, go in by class only.
+        val private =
+            Regex(
+                """(?i)title|fileName|path\b|latitude|longitude|latLong|tileId|message|""" +
+                    """(\berror\b|exceptionOrNull\(\))(?!\??\.javaClass)""",
+            )
         assertEquals(emptyList<String>(), taken.filter { private.containsMatchIn(it) })
         // Its one draft line goes through saveStep, which says nothing of a cancellation.
         assertTrue("saveStep(\"event=draft_failure" in source)

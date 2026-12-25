@@ -133,6 +133,17 @@ class TraceRecordingDraftStoreTest {
             assertTrue(File(draftDir, "current.json").exists())
         }
 
+    // The real directory sync and a rename over an existing file, which only a device has.
+    @Test
+    fun aSecondSaveReplacesTheDraftAndLeavesNoTemporaryFile() =
+        runBlocking {
+            store.save(state = recoveryState(), lastUiAction = "start")
+            store.save(state = recoveryState().copy(distanceMeters = 5_000.0), lastUiAction = "pause")
+
+            assertEquals(5_000.0, requireNotNull(store.load()).distanceMeters, 0.0)
+            assertEquals(listOf("current.json"), draftDir.list()!!.toList())
+        }
+
     private fun recoveryState() =
         TraceRecordingUiState(
             active = true,
