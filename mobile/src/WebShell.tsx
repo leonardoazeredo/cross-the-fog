@@ -21,6 +21,7 @@ import { pickE2eFixture } from "./e2e/fixturePicker.js";
 import { createBackupFlows } from "./flows/backup.js";
 import { type ComposedFlows, createFlows } from "./flows/compose.js";
 import { createExportFlow, type ExportFlow } from "./flows/exportFlow.js";
+import { openHistoryAtStart } from "./flows/historyAtStart.js";
 import { createReleaseFailures } from "./flows/releaseFailures.js";
 import { createReloadGuard } from "./fog/reloadGuard.js";
 import { createFogStore } from "./fog/store.js";
@@ -29,7 +30,12 @@ import { subscribeIncoming } from "./import/incomingQueue.js";
 import { pickBackupFile } from "./import/pick.js";
 import { createNativeWatchLink } from "./link/watchLink.js";
 import { createScratch, pickRestoreFile, saveFileAs } from "./platform/backupPlatform.js";
-import { createDatabase } from "./platform/database.js";
+import {
+  createDatabase,
+  historyGate,
+  restoreNoticeDue,
+  restoreNoticeRead,
+} from "./platform/database.js";
 import { createExpoFileStore } from "./platform/expoFileStore.js";
 import { createExportFs } from "./platform/exportFiles.js";
 import { createOpenBackup } from "./platform/expoSqliteDriver.js";
@@ -243,19 +249,14 @@ export function WebShell(): React.JSX.Element {
 
   // Opens the database (shared with the hand-off) so the migration runs at startup and a lost key is surfaced; the open never creates an empty history over a lost key.
   useEffect(() => {
-    createDatabase().then(
-      (h) => {
-        if (h.kind === "keyLost") alerts.result(COPY.historyKeyLost);
-      },
-      (e) => {
-        // Log the error name only: SQLite messages can include file paths, and logs must not carry location data.
-        console.warn(
-          "crossfog: history database did not open",
-          e instanceof Error ? e.name : "unknown",
-        );
-        alerts.result(COPY.historyOpenFailed);
-      },
-    );
+    void openHistoryAtStart({
+      // Behind the gate, since an open settles what a restore left and would do that to one that is running.
+      open: () => historyGate.shared(() => createDatabase()),
+      result: alerts.result,
+      notice: alerts.notice,
+      noticeRead: restoreNoticeRead,
+      noticeDue: restoreNoticeDue,
+    });
   }, [alerts]);
 
   useFocusEffect(

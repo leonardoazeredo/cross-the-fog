@@ -24,22 +24,26 @@ class SavedFogUnreadError extends Error {
 }
 
 export interface FogStore {
-  /** Does not reject when it cannot tell what is saved: every file stays, and an import left among them is `untold`. */
+  /**
+   * Clears what an earlier run of the app left. Does not reject: when it cannot tell what is saved every file stays, and a
+   * file that cannot be deleted stays alone. `discardedPending`: an import was left that is not the saved copy, and its
+   * pending.json is gone, so no later start tells of it. After a Clear that was cut short it is false, and a log line is
+   * all that is left of such an import.
+   */
   recover(): Promise<{ discardedPending: boolean }>;
   /**
-   * Null when nothing is saved, and also when no list since the start has shown a pointer; rejects when a copy may be
-   * saved, but cannot be told.
+   * Null when nothing is saved, also while a pointer stays that a Clear cut short has left, and when no list since the
+   * start has shown a pointer; rejects when a copy may be saved, but cannot be told.
    */
   current(): Promise<CopyMeta | null>;
-  /** Null also when pending.json could not be looked at. */
+  /**
+   * Null also when pending.json could not be looked at. No import need be running: a copy that could not be dropped, or that
+   * no start could tell of, stays until a start that can.
+   */
   pending(): Promise<CopyMeta | null>;
   beginImport(file: SourceFile, source: CopyMeta["source"]): Promise<CopyMeta>;
   promotePending(): Promise<void>;
-  /**
-   * `untold`: the import that went was left by an earlier start, `recover` could not tell of it, and it was not seen to be
-   * the saved copy.
-   */
-  discardPending(): Promise<"untold" | undefined>;
+  discardPending(): Promise<void>;
   clear(): Promise<void>;
 }
 
@@ -106,9 +110,11 @@ export function createFogStore(
   // Android answers a folder it cannot list with no names, which is what a new phone has. The store remembers that it has
   // seen or written a pointer, so that an empty list after it is known for a failed one.
   let pointerSeen = false;
-  // An import that an earlier start left can still be staged, and `recover` could not tell. Known here, since a restore
-  // stages its copy without the import flow.
-  let untoldLeft = false;
+
+  // What the last start found named by a pointer whose zip was gone, as after a Clear that was cut short. The pointer can
+  // stay for many starts, and its copy is no saved fog, also when the same file is staged again and its zip is back. The
+  // copies and not the pointers' names, which the next import can get again.
+  let goneCopies: CopyMeta[] = [];
 
   /** One list for each change: what it names decides what is saved and what may be deleted. */
   async function look(): Promise<string[]> {
@@ -130,31 +136,50 @@ export function createFogStore(
     return text != null ? parseMeta(text) : null;
   }
 
-  // A damaged newest pointer is no answer: the start after this one decides what is left of it.
+  // The newest pointer whose zip is there, as a start keeps it. When none has its zip, the newest that had one at the start:
+  // a zip that is gone since then does not say that nothing is saved. A damaged newest pointer is no answer: the start
+  // after this one decides what is left of it.
   async function savedIn(names: string[]): Promise<CopyMeta | null> {
-    const [newest] = pointersIn(names);
-    if (!newest) return null;
-    const meta = await readListed(newest.name);
-    if (!meta) throw new SavedFogUnreadError();
-    return meta;
+    let newest: CopyMeta | null = null;
+    for (const [i, { name }] of pointersIn(names).entries()) {
+      const meta = await readListed(name);
+      if (!meta && i === 0) throw new SavedFogUnreadError();
+      if (!meta || goneCopies.some((gone) => isSameCopy(gone, meta))) continue;
+      if (names.includes(zipName(meta))) return meta;
+      newest ??= meta;
+    }
+    return newest;
   }
 
   async function removeAll(names: string[]): Promise<void> {
     for (const name of names) await fs.remove(name);
   }
 
+  /** At a start one file that cannot be deleted must stop neither the others nor the app. Gives those that stay. */
+  async function clearLeftovers(names: string[]): Promise<string[]> {
+    const stay: string[] = [];
+    for (const name of names) {
+      try {
+        await fs.remove(name);
+      } catch (e) {
+        warnClass("fog store", "could not delete a leftover", e);
+        stay.push(name);
+      }
+    }
+    return stay;
+  }
+
   /** Its record goes in any case, and the zips that nothing names only when the folder says which those are. */
-  async function dropImport(
-    readDropped: () => Promise<CopyMeta | null>,
-  ): Promise<"untold" | undefined> {
+  async function dropImport(readDropped: () => Promise<CopyMeta | null>): Promise<void> {
     let unneeded: string[] = [];
-    let kept = false;
     try {
       const names = await look();
       const saved = await savedIn(names);
       const dropped = await readDropped();
-      unneeded = unneededZips(names, saved, dropped);
-      kept = isSameCopy(saved, dropped);
+      // Its own zip first, since one that cannot be deleted ends this: when it is the file of a cleared copy, the pointer
+      // that a Clear left would name a saved fog again.
+      const own = (zip: string) => Number(dropped !== null && zip === zipName(dropped));
+      unneeded = unneededZips(names, saved, dropped).sort((a, b) => own(b) - own(a));
     } catch (e) {
       // Its zip can be the saved one, so it stays.
       warnClass("fog store", "could not tell which zips to clear", e);
@@ -164,21 +189,33 @@ export function createFogStore(
     } finally {
       await fs.remove(PENDING);
     }
-    const untold = untoldLeft && !kept;
-    untoldLeft = false;
-    return untold ? "untold" : undefined;
   }
 
-  // The changes run one after the other; reads do not wait. They delete the zips that nothing names any more (the end of
-  // beginImport only when it fails), so two at once can delete the copy one of them is about to name, and the saved one.
-  // Nor may another change take the zip of beginImport between the rename and pending.json.
+  /**
+   * An import can still be staged that was told as failed, or that no start could tell of. With nothing saved its zip goes
+   * before its record is replaced, or nothing would name it any more.
+   */
+  async function dropReplacedZip(): Promise<void> {
+    try {
+      const replaced = await readPending();
+      const names = await look();
+      if (pointersIn(names).length > 0) return;
+      await removeAll(unneededZips(names, null, replaced));
+    } catch (e) {
+      warnClass("fog store", "could not clear the import before this one", e);
+    }
+  }
+
+  // The changes run one after the other; reads do not wait. They delete the zips that nothing names any more, so two at once
+  // can delete the copy one of them is about to name, and the saved one. Nor may another change take the zip of beginImport
+  // between the rename and pending.json.
   //
   // While no pointer is listed a zip that nothing names stays, since it may be all that is left of the saved fog. So a
   // change that can end with no pointer deletes a zip before the file that names it: cut short, it leaves a name without a
   // zip, which the next start clears. With nothing saved, a zip can still stay until the start after the next import
-  // that is kept: when the app is killed in beginImport, whose zip comes before pending.json, and when a staged import
-  // could not be read for the page. The next beginImport replaces its pending.json, and dropping the new import takes
-  // only the new zip.
+  // that is kept: when the app is killed in beginImport, whose zip comes before pending.json, and when an import is dropped
+  // or replaced while pending.json cannot be read or does not parse, the folder cannot be listed or its zip cannot be
+  // deleted.
   let lastChange: Promise<unknown> = Promise.resolve();
   function inTurn<T>(change: () => Promise<T>): Promise<T> {
     const done = lastChange.then(change);
@@ -220,6 +257,7 @@ export function createFogStore(
       };
       // Only from here: copying a large file must not hold up the changes behind it.
       await inTurn(async () => {
+        await dropReplacedZip();
         if (await fs.exists(zName)) {
           await fs.remove("incoming.tmp");
         } else {
@@ -228,7 +266,6 @@ export function createFogStore(
         try {
           await fs.remove(PENDING);
           await fs.createText(PENDING, JSON.stringify(meta));
-          untoldLeft = false;
         } catch (e) {
           // With nothing saved no later start would clear a zip that nothing names. That `exists` found none does not
           // say that this one is new: it can be the saved one, and a rename whose looks fail too replaces it.
@@ -279,34 +316,45 @@ export function createFogStore(
         let pendingMeta: CopyMeta | null = null;
         try {
           names = await look();
+          const gone: CopyMeta[] = [];
           for (const { name } of pointersIn(names)) {
             const meta = await readListed(name);
-            if (!meta || !names.includes(zipName(meta))) continue;
-            kept = name;
-            keptMeta = meta;
-            break;
+            if (!meta) continue;
+            if (names.includes(zipName(meta))) {
+              kept = name;
+              keptMeta = meta;
+              break;
+            }
+            gone.push(meta);
           }
+          // Set only once the pointers were read: a clean-up that cannot tell forgets nothing that an earlier one found.
+          goneCopies = gone;
           if (names.includes(PENDING)) pendingMeta = await readListed(PENDING);
         } catch (e) {
           warnClass("fog store", "left every file for the next start", e);
-          untoldLeft = true;
           return { discardedPending: false };
         }
 
+        await clearLeftovers(names.filter((n) => n.endsWith(".tmp")));
+        const zips = await clearLeftovers(unneededZips(names, keptMeta, pendingMeta));
         const pointers = pointersIn(names).map((p) => p.name);
-        await removeAll(names.filter((n) => n.endsWith(".tmp")));
-        await removeAll(unneededZips(names, keptMeta, pendingMeta));
-        await removeAll(pointers.filter((name) => name !== kept));
-        if (names.includes(PENDING)) await fs.remove(PENDING);
-        pointerSeen = kept !== undefined;
-        // No names at all can be a list that failed.
-        untoldLeft = names.length === 0;
+        // pending.json first: after a Clear that was cut short only the pointer still says so.
+        const records = [PENDING, ...pointers].filter((n) => names.includes(n) && n !== kept);
+        // With no pointer kept they stay beside a zip that cannot be deleted, or no later start would clear it.
+        const stay =
+          kept === undefined && zips.length > 0 ? records : await clearLeftovers(records);
+        pointerSeen = kept !== undefined || stay.some((n) => n !== PENDING);
 
         // promotePending writes the new pointer before it removes pending.json, so a pending copy that is the saved one
         // was promoted and only its removal failed: that import worked.
-        return {
-          discardedPending: names.includes(PENDING) && !isSameCopy(pendingMeta, keptMeta),
-        };
+        const dropped =
+          names.includes(PENDING) && !stay.includes(PENDING) && !isSameCopy(pendingMeta, keptMeta);
+        // Clear deletes the zips before the pointer: with none kept, one whose zip is gone was cut short. There is no saved
+        // fog then that could be told of as unchanged.
+        const untold = dropped && kept === undefined && goneCopies.length > 0;
+        if (untold)
+          console.warn("crossfog: fog store dropped an import after a Clear that was cut short");
+        return { discardedPending: dropped && !untold };
       }),
   };
 }

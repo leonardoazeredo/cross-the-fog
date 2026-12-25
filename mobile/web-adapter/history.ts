@@ -59,7 +59,8 @@ export interface HistorySync {
 
 // Keeps the page's explored cells equal to the import plus the reveal of every kept activity.
 // The cache only saves re-revealing; the in-memory map is what a rebuild after a delete reads, so a
-// disabled or broken cache costs one track request per activity on each start and nothing else.
+// disabled or broken cache costs one track request per activity on each start, and one that does not answer also
+// holds the history back by its time limit, once.
 export function createHistorySync(deps: HistorySyncDeps): HistorySync {
   const { pageApi, cache, page, rules } = deps;
 
@@ -200,7 +201,8 @@ export function createHistorySync(deps: HistorySyncDeps): HistorySync {
     for (const id of [...partial.keys()]) {
       if (!wanted.has(id)) partial.delete(id);
     }
-    // reveals left on disk by an activity deleted while the page was closed
+    // reveals left on disk by an activity deleted while the page was closed or the reveal calls were off, or by a
+    // write that landed after its call gave up
     for (const id of await cache.revealIds()) {
       if (!wanted.has(id)) await cache.deleteReveal(id);
     }

@@ -49,9 +49,10 @@ export interface Controller {
 /** A copy the page was told to load. */
 interface ServedCopy {
   fingerprint: string;
-  /** The saved copy can be the same file, so the fingerprint alone does not say which of the two a verdict is on. */
-  pending: boolean;
-  /** The import that waited when the page was served its copy; null for the saved copy and for a leftover's. */
+  /**
+   * The import that waited when the page was served its pending copy; null for the saved copy, which can be the same file, so
+   * the fingerprint alone does not say which of the two a verdict is on.
+   */
   waiting: RunningImport | null;
   /** The guard counted this start and none of the copy has been sent, so a copy that cannot be read is taken back. */
   countedUnsent: boolean;
@@ -96,7 +97,6 @@ export function createController(deps: ControllerDeps): Controller {
   const { store, guard, fs } = deps;
 
   let started: Promise<void> | null = null;
-  let startResolve!: () => void;
   let page = newPage(0);
   const noticeQueue: string[] = [];
 
@@ -104,8 +104,15 @@ export function createController(deps: ControllerDeps): Controller {
   // The restore stages and promotes the saved fog itself; an import or a clear meanwhile would overwrite it.
   let restoring = false;
 
-  function sendMsg(msg: NativeToWeb): void {
-    if (page.ready && !page.over) deps.send(msg);
+  function leaveOnSecondBack(): void {
+    const now = deps.now();
+    if (lastBackAt !== null && now - lastBackAt < 2000) {
+      lastBackAt = null;
+      deps.exitApp();
+    } else {
+      lastBackAt = now;
+      deps.notify(COPY.pressBackAgain);
+    }
   }
 
   function queueNotice(text: string): void {
@@ -152,7 +159,8 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   async function doRemount(): Promise<void> {
-    // One that died before its verdict may have died of its copy at once, however late the phone heard of it.
+    // One that died before its verdict may have died of its copy at once, however late the phone heard of it. One that died
+    // after it passes too, but `handleLoaded` has counted its notices as shown by then.
     const diedLoading = page.over && page.copy && !page.copy.unsendable;
     if (!diedLoading && deps.now() - page.toldAt >= SHOWN_MS) noticesShown(page);
     endPage();
@@ -186,6 +194,8 @@ export function createController(deps: ControllerDeps): Controller {
   async function handleReady(): Promise<void> {
     const p = page;
     p.ready = true;
+    // One that is being ended decides which copy is the saved one.
+    await importFlow.ended();
     // Asked before the store is: an import that stages its copy during the read is not one whose copy is gone.
     const waiting = importFlow.waiting();
     let staged = true;
@@ -206,9 +216,12 @@ export function createController(deps: ControllerDeps): Controller {
     ]);
   }
 
-  /** False when there is no pending copy to serve. */
+  /**
+   * False when there is no pending copy to serve. It is served only to the page that an import waits for: any other one was
+   * told as failed, or is for a start to tell of, and must neither stand for the saved fog nor be kept.
+   */
   async function sendReload(p: Page, waiting: RunningImport | null): Promise<boolean> {
-    const pending = await store.pending();
+    const pending = waiting ? await store.pending() : null;
     const current = pending ? null : await store.current();
     const meta = pending ?? current;
     const suspended =
@@ -217,7 +230,6 @@ export function createController(deps: ControllerDeps): Controller {
     if (meta && !suspended) {
       p.copy = {
         fingerprint: meta.sha256,
-        pending: pending !== null,
         waiting: pending ? waiting : null,
         countedUnsent: pending === null,
         unsendable: false,
@@ -256,9 +268,9 @@ export function createController(deps: ControllerDeps): Controller {
     };
     let meta: CopyMeta | null;
     try {
-      // Pending first: a promote writes the pointer before it removes pending.json, so one of the two reads has the copy.
-      // The saved one is asked for only then: when it cannot be read, an import can still take its place.
-      meta = await store.pending();
+      // An import's copy is looked for as the pending one first: a promote writes the pointer before it removes
+      // pending.json, so one of the two reads has it. The saved copy needs no pending.json, which may not be readable.
+      meta = copy.waiting ? await store.pending() : null;
       if (meta?.sha256 !== fingerprint) meta = await store.current();
       if (meta?.sha256 !== fingerprint) meta = null;
     } catch (e) {
@@ -304,22 +316,23 @@ export function createController(deps: ControllerDeps): Controller {
     // a throw from it meanwhile would end the import a second time.
     copy?.requests.abort();
     if (copy) noticesShown(p);
+    if (!copy?.waiting) {
+      await clearAttempts(msg.fingerprint);
+      return;
+    }
     try {
       const pending = await store.pending();
-      if (!copy?.pending || pending?.sha256 !== msg.fingerprint) {
+      if (pending?.sha256 !== msg.fingerprint) {
         await clearAttempts(msg.fingerprint);
         return;
       }
     } catch (e) {
-      await storeReadFailed(p, "could not read the saved fog on loaded", e, copy?.waiting ?? null);
+      await storeReadFailed(p, "could not read the saved fog on loaded", e, copy.waiting);
       return;
     }
-    // The restore stages its copy and promotes it itself, with no import running meanwhile; a verdict on that copy
-    // (the page died and was served it) must not drop it from under the restore.
+    // The pending copy can be the restore's, when a share's import began beside it: a verdict must not take it from under
+    // the restore, which promotes it itself.
     if (restoring) return;
-    // A verdict outlives its page: it is on the copy, and ends the import that copy is of. A leftover's is of no import, and
-    // the page after this one is served it again.
-    if (p.over && !copy.waiting) return;
     // The saved copy the page died on can be this same file, and it has loaded now. Beside the import's end, not
     // before it: the import must not wait undecided for longer.
     await Promise.all([
@@ -404,28 +417,25 @@ export function createController(deps: ControllerDeps): Controller {
       if (__DEV__) await deps.devAddActivity?.();
     },
     "back:result": (msg) => {
-      if (msg.handled) return;
-      const now = deps.now();
-      if (lastBackAt !== null && now - lastBackAt < 2000) {
-        lastBackAt = null;
-        deps.exitApp();
-      } else {
-        lastBackAt = now;
-        deps.notify(COPY.pressBackAgain);
-      }
+      if (!msg.handled) leaveOnSecondBack();
     },
   } satisfies Handlers<WebToNative>;
 
+  // Every message, share and death of the page waits for it, so it settles whatever happens to the files.
+  async function cleanUp(): Promise<void> {
+    try {
+      const { discardedPending } = await store.recover();
+      if (!discardedPending) return;
+      console.warn("crossfog: controller dropped an import that was not finished");
+      queueNotice(COPY.importFailed);
+    } catch (e) {
+      warnClass("controller", "could not clean up the fog folder", e);
+    }
+  }
+
   return {
-    async start() {
-      if (!started) {
-        started = new Promise<void>((resolve) => {
-          startResolve = resolve;
-        });
-        const result = await store.recover();
-        if (result.discardedPending) queueNotice(COPY.importFailed);
-        startResolve();
-      }
+    start() {
+      started ??= cleanUp();
       return started;
     },
 
@@ -470,7 +480,9 @@ export function createController(deps: ControllerDeps): Controller {
     },
 
     onBackPressed() {
-      sendMsg({ v: 1, type: "back" });
+      // A page that cannot answer has nothing open that Back could close.
+      if (page.ready && !page.over) deps.send({ v: 1, type: "back" });
+      else leaveOnSecondBack();
     },
   };
 }

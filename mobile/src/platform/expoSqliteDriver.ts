@@ -20,6 +20,8 @@ export interface ExpoDb {
 export interface ExpoSqliteDriverOptions {
   name: string;
   keyHex: DatabaseKeyHex;
+  /** Expo hands a connection that did not close out again, also one that SQLCipher has given up. */
+  newConnection?: true;
   open?: (name: string) => Promise<ExpoDb>;
 }
 
@@ -165,7 +167,7 @@ export async function createExpoSqliteDriver(opts: ExpoSqliteDriverOptions): Pro
   if (!/^[0-9a-f]{64}$/.test(opts.keyHex)) throw new Error("database key must be 64 hex digits");
   const keyPragma = `PRAGMA key = "x'${opts.keyHex}'"`;
 
-  const db = await (opts.open ?? defaultOpen)(opts.name);
+  const db = await (opts.open ?? (opts.newConnection ? openNewConnection : defaultOpen))(opts.name);
   try {
     await db.execAsync(keyPragma);
     // Without SQLCipher in the build PRAGMA key is a silent no-op and the history would be plaintext.

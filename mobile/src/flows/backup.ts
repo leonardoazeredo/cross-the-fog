@@ -89,8 +89,8 @@ export function createBackupFlows(deps: BackupFlowsDeps): BackupFlows {
               return false;
           }
         } catch (e) {
-          // A restore that failed with its copy staged and discarded: a page the renderer's death served that copy
-          // still shows it, so the page reloads onto the previous fog. It is told once, here.
+          // A restore that failed with its copy staged and discarded: a page that was served that copy for a shared file's
+          // import still shows it, so the page reloads onto the previous fog. It is told once, here.
           const staged = e instanceof RestoreFailedAfterStagingError;
           warnClass("restore", "failed", staged ? e.cause : e);
           deps.alert(COPY.restoreFailed);

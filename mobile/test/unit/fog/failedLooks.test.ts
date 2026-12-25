@@ -21,14 +21,20 @@ interface Phone {
   store: FogStore;
 }
 
-function phone(files?: Map<string, Uint8Array>): Phone {
+function phone(files?: Map<string, Uint8Array>, from = "2026-10-01T09:00:00.000Z"): Phone {
   const fs = createMemoryFileStore({ sources, ...(files && { files: new Map(files) }) });
-  let clock = Date.parse("2026-10-01T09:00:00.000Z");
+  let clock = Date.parse(from);
   const store = createFogStore(fs, {
     sha256Hex: async (b) => sha(b),
     now: () => (clock += 1000),
   });
   return { fs, store };
+}
+
+/** The app on those files, killed at the `k`th write or delete. */
+function killedAt(before: Phone, k: number): Phone {
+  const fs = createMemoryFileStore({ sources, files: before.fs.files, crashAtMutation: k });
+  return { fs, store: createFogStore(fs, { sha256Hex: async (b) => sha(b), now: () => 0 }) };
 }
 
 const stage = (p: Phone, name: Name) =>
@@ -499,62 +505,448 @@ describe("a pointer that is really damaged, or whose zip is really gone", () => 
   });
 });
 
-describe("an import that was left staged", () => {
-  const blind: [string, (p: Phone) => void][] = [
-    ["lists nothing", (p) => (p.fs.list = async () => [])],
-    ["cannot read a file", (p) => (p.fs.readText = async () => null)],
-  ];
-  const startBlind = async (p: Phone, harm: (p: Phone) => void) => {
-    const { list, readText } = p.fs;
-    harm(p);
-    await p.store.recover();
-    Object.assign(p.fs, { list, readText });
+describe("a start at which a file cannot be deleted", () => {
+  const stuck = (p: Phone, file: string) => {
+    const { remove } = p.fs;
+    p.fs.remove = async (name) => {
+      if (name === file) throw new Error("locked");
+      return remove(name);
+    };
   };
+  const LINE = ["crossfog: fog store could not delete a leftover", "Error"];
 
-  it.each(blind)("is untold when it is dropped after a start that %s, once", async (_w, harm) => {
+  it.each<[string, (p: Phone) => Promise<unknown>, string[]]>([
+    ["a first import", (p) => stage(p, "b"), []],
+    [
+      "a damaged pointer and an import",
+      async (p) => {
+        await save(p, "a");
+        await stage(p, "b");
+        p.fs.files.set("current-000001.json", new Uint8Array([123]));
+      },
+      ["current-000001.json"],
+    ],
+  ])(
+    "keeps the records of %s while its zip stays, and tells of the import with the last of them",
+    async (_w, setUp, pointers) => {
+      const p = phone();
+      await setUp(p);
+      p.fs.files.set("incoming.tmp", new Uint8Array([0]));
+      for (let start = 0; start < 3; start++) {
+        const next = phone(p.fs.files);
+        vi.mocked(console.warn).mockClear();
+        stuck(next, zip("b"));
+        expect(await next.store.recover()).toEqual({ discardedPending: false });
+        expect(names(next)).toEqual([zip("b"), "pending.json", ...pointers].sort());
+        expect(lines()).toEqual([LINE]);
+        p.fs.files.clear();
+        for (const [name, data] of next.fs.files) p.fs.files.set(name, data);
+      }
+      expect(await p.store.recover()).toEqual({ discardedPending: true });
+      expect(names(p)).toEqual([]);
+    },
+  );
+
+  it.each<[string, Name, Record<string, Uint8Array>, boolean?]>([
+    ["a later import", "old", {}],
+    ["one beside a damaged pointer", "old", { "current-000002.json": new Uint8Array([123]) }],
+    ["the file that this pointer names, picked again,", "b", {}],
+    ["one in a run whose start could not list the folder", "old", {}, true],
+  ])(
+    "leaves the saved copy whole below a newer pointer that lost its zip and stays, when %s is dropped",
+    async (_w, dropped, between, unlisted = false) => {
+      const meta = (name: Name) =>
+        text({
+          name: `${name}.zip`,
+          sha256: sha(BYTES[name]),
+          size: 3,
+          savedAt: "",
+          source: "picker",
+        });
+      // The folder itself, since no way there is known.
+      const p = phone(
+        new Map(
+          Object.entries({
+            "current-000003.json": meta("b"),
+            ...between,
+            "current-000001.json": meta("a"),
+            [zip("a")]: BYTES.a,
+          }),
+        ),
+      );
+      const before = names(p);
+      const { remove } = p.fs;
+      p.fs.remove = async (name) => {
+        if (name === "current-000003.json" || name in between) throw new Error("locked");
+        return remove(name);
+      };
+      if (unlisted) vi.spyOn(p.fs, "list").mockRejectedValueOnce(new Error("x"));
+      await p.store.recover();
+      expect(names(p)).toEqual(before);
+      await stage(p, dropped);
+      expect((await p.store.current())?.name).toBe("a.zip");
+      await p.store.discardPending();
+      expect(names(p)).toEqual(before);
+      expect((await p.store.current())?.name).toBe("a.zip");
+      expect(await afterRestart(p)).toBe("a");
+    },
+  );
+
+  it("tells of no import whose record stays, and knows an empty list for a failed one while a pointer does", async () => {
     const p = phone();
     await save(p, "a");
     await stage(p, "b");
-    await startBlind(p, harm);
+    p.fs.files.delete(zip("a"));
+    stuck(p, "pending.json");
+    expect(await p.store.recover()).toEqual({ discardedPending: false });
+    expect(names(p)).toEqual(["pending.json"]);
+    p.fs.list = async () => [];
+    expect(await p.store.current()).toBeNull();
+
+    const damaged = phone();
+    await save(damaged, "a");
+    damaged.fs.files.set("current-000001.json", new Uint8Array([123]));
+    stuck(damaged, "current-000001.json");
+    await damaged.store.recover();
+    expect(names(damaged)).toEqual(["current-000001.json"]);
+    damaged.fs.list = async () => [];
+    await expect(damaged.store.current()).rejects.toThrow("the saved fog could not be read");
+  });
+
+  it("speaks of no import beside a pointer whose zip a Clear has deleted, but does beside a damaged one or an older copy", async () => {
+    for (const [harm, told, left] of [
+      [(p: Phone) => p.fs.files.delete(zip("a")), false, []],
+      [(p: Phone) => p.fs.files.set("current-000001.json", new Uint8Array([123])), true, []],
+      // An older pointer whose copy is whole: that one is saved, and unchanged.
+      [
+        (p: Phone) => {
+          p.fs.files.delete(zip("a"));
+          addOlderPointer(p);
+        },
+        true,
+        [zip("old"), "current-000000.json"],
+      ],
+    ] as const) {
+      const p = phone();
+      await save(p, "a");
+      await stage(p, "b");
+      harm(p);
+      vi.mocked(console.warn).mockClear();
+      expect(await p.store.recover()).toEqual({ discardedPending: told });
+      expect(names(p)).toEqual([...left].sort());
+      expect(lines()).toEqual(
+        told ? [] : [["crossfog: fog store dropped an import after a Clear that was cut short"]],
+      );
+    }
+  });
+});
+
+describe("the pointer that a Clear cut short has left", () => {
+  const locked = new Set<string>();
+  beforeEach(() => locked.clear());
+
+  /** The app before its clean-up. What is in `locked` cannot be deleted. */
+  function nextStart(before: Phone): Phone {
+    const p = phone(before.fs.files, "2026-10-02T09:00:00.000Z");
     const { remove } = p.fs;
-    p.fs.remove = async () => {
-      throw new Error("locked");
+    p.fs.remove = async (name) => {
+      if (locked.has(name)) throw new Error("locked");
+      return remove(name);
     };
-    await expect(p.store.discardPending()).rejects.toThrow("locked");
-    p.fs.remove = remove;
-    expect(await p.store.discardPending()).toBe("untold");
-    expect(await p.store.discardPending()).toBeUndefined();
+    return p;
+  }
+  async function afterCutClear(setUp: (p: Phone) => Promise<unknown> = async () => undefined) {
+    const before = phone();
+    await save(before, "a");
+    await setUp(before);
+    before.fs.files.delete(zip("a"));
+    return nextStart(before);
+  }
+  const withOrphan = async (p: Phone) => void p.fs.files.set(orphan, new Uint8Array([0]));
+
+  it.each<[string, string, ((p: Phone) => Promise<unknown>) | undefined]>([
+    ["a zip that nothing names", orphan, withOrphan],
+    ["the pointer itself", "current-000001.json", undefined],
+    ["the zip of an import", zip("b"), (p) => stage(p, "b")],
+    [
+      "a zip beside a second pointer like it",
+      orphan,
+      async (p) => {
+        await withOrphan(p);
+        addOlderPointer(p);
+        p.fs.files.delete(zip("old"));
+      },
+    ],
+  ])("is no saved copy while %s cannot be deleted, and goes with it", async (_w, stuck, setUp) => {
+    let p = await afterCutClear(setUp);
+    const before = names(p);
+    locked.add(stuck);
+    for (let start = 0; start < 3; start++) {
+      p = nextStart(p);
+      await p.store.recover();
+      expect(await p.store.current()).toBeNull();
+      expect(names(p)).toEqual(before);
+    }
+    locked.clear();
+    p = nextStart(p);
+    await p.store.recover();
+    expect(names(p)).toEqual([]);
+  });
+
+  it("is no saved copy either while pending.json cannot be read", async () => {
+    const p = await afterCutClear((q) => stage(q, "b"));
+    const { readText } = p.fs;
+    p.fs.readText = async (name) => (name === "pending.json" ? null : readText(name));
+    await p.store.recover();
+    expect(await p.store.current()).toBeNull();
+    expect(names(p)).toEqual([zip("b"), "current-000001.json", "pending.json"].sort());
+  });
+
+  it("goes on hiding an older one, when the file of that one is imported again and dropped", async () => {
+    const p = await afterCutClear(async (q) => {
+      await withOrphan(q);
+      addOlderPointer(q);
+      q.fs.files.delete(zip("old"));
+    });
+    locked.add(orphan);
+    await p.store.recover();
+    await stage(p, "old");
+    expect(await p.store.current()).toBeNull();
+    await p.store.discardPending().catch(() => undefined);
+    expect(names(p)).toEqual([orphan, "current-000000.json", "current-000001.json"].sort());
+    expect(await p.store.current()).toBeNull();
+    expect(await afterRestart(p)).toBeNull();
+  });
+
+  it("is still no answer when it is damaged, or a damaged one is above it", async () => {
+    for (const damaged of ["current-000001.json", "current-000002.json"]) {
+      const p = await afterCutClear();
+      p.fs.files.set(damaged, new Uint8Array([123]));
+      locked.add("current-000001.json").add("current-000002.json");
+      await p.store.recover();
+      await expect(p.store.current()).rejects.toThrow("the saved fog could not be read");
+    }
+  });
+
+  it("is looked at anew by a second clean-up in the same run, which finds what the next start would", async () => {
+    const p = await afterCutClear(withOrphan);
+    locked.add(orphan);
+    await p.store.recover();
+    expect(await p.store.current()).toBeNull();
+    // The cleared file, picked again: the pointer names a zip that is there.
+    await stage(p, "a");
+    expect(await p.store.recover()).toEqual({ discardedPending: true });
+    expect((await p.store.current())?.name).toBe("a.zip");
     expect(await afterRestart(p)).toBe("a");
   });
 
-  it.each(blind)("is not untold when a start %s and it was staged after that", async (_w, harm) => {
-    const p = phone();
-    await save(p, "a");
+  it("has no say once it is gone: an import that a second clean-up in the same run drops is told of", async () => {
+    const p = await afterCutClear();
+    await p.store.recover();
+    expect(names(p)).toEqual([]);
     await stage(p, "b");
-    await startBlind(p, harm);
-    await stage(p, "old");
-    expect(await p.store.discardPending()).toBeUndefined();
+    expect(await p.store.recover()).toEqual({ discardedPending: true });
+    expect(names(p)).toEqual([]);
+    expect(lines()).toEqual([]);
   });
 
-  it("is not untold when no start was blind, or when it is the saved copy", async () => {
-    const p = phone();
-    await save(p, "a");
+  it("stays no saved copy during a second clean-up in the same run, and after one that failed", async () => {
+    locked.add(orphan);
+    for (const failure of ["an empty list", "a list that throws", "an unread pointer"]) {
+      const p = await afterCutClear(withOrphan);
+      await p.store.recover();
+      const { list, readText } = p.fs;
+      if (failure === "an empty list") p.fs.list = async () => [];
+      if (failure === "a list that throws")
+        p.fs.list = async () => Promise.reject(new TypeError("path detail"));
+      if (failure === "an unread pointer") p.fs.readText = async () => null;
+      vi.mocked(console.warn).mockClear();
+      await p.store.recover();
+      expect(lines().map(([line]) => line)).toEqual([
+        "crossfog: fog store left every file for the next start",
+      ]);
+      Object.assign(p.fs, { list, readText });
+      expect(await p.store.current(), failure).toBeNull();
+    }
+
+    const p = await afterCutClear(withOrphan);
     await p.store.recover();
-    await stage(p, "b");
-    expect(await p.store.discardPending()).toBeUndefined();
+    const { list } = p.fs;
+    let go = () => {};
+    const held = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    p.fs.list = async () => {
+      p.fs.list = list;
+      await held;
+      return list();
+    };
+    const second = p.store.recover();
+    // The changes begin in a later turn: the list is held from here on.
+    await vi.waitFor(() => expect(p.fs.list).toBe(list));
+    expect(await p.store.current()).toBeNull();
+    go();
+    await second;
+    expect(await p.store.current()).toBeNull();
+  });
 
-    const pending = await stage(p, "b");
-    await p.store.promotePending();
-    p.fs.files.set("pending.json", text(pending));
-    await startBlind(p, (q) => (q.fs.list = async () => []));
-    expect(await p.store.discardPending()).toBeUndefined();
-    expect(await afterRestart(p)).toBe("b");
+  describe.each<[string, (p: Phone) => Promise<unknown>]>([
+    ["went at the start", (p) => p.store.recover()],
+    [
+      "went with the next Clear",
+      async (p) => {
+        await withOrphan(p);
+        locked.add(orphan);
+        await p.store.recover();
+        locked.clear();
+        await p.store.clear();
+      },
+    ],
+    [
+      "stays",
+      async (p) => {
+        await withOrphan(p);
+        locked.add(orphan);
+        await p.store.recover();
+      },
+    ],
+  ])("and that %s", (_w, start) => {
+    it.each<[string, Name, (p: Phone) => Promise<unknown>]>([
+      ["another file", "old", async () => undefined],
+      ["the same file", "a", async () => undefined],
+      ["and a second clean-up in the same run", "old", (p) => p.store.recover()],
+      [
+        "and a second clean-up whose list is empty",
+        "old",
+        async (p) => {
+          const { list } = p.fs;
+          p.fs.list = async () => [];
+          await p.store.recover();
+          p.fs.list = list;
+        },
+      ],
+      [
+        "and a second clean-up whose list throws",
+        "old",
+        async (p) => {
+          const { list } = p.fs;
+          p.fs.list = async () => Promise.reject(new TypeError("path detail"));
+          await p.store.recover();
+          p.fs.list = list;
+        },
+      ],
+    ])(
+      "is not taken for an import that is kept after it, which stays saved when a later one is dropped (%s)",
+      async (_f, name, then) => {
+        const p = await afterCutClear();
+        await start(p);
+        // Refused at its last step by the zip that cannot be deleted: the pointer is written by then.
+        await save(p, name).catch(() => undefined);
+        await then(p);
+        expect((await p.store.current())?.name).toBe(`${name}.zip`);
+        await stage(p, "b");
+        await p.store.discardPending().catch(() => undefined);
+        expect((await p.store.current())?.name).toBe(`${name}.zip`);
+        // With the old pointer gone the new one has its name.
+        const left = locked.has(orphan) ? [orphan, "current-000002.json"] : ["current-000001.json"];
+        expect(names(p)).toEqual([zip(name), ...left].sort());
+        expect(await afterRestart(p)).toBe(name);
+      },
+    );
 
-    // The same file again is another import: that one failed.
-    await stage(p, "b");
-    await startBlind(p, (q) => (q.fs.list = async () => []));
-    expect(await p.store.discardPending()).toBe("untold");
-    expect(await afterRestart(p)).toBe("b");
+    it("does not name the cleared file again when that is imported again and dropped", async () => {
+      const p = await afterCutClear();
+      await start(p);
+      await stage(p, "a");
+      await p.store.discardPending().catch(() => undefined);
+      expect(names(p)).not.toContain(zip("a"));
+      expect(await p.store.current()).toBeNull();
+      expect(await afterRestart(p)).toBeNull();
+    });
+  });
+});
+
+describe("an import that takes the place of one that is still staged", () => {
+  it("drops the zip of the one before, with nothing saved, and never one that is saved or its own", async () => {
+    const none = phone();
+    await stage(none, "b");
+    await stage(none, "old");
+    expect(names(none)).toEqual([zip("old"), "pending.json"].sort());
+    await stage(none, "old");
+    expect(names(none)).toEqual([zip("old"), "pending.json"].sort());
+
+    const saved = phone();
+    await save(saved, "a");
+    await stage(saved, "a");
+    await stage(saved, "b");
+    expect(names(saved)).toEqual(
+      [zip("a"), zip("b"), "current-000001.json", "pending.json"].sort(),
+    );
+    expect(lines()).toEqual([]);
+  });
+
+  it("leaves that zip when the list does not work, and goes on when it cannot be deleted", async () => {
+    const before = phone();
+    await save(before, "a");
+    await stage(before, "a");
+    const unlisted = phone(before.fs.files);
+    unlisted.fs.list = async () => [];
+    await stage(unlisted, "b");
+    expect(names(unlisted)).toContain(zip("a"));
+
+    const locked = phone();
+    await stage(locked, "b");
+    const { remove } = locked.fs;
+    locked.fs.remove = async (name) => {
+      if (name === zip("b")) throw new Error("locked");
+      return remove(name);
+    };
+    await save(locked, "old");
+    expect((await locked.store.current())?.name).toBe("old.zip");
+    expect(lines()).toEqual([
+      ["crossfog: fog store could not clear the import before this one", "Error"],
+    ]);
+  });
+});
+
+describe("the app is killed", () => {
+  it("at each change of an import that takes the place of one still staged: only its own zip can stay", async () => {
+    for (let k = 1; ; k++) {
+      const before = phone();
+      await stage(before, "b");
+      const p = killedAt(before, k);
+      await stage(p, "old").catch(() => undefined);
+      const next = phone(p.fs.files);
+      // The old record is gone and the new one not yet in place, which takes a write and a rename.
+      const between = k === 5 || k === 6;
+      expect(await next.store.recover(), `killed at ${k}`).toEqual({ discardedPending: !between });
+      expect(
+        names(next).filter((n) => n !== zip("old")),
+        `killed at ${k}`,
+      ).toEqual([]);
+      if (!p.fs.crashed) {
+        expect(k).toBeGreaterThan(6);
+        break;
+      }
+    }
+  });
+
+  it("at each change of a start after a Clear that was cut short: no later start speaks of the import", async () => {
+    for (let k = 1; ; k++) {
+      const before = phone();
+      await save(before, "a");
+      await stage(before, "b");
+      before.fs.files.delete(zip("a"));
+      const p = killedAt(before, k);
+      await p.store.recover();
+      const next = phone(p.fs.files);
+      expect(await next.store.recover(), `killed at ${k}`).toEqual({ discardedPending: false });
+      expect(names(next)).toEqual([]);
+      if (!p.fs.crashed) {
+        expect(k).toBeGreaterThan(2);
+        break;
+      }
+    }
   });
 });
 
@@ -602,16 +994,12 @@ describe("a folder with zips and no pointer", () => {
     for (let k = 1; ; k++) {
       const before = phone();
       await setUp(before);
-      const fs = createMemoryFileStore({ files: before.fs.files, crashAtMutation: k });
-      const store = createFogStore(fs, { sha256Hex: async (b) => sha(b), now: () => 0 });
-      const killed = await store[change]().then(
-        () => false,
-        () => true,
-      );
+      const { fs, store } = killedAt(before, k);
+      await store[change]().catch(() => undefined);
       const next = phone(fs.files);
       await next.store.recover();
       expect(names(next), `killed at ${k}`).toEqual([]);
-      if (!killed) {
+      if (!fs.crashed) {
         expect(k).toBeGreaterThan(2);
         return;
       }
