@@ -679,6 +679,46 @@ describe("the pointer that a Clear cut short has left", () => {
     expect(await afterRestart(p)).toBe("a");
   });
 
+  it("stays no saved copy during a second clean-up in the same run, and after one that failed", async () => {
+    locked.add(orphan);
+    for (const failure of ["an empty list", "a list that throws", "an unread pointer"]) {
+      const p = await afterCutClear(withOrphan);
+      await p.store.recover();
+      const { list, readText } = p.fs;
+      if (failure === "an empty list") p.fs.list = async () => [];
+      if (failure === "a list that throws")
+        p.fs.list = async () => Promise.reject(new TypeError("path detail"));
+      if (failure === "an unread pointer") p.fs.readText = async () => null;
+      vi.mocked(console.warn).mockClear();
+      await p.store.recover();
+      expect(lines().map(([line]) => line)).toEqual([
+        "crossfog: fog store left every file for the next start",
+      ]);
+      Object.assign(p.fs, { list, readText });
+      expect(await p.store.current(), failure).toBeNull();
+    }
+
+    const p = await afterCutClear(withOrphan);
+    await p.store.recover();
+    const { list } = p.fs;
+    let go = () => {};
+    const held = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    p.fs.list = async () => {
+      p.fs.list = list;
+      await held;
+      return list();
+    };
+    const second = p.store.recover();
+    // The changes begin in a later turn: the list is held from here on.
+    await vi.waitFor(() => expect(p.fs.list).toBe(list));
+    expect(await p.store.current()).toBeNull();
+    go();
+    await second;
+    expect(await p.store.current()).toBeNull();
+  });
+
   describe.each<[string, (p: Phone) => Promise<unknown>]>([
     ["went at the start", (p) => p.store.recover()],
     [

@@ -307,7 +307,6 @@ export function createFogStore(
         let kept: string | undefined;
         let keptMeta: CopyMeta | null = null;
         let pendingMeta: CopyMeta | null = null;
-        clearedCopy = null;
         try {
           names = await look();
           // Clear deletes the zips before the pointer: one whose zip is gone was cut short.
@@ -322,7 +321,8 @@ export function createFogStore(
             }
             cleared ??= meta;
           }
-          if (kept === undefined) clearedCopy = cleared;
+          // Set only once the pointers were read: a clean-up that cannot tell forgets nothing that an earlier one found.
+          clearedCopy = kept === undefined ? cleared : null;
           if (names.includes(PENDING)) pendingMeta = await readListed(PENDING);
         } catch (e) {
           warnClass("fog store", "left every file for the next start", e);
