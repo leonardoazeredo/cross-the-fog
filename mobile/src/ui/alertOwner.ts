@@ -81,8 +81,9 @@ export function createAlertOwner(deps: AlertDeps): { shell: () => ShellAlerts } 
         result(text) {
           raise({
             waiting: !deps.inFront(),
-            // Nothing hangs on a result, so its dismissal changes nothing.
-            show: () => deps.show(text, undefined, undefined, () => {}),
+            // As the message, since Android cuts a title after two lines. Nothing hangs on a result, so its
+            // dismissal changes nothing.
+            show: () => deps.show("", text, undefined, () => {}),
           });
         },
         end() {

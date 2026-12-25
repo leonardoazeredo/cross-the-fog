@@ -142,7 +142,8 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     await endImport();
   }
 
-  // Asked before a copy with damaged tiles replaces anything. A store that cannot answer may hold a saved copy.
+  // Asked before a shared file, or a copy with damaged tiles, replaces anything. A store that cannot answer may hold a
+  // saved copy.
   async function mayHaveSavedCopy(): Promise<boolean> {
     try {
       return (await store.current()) !== null;
@@ -255,8 +256,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       await queueShare(file);
       return;
     }
-    const current = await store.current();
-    if (current) {
+    if (await mayHaveSavedCopy()) {
       const confirmed = await deps.confirmReplace(file.name);
       if (!confirmed) {
         await release(file);
@@ -317,10 +317,12 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       const mine = waiting();
       if (!mine) {
         // A pending copy served while no import is waiting for a verdict is one the user was told had failed (a discard
-        // that failed, a restore whose promote failed, a store read that ended an import); an import still choosing its
-        // file has staged nothing. A verdict on it must not keep it.
+        // that failed, a restore whose promote failed, a store read that ended an import), or one that an earlier start
+        // left and this one could not tell of; an import still choosing its file has staged nothing. A verdict on it must
+        // not keep it.
+        let dropped: "untold" | undefined;
         try {
-          await store.discardPending();
+          dropped = await store.discardPending();
         } catch (e) {
           // No remount: it would serve the same copy again.
           warnClass("import", "could not drop a leftover import", e);
@@ -329,8 +331,10 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
         // The page is showing the copy that was just dropped.
         try {
           await deps.remount();
+          if (dropped === "untold") tellAfterRemount(COPY.importFailed);
         } catch (e) {
           warnClass("import", "could not reload after dropping a leftover import", e);
+          if (dropped === "untold") deps.notify(COPY.importFailed);
         }
         return;
       }

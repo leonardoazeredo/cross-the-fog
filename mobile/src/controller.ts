@@ -257,14 +257,10 @@ export function createController(deps: ControllerDeps): Controller {
     let meta: CopyMeta | null;
     try {
       // Pending first: a promote writes the pointer before it removes pending.json, so one of the two reads has the copy.
-      const pending = await store.pending();
-      const current = await store.current();
-      meta =
-        pending?.sha256 === fingerprint
-          ? pending
-          : current?.sha256 === fingerprint
-            ? current
-            : null;
+      // The saved one is asked for only then: when it cannot be read, an import can still take its place.
+      meta = await store.pending();
+      if (meta?.sha256 !== fingerprint) meta = await store.current();
+      if (meta?.sha256 !== fingerprint) meta = null;
     } catch (e) {
       await failed("could not read the saved fog for the page", e);
       return;
