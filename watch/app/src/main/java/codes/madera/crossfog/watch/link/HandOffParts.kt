@@ -54,8 +54,9 @@ internal interface HeldLock {
     fun release()
 }
 
-/** The last address the phone answered on. */
+/** The last address the phone answered on. Each call reads or writes a small file. */
 internal interface AddressStore {
+    /** Null also when the stored one cannot be read. */
     fun get(): InetSocketAddress?
 
     fun put(address: InetSocketAddress)
