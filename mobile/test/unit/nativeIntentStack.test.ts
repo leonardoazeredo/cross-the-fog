@@ -338,7 +338,7 @@ describe("mounted by React", () => {
         await first.settled();
         if (end === "before the second mounts") first.end();
         const second = app.mount();
-        // By then the new root holds the links and shows nothing yet.
+        // By then the new root holds the links, so the end of the old one must not take them away.
         await turns(5);
         if (end === "while it mounts") first.end();
         expect(await second.settled()).toEqual(["index"]);
