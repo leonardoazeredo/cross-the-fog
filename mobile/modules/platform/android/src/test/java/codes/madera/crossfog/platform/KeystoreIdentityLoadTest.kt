@@ -4,6 +4,7 @@ import codes.madera.crossfog.link.spkiHash
 import java.security.UnrecoverableKeyException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,5 +54,21 @@ class KeystoreIdentityLoadTest {
   fun aLoadGivesTheKeyThatIsThere() {
     val loaded = withKeystore({ PairingKeys.phone.key }) { KeystoreIdentity.load() }
     assertArrayEquals(PairingKeys.phone.spkiHash(), loaded.spkiHash())
+  }
+
+  /** With another function for `replace`, a half-made key would block pairing for good. */
+  @Test
+  fun thePhoneLinkAsksForTheKeyByTheRightFunctions() {
+    fun makes(ask: () -> Any) =
+      "KeyGenParameterSpec" in runCatching(ask).exceptionOrNull()?.message.orEmpty()
+    val link = keystoreLinkIdentity
+    withKeystore({ PairingKeys.phone.key }) {
+      assertTrue(link.isPresent())
+      assertEquals(listOf(false, false, true), listOf(link.load, link.make, link.replace).map(::makes))
+    }
+    withKeystore({ null }) {
+      assertFalse(link.isPresent())
+      assertEquals(listOf(false, true, true), listOf(link.load, link.make, link.replace).map(::makes))
+    }
   }
 }

@@ -149,6 +149,7 @@ export const WEB_TO_NATIVE_MESSAGES = {
     }),
   ],
   openAbout: [z.object({ v: z.literal(1), type: z.literal("openAbout") })],
+  openPairing: [z.object({ v: z.literal(1), type: z.literal("openPairing") })],
   "back:result": [
     z.object({ v: z.literal(1), type: z.literal("back:result"), handled: z.boolean() }),
   ],

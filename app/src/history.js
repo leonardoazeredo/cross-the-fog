@@ -68,14 +68,17 @@
   // opts: { root, onNeedTrack(id), onDelete(id), onShown(), map, getUnits() }; onShown runs after a track is drawn, so the page can drop the bottom sheet that would hide it.
   // onNeedTrack and onDelete return false when there is no phone to ask; anything else counts as asked.
   // onRetry asks the phone to open the history again (the Try again of a history that could not be opened).
+  // onPair opens the phone's own screen that scans the watch's QR; canPair() is false in a plain browser.
   function create(opts) {
     const root = opts.root, doc = root.ownerDocument, map = opts.map;
     const listEl = root.querySelector("#historyList"), detailEl = root.querySelector("#historyDetail"), emptyEl = root.querySelector("#historyEmpty");
     const unreadableEl = root.querySelector("#historyUnreadable"), stateEl = root.querySelector("#historyState"), stuckEl = root.querySelector("#historyStuck");
+    const pairRow = root.querySelector("#pairRow"), pairStatus = root.querySelector("#pairStatus"), pairBtn = root.querySelector("#pairBtn");
     const units = () => (opts.getUnits ? opts.getUnits() : "metric");
     let items = [];
     let unreadable = 0;
     let stuck = 0; // walks stored whose staged copy the phone could not clear
+    let paired = null; // null until the phone has told it; until then the row shows no status
     let state = "ready"; // "keyLost" and "openFailed" say why the list is empty
     let open = null; // { id, points, route, trackNote, deleteNote } while a card is open
     let overlay = null; // the lines "Show on map" drew
@@ -199,6 +202,9 @@
       listEl.style.display = inDetail ? "none" : "";
       detailEl.style.display = inDetail ? "" : "none";
       emptyEl.style.display = !inDetail && items.length === 0 && state === "ready" ? "" : "none";
+      pairRow.style.display = !inDetail && opts.canPair() ? "" : "none";
+      pairStatus.textContent = paired === null ? "" : paired ? "Your watch is paired." : "No watch is paired.";
+      pairBtn.textContent = paired ? "Pair again" : "Pair watch";
       if (stateEl) renderState(inDetail);
       if (unreadableEl) {
         unreadableEl.style.display = !inDetail && unreadable > 0 ? "" : "none";
@@ -250,6 +256,8 @@
       trackTimer = global.setTimeout(() => { trackTimer = null; noteTrack(id, TRACK_NOTES.timeout); }, REPLY_TIMEOUT_MS);
     }
 
+    pairBtn.addEventListener("click", () => opts.onPair());
+
     return {
       // Newest first, whatever order the phone sends.
       setActivities(list) {
@@ -271,6 +279,7 @@
       setUnreadable(count) { unreadable = count; render(); },
       setStuck(count) { stuck = count; render(); },
       setState(next) { state = next; render(); },
+      setPaired(next) { paired = next; render(); },
       // Card text formats distances and paces in the chosen units, so a toggle needs a re-render.
       refresh() { render(); },
     };
@@ -377,8 +386,12 @@
       root: doc.getElementById("historyPane"), map: opts.map, getUnits: opts.getUnits, onShown: opts.onShown,
       onNeedTrack: (id) => { const p = phone(); if (!p) return false; p.needTrack(id); return true; },
       onDelete: (id) => { const p = phone(); if (!p) return false; p.deleteActivity(id); return true; },
-      onRetry: () => { const p = phone(); if (p && p.retryHistory) p.retryHistory(); }
+      onRetry: () => { const p = phone(); if (p && p.retryHistory) p.retryHistory(); },
+      canPair: () => phone() != null,
+      onPair: () => { const p = phone(); if (p) p.openPairing(); }
     });
+    // The pairing row shows only with a phone, which is there once the page has loaded.
+    global.addEventListener("load", () => panel.refresh());
     const send = createSendControl({
       button: doc.getElementById("sendWatch"), chip: doc.getElementById("sendStatus"),
       getRecord: opts.getRecord, hasRoute: opts.hasRoute, revision: opts.revision,
@@ -386,7 +399,9 @@
       canSend: () => phone() != null,
       send: (record) => phone().sendRoute(record)
     });
-    return { panel, send };
+    // Both speak of the pairing: the chip beside Send, and the row above the walks.
+    const linkStatus = (msg) => { send.linkStatus(msg); panel.setPaired(msg.paired); };
+    return { panel, send, linkStatus };
   }
 
   global.HistoryPanel = { REPLY_TIMEOUT_MS, install, create, createSendControl, formatDuration, formatDistance, paceSecondsPerKm, formatPace, formatStart, statLines };

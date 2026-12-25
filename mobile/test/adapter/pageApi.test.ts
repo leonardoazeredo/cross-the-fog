@@ -66,6 +66,7 @@ it("installs window.crossfog", () => {
     "exportBinary",
     "needTrack",
     "on",
+    "openPairing",
     "restore",
     "retryHistory",
     "sendRoute",
@@ -80,6 +81,7 @@ it("posts each call as exactly one message", () => {
   crossfog.exportBinary(chunk);
   crossfog.backup();
   crossfog.restore();
+  crossfog.openPairing();
   expect(sent).toEqual([
     { v: 1, type: "sendRoute", route },
     { v: 1, type: "needTrack", activityId },
@@ -87,6 +89,7 @@ it("posts each call as exactly one message", () => {
     { v: 1, type: "exportBinary", ...chunk },
     { v: 1, type: "backup" },
     { v: 1, type: "restore" },
+    { v: 1, type: "openPairing" },
   ]);
 });
 

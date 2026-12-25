@@ -25,6 +25,7 @@ export interface ControllerDeps {
   shareExport(file: { filename: string; mime: string; text: string }): Promise<void>;
   openExternal(url: string): Promise<void>;
   openAbout(): void;
+  openPairing(): void;
   exitApp(): void;
   releaseSource(uri: string): Promise<void>;
   setBusy(on: boolean): void;
@@ -368,6 +369,9 @@ export function createController(deps: ControllerDeps): Controller {
     openExternal: (msg) => openLink(msg.url, deps.openExternal, deps.notify),
     openAbout: () => {
       deps.openAbout();
+    },
+    openPairing: () => {
+      deps.openPairing();
     },
     sendRoute: (msg) => deps.flows.sendRoute(msg.route),
     needTrack: (msg) => deps.flows.needTrack(msg.activityId),

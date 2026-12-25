@@ -58,6 +58,7 @@ interface Harness {
   shareExport: ReturnType<typeof vi.fn>;
   openExternal: ReturnType<typeof vi.fn>;
   openAbout: ReturnType<typeof vi.fn>;
+  openPairing: ReturnType<typeof vi.fn>;
   busy: boolean[];
   flows: { [K in keyof Flows]-?: ReturnType<typeof vi.fn> };
   devAddActivity: ReturnType<typeof vi.fn>;
@@ -91,6 +92,7 @@ function createHarness(
   const shareExport = vi.fn(() => Promise.resolve());
   const openExternal = vi.fn(() => Promise.resolve());
   const openAbout = vi.fn();
+  const openPairing = vi.fn();
   const busy: boolean[] = [];
   const devAddActivity = vi.fn(() => Promise.resolve());
   const done = () => Promise.resolve();
@@ -123,6 +125,7 @@ function createHarness(
     shareExport,
     openExternal,
     openAbout,
+    openPairing,
     exitApp: () => {
       exited.value = true;
     },
@@ -164,6 +167,7 @@ function createHarness(
     shareExport,
     openExternal,
     openAbout,
+    openPairing,
     busy,
     flows,
     devAddActivity,
@@ -808,11 +812,13 @@ it("openExternal that rejects tells the user and does not throw", async () => {
   warn.mockRestore();
 });
 
-it("openAbout delegates to the dep", async () => {
+it.each(["openAbout", "openPairing"] as const)("%s delegates to the dep", async (type) => {
   const h = createHarness();
   await h.c.start();
-  await h.c.onWebMessage({ v: 1, type: "openAbout" });
-  expect(h.openAbout).toHaveBeenCalledTimes(1);
+  await h.c.onWebMessage({ v: 1, type });
+  expect([h.openAbout, h.openPairing].map((fn) => fn.mock.calls.length)).toEqual(
+    type === "openAbout" ? [1, 0] : [0, 1],
+  );
 });
 
 it("back:result with handled=true does not exit or notify", async () => {
@@ -1468,6 +1474,7 @@ it.each(["mystery", "constructor", "toString", "hasOwnProperty", "__proto__"])(
       h.shareExport,
       h.openExternal,
       h.openAbout,
+      h.openPairing,
       h.devAddActivity,
     ]) {
       expect(fn).not.toHaveBeenCalled();
