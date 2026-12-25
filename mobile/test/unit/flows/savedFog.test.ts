@@ -597,6 +597,14 @@ describe("a start", () => {
   const lines = () => warn.mock.calls.map((call: unknown[]) => call.join(" "));
   const savedOnly = [`${sha(A)}.zip`, "current-000001.json"];
   const stuckZip = `${sha(B)}.zip`;
+  const newer = "current-000002.json";
+  const zipless = bytes({
+    name: "c.zip",
+    sha256: "c".repeat(64),
+    size: 3,
+    savedAt: "2026-09-02T09:00:00.000Z",
+    source: "picker",
+  });
   const DROPPED_UNTOLD = "crossfog: fog store dropped an import after a Clear that was cut short";
 
   const again = (p: Phone) => phone(null, new Map(p.fs.files));
@@ -628,57 +636,91 @@ describe("a start", () => {
     return source.backupPath;
   }
 
-  it.each<[string, string, Record<string, Uint8Array>]>([
-    ["a .tmp", "incoming.tmp", {}],
-    ["a zip", orphan, {}],
-    ["a zip beside a damaged newest pointer", orphan, { "current-000009.json": bytes("{") }],
-    ["an older pointer", "current-000000.json", {}],
-    ["pending.json", PENDING, {}],
-  ])("brings the fog when %s cannot be deleted, three times over", async (_w, stuck, more) => {
+  it.each<[string, string, "takes" | "refuses", Record<string, Uint8Array>]>([
+    ["a .tmp", "incoming.tmp", "refuses", {}],
+    ["a zip", orphan, "takes", {}],
+    [
+      "a zip beside a damaged newest pointer",
+      orphan,
+      "takes",
+      { "current-000009.json": bytes("{") },
+    ],
+    ["an older pointer", "current-000000.json", "takes", {}],
+    ["a newer pointer whose zip is gone", newer, "takes", { [newer]: zipless }],
+    ["pending.json", PENDING, "refuses", {}],
+  ])(
+    "brings the fog when %s cannot be deleted, three times over, and answers a share and a restore",
+    async (_w, stuck, imports, more) => {
+      const restored = await withoutFog();
+      const source = await started(null);
+      await pick(source);
+      await settlePage(source);
+      await backup(source);
+      let p = await killedInAnImport("a");
+      const left = {
+        "incoming.tmp": A,
+        [orphan]: A,
+        "current-000000.json": record("b.zip", "2026-09-01T09:00:00.000Z"),
+        ...more,
+      };
+      for (const [name, data] of Object.entries(left)) p.fs.files.set(name, data);
+
+      for (let start = 1; start <= 3; start++) {
+        p = await again(p);
+        refuseDelete(p, stuck);
+        warn.mockClear();
+        await p.c.start();
+        expect(await settlePage(p), `start ${start}`).toBe(sha(A));
+        expect(files(p)).toEqual([...savedOnly, stuck].sort());
+        // Told when it is gone for good: a pending.json that stays would be told of again.
+        expect(p.said).toEqual(start === 1 && stuck !== PENDING ? [SAID.importFailed] : []);
+        expect(lines().filter((l: string) => l.includes("could not delete"))).toEqual([
+          "crossfog: fog store could not delete a leftover TypeError",
+        ]);
+        expectNoDetailLogged();
+
+        const sharing = await again(p);
+        refuseDelete(sharing, stuck);
+        await sharing.c.start();
+        await settlePage(sharing);
+        await share(sharing);
+        await settlePage(sharing);
+        expect(sharing.asked).toEqual(["b.zip"]);
+        expect(sharing.busy.at(-1)).toBe(false);
+        expect(sharing.said).toEqual(imports === "takes" ? [] : [SAID.importFailed]);
+        const fog = imports === "takes" ? "b.zip" : "a.zip";
+        expect((await sharing.store.current())?.name).toBe(fog);
+
+        const withFog = imports === "takes" ? SAID.restored : SAID.restoreFailed;
+        for (const [file, said, name] of [
+          [restored, SAID.restoredFogStays, "a.zip"],
+          [source.backupPath, withFog, fog],
+        ] as const) {
+          const restoring = await again(p);
+          refuseDelete(restoring, stuck);
+          restoring.restoring.file = file;
+          await restoring.c.start();
+          await settlePage(restoring);
+          await restore(restoring);
+          expect(restoring.said).toEqual([said]);
+          expect(await settlePage(restoring)).toBe(sha(name === "a.zip" ? A : B));
+        }
+      }
+    },
+  );
+
+  it("keeps the saved zip through a restore without fog, below a newer pointer that lost its zip and stays", async () => {
     const restored = await withoutFog();
-    let p = await killedInAnImport("a");
-    const left = {
-      "incoming.tmp": A,
-      [orphan]: A,
-      "current-000000.json": record("b.zip", "2026-09-01T09:00:00.000Z"),
-      ...more,
-    };
-    for (const [name, data] of Object.entries(left)) p.fs.files.set(name, data);
-
-    for (let start = 1; start <= 3; start++) {
-      p = await again(p);
-      refuseDelete(p, stuck);
-      warn.mockClear();
-      await p.c.start();
-      expect(await settlePage(p), `start ${start}`).toBe(sha(A));
-      expect(files(p)).toEqual([...savedOnly, stuck].sort());
-      // Told when it is gone for good: a pending.json that stays would be told of again.
-      expect(p.said).toEqual(start === 1 && stuck !== PENDING ? [SAID.importFailed] : []);
-      expect(lines().filter((l: string) => l.includes("could not delete"))).toEqual([
-        "crossfog: fog store could not delete a leftover TypeError",
-      ]);
-      expectNoDetailLogged();
-
-      const sharing = await again(p);
-      refuseDelete(sharing, stuck);
-      await sharing.c.start();
-      await settlePage(sharing);
-      await share(sharing);
-      await settlePage(sharing);
-      expect(sharing.asked).toEqual(["b.zip"]);
-      expect(sharing.busy.at(-1)).toBe(false);
-      const kept = (await sharing.store.current())?.name;
-      expect(sharing.said).toEqual(kept === "b.zip" ? [] : [SAID.importFailed]);
-
-      const restoring = await again(p);
-      refuseDelete(restoring, stuck);
-      restoring.restoring.file = restored;
-      await restoring.c.start();
-      await settlePage(restoring);
-      await restore(restoring);
-      expect(restoring.said).toEqual([SAID.restoredFogStays]);
-      expect(await settlePage(restoring)).toBe(sha(A));
-    }
+    const before = await phone("a");
+    before.fs.files.set(newer, zipless);
+    const p = await again(before);
+    refuseDelete(p, newer);
+    p.restoring.file = restored;
+    await p.c.start();
+    await restore(p);
+    expect(p.fs.files.get(`${sha(A)}.zip`)).toEqual(A);
+    expect(p.said).toEqual([SAID.restoredFogStays]);
+    expect(await settlePage(p)).toBe(sha(A));
   });
 
   it("answers the page, shares, backups and restores when the clean-up fails as a whole", async () => {
@@ -775,6 +817,7 @@ describe("a start", () => {
           const fault = failAt(p.fs, { look: { nth, also, how } });
           await p.c.start();
           for (let page = 0; page < 2; page++) await settlePage(p).catch(() => undefined);
+          expect(p.load.now, `looks ${nth} and ${also}`).toBe(0);
           fault.stop();
           looks = Math.max(looks, fault.looks());
           const next = await again(p);

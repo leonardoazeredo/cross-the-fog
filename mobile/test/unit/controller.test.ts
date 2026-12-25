@@ -1548,7 +1548,7 @@ it("does not tell the user an import failed when a store read fails with no impo
   const h = createHarness();
   await h.c.start();
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  vi.spyOn(h.store, "pending").mockRejectedValue(new Error("x"));
+  vi.spyOn(h.store, "current").mockRejectedValue(new Error("x"));
   await expect(h.c.onWebMessage(ready)).resolves.toBeUndefined();
   expect(h.notified).toEqual([]);
   expect(h.busy).toEqual([]);
@@ -1562,7 +1562,7 @@ it("leaves a pick that is still choosing a file alone when a store read fails", 
   const picking = h.c.onWebMessage(pickBackup);
   await vi.waitFor(() => expect(h.pickFile).toHaveBeenCalled());
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  vi.spyOn(h.store, "pending").mockRejectedValue(new Error("x"));
+  vi.spyOn(h.store, "current").mockRejectedValue(new Error("x"));
   await h.c.onWebMessage(ready);
   vi.restoreAllMocks();
   expect(h.notified).toEqual([]);

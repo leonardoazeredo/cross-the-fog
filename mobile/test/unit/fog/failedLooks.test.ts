@@ -547,6 +547,47 @@ describe("a start at which a file cannot be deleted", () => {
     },
   );
 
+  it.each<[string, Record<string, Uint8Array>]>([
+    ["", {}],
+    [" and a damaged one between them", { "current-000002.json": new Uint8Array([123]) }],
+  ])(
+    "leaves the saved copy whole below a newer pointer that lost its zip and stays%s, when a later import is dropped",
+    async (_w, between) => {
+      const meta = (name: Name) =>
+        text({
+          name: `${name}.zip`,
+          sha256: sha(BYTES[name]),
+          size: 3,
+          savedAt: "",
+          source: "picker",
+        });
+      // The folder itself, since no way there is known.
+      const p = phone(
+        new Map(
+          Object.entries({
+            "current-000003.json": meta("b"),
+            ...between,
+            "current-000001.json": meta("a"),
+            [zip("a")]: BYTES.a,
+          }),
+        ),
+      );
+      const before = names(p);
+      const { remove } = p.fs;
+      p.fs.remove = async (name) => {
+        if (name === "current-000003.json" || name in between) throw new Error("locked");
+        return remove(name);
+      };
+      await p.store.recover();
+      expect(names(p)).toEqual(before);
+      await stage(p, "old");
+      await p.store.discardPending();
+      expect(p.fs.files.get(zip("a"))).toEqual(BYTES.a);
+      expect((await p.store.current())?.name).toBe("a.zip");
+      expect(await afterRestart(p)).toBe("a");
+    },
+  );
+
   it("tells of no import whose record stays, and knows an empty list for a failed one while a pointer does", async () => {
     const p = phone();
     await save(p, "a");
@@ -655,6 +696,22 @@ describe("the pointer that a Clear cut short has left", () => {
     await p.store.recover();
     expect(await p.store.current()).toBeNull();
     expect(names(p)).toEqual([zip("b"), "current-000001.json", "pending.json"].sort());
+  });
+
+  it("goes on hiding an older one, when the file of that one is imported again and dropped", async () => {
+    const p = await afterCutClear(async (q) => {
+      await withOrphan(q);
+      addOlderPointer(q);
+      q.fs.files.delete(zip("old"));
+    });
+    locked.add(orphan);
+    await p.store.recover();
+    await stage(p, "old");
+    expect(await p.store.current()).toBeNull();
+    await p.store.discardPending().catch(() => undefined);
+    expect(names(p)).toEqual([orphan, "current-000000.json", "current-000001.json"].sort());
+    expect(await p.store.current()).toBeNull();
+    expect(await afterRestart(p)).toBeNull();
   });
 
   it("is still no answer when it is damaged, or a damaged one is above it", async () => {
@@ -856,9 +913,9 @@ describe("the app is killed", () => {
       const p = killedAt(before, k);
       await stage(p, "old").catch(() => undefined);
       const next = phone(p.fs.files);
-      expect(await next.store.recover(), `killed at ${k}`).toEqual({
-        discardedPending: p.fs.files.has("pending.json"),
-      });
+      // The old record is gone and the new one not yet in place, which takes a write and a rename.
+      const between = k === 5 || k === 6;
+      expect(await next.store.recover(), `killed at ${k}`).toEqual({ discardedPending: !between });
       expect(
         names(next).filter((n) => n !== zip("old")),
         `killed at ${k}`,

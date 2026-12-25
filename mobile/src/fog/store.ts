@@ -135,13 +135,22 @@ export function createFogStore(
     return text != null ? parseMeta(text) : null;
   }
 
-  // A damaged newest pointer is no answer: the start after this one decides what is left of it.
+  // The newest pointer whose zip is there, as a start keeps it: one above it that lost its zip can refuse its delete. When
+  // none has its zip the newest is the answer, since a zip that is gone does not say that nothing is saved. A damaged newest
+  // pointer is no answer: the start after this one decides what is left of it.
   async function savedIn(names: string[]): Promise<CopyMeta | null> {
-    const [newest] = pointersIn(names);
-    if (!newest) return null;
-    const meta = await readListed(newest.name);
-    if (!meta) throw new SavedFogUnreadError();
-    return isSameCopy(meta, clearedCopy) ? null : meta;
+    let newest: CopyMeta | null = null;
+    for (const { name } of pointersIn(names)) {
+      const meta = await readListed(name);
+      if (newest === null) {
+        if (!meta) throw new SavedFogUnreadError();
+        // Before any older one: what a Clear took can be there again as the zip of an import.
+        if (isSameCopy(meta, clearedCopy)) return null;
+        newest = meta;
+      }
+      if (meta && names.includes(zipName(meta))) return meta;
+    }
+    return newest;
   }
 
   async function removeAll(names: string[]): Promise<void> {
