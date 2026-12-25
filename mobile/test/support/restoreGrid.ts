@@ -25,6 +25,7 @@ type Before = Case["before"] & {
 };
 
 const made = old({ of: "made", walks: [] });
+const stuck = old({ of: "stuck", walks: [] });
 
 const BEFORE = {
   "a history": { disk: { [LIVE_DB]: old() } },
@@ -53,10 +54,18 @@ const BEFORE = {
   },
   "a file that never opens, and the history beside it": {
     disk: {
-      [LIVE_DB]: old({ of: "stuck", walks: [] }),
+      [LIVE_DB]: stuck,
       [REPLACED_DB]: old(),
       [WAL(REPLACED_DB)]: oldLog,
     },
+  },
+  "a file that never opens, and a history with a damaged page beside it": {
+    disk: { [LIVE_DB]: stuck, [REPLACED_DB]: old() },
+    old: { now: COUNTS, later: COUNTS },
+  },
+  "a file that the key does not open, and a history beside it that gives no answer at first": {
+    disk: { [LIVE_DB]: old({ of: "strange", walks: [] }), [REPLACED_DB]: old() },
+    old: { now: STUCK, later: FINE },
   },
   "a file that a restore of an earlier version left beside the old one": {
     disk: { [LIVE_DB]: old({ of: "today", walks: ["a walk of today"] }), [REPLACED_DB]: old() },

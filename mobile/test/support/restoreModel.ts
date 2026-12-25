@@ -72,8 +72,10 @@ export const NO_DATABASE: Behaviour = { opens: "not a database", verdict: "damag
 /** How each file behaves, by whose history it holds; one that is not named is fine. */
 export type Files = Record<string, Behaviour>;
 
-const behaviour = (files: Files, of: string): Behaviour =>
-  files[of] ?? (of === "stuck" ? STUCK : FINE);
+/** Files that no restore of the test has made, and that this app cannot use. */
+const USELESS: Files = { stuck: STUCK, strange: NO_DATABASE };
+
+const behaviour = (files: Files, of: string): Behaviour => files[of] ?? USELESS[of] ?? FINE;
 
 export interface Run {
   plan: Plan;
@@ -210,8 +212,8 @@ const costOf = (call: string, fault: Fault, faults: number) =>
 /**
  * Runs `act` with every plan that `budget` pays for, out of `faults` in all, with two exceptions. A further fault is only
  * tried where the ones before it have led to something new: with the same phone, the same calls to come and the same end
- * it would do what it does without them. And a look that is made twice in a row is not wrong both times: the code can ask
- * no more of it.
+ * it would do what it does without them. A call that is made once more is new, since the code may have no further try. And
+ * a look that is made twice in a row is not wrong both times: the code can ask no more of it.
  */
 async function everyPlan(
   act: (plan: Plan) => Promise<Run>,
@@ -240,19 +242,34 @@ async function everyPlan(
       ahead[at] = after;
     }
     const last = plan.at(-1) ?? { at: -1, fault: undefined };
-    for (let at = last.at + 1; at < steps.length; at++) {
-      const same = `${left} ${ahead[at]}`;
-      if (seen.has(same)) break;
+    const times = new Map<string, number>();
+    steps.forEach(({ call, faults: possible }, at) => {
+      const time = times.get(call) ?? 0;
+      times.set(call, time + 1);
+      const same = `${left} ${ahead[at]} ${time}`;
+      if (at <= last.at || seen.has(same)) return;
       seen.add(same);
-      const { call, faults: possible } = steps[at] as Step;
       const again = last.fault === "wrong" && at === last.at + 1 && call === steps[last.at]?.call;
       for (const fault of possible) {
         const cost = costOf(call, fault, faults);
         if (cost > left || (again && fault === "wrong")) continue;
         todo.push({ plan: [...plan, { at, fault }], left: left - cost });
       }
-    }
+    });
   }
+}
+
+/**
+ * Whether two calls failed that can be both tries of one step: both for the key, or for one file, which is not opened
+ * without the key. The code has no third try, so that can cost the file or the text that the step was for.
+ */
+function bothTriesFailed({ plan, steps }: Run): boolean {
+  const failed = plan
+    .filter(({ fault }) => fault === "throws" || fault === "lost")
+    .map(({ at }) => steps[at]?.call ?? "")
+    .filter((call) => /key$|^(open|write|close) /.test(call));
+  const files = new Set(failed.filter((call) => !call.endsWith("key")).map((c) => c.split(" ")[1]));
+  return failed.length > 1 && files.size < 2;
 }
 
 /** The phone as each kill during `run` leaves it, and as its end does, with the way there. */
@@ -269,7 +286,13 @@ function leftBy({ plan, steps, end }: Run): Map<string, string> {
 interface Left {
   budget: number;
   how: string;
+  /** Every way there has two failures in it that are excused. */
+  excused: boolean;
 }
+
+/** The way with the most faults to come is kept, and before that one without an excuse. */
+const better = (a: Left, b: Left | undefined) =>
+  !b || (a.excused === b.excused ? a.budget > b.budget : b.excused);
 
 export interface Case {
   /** The phone at first; a key of null is a history that nothing opens. */
@@ -330,9 +353,10 @@ export async function everythingThatCanGoWrong(test: Case): Promise<Tally> {
       budget,
       test.faults,
       (run, unspent) => {
+        const excused = bothTriesFailed(run);
         for (const [phone, how] of leftBy(run)) {
-          if ((phones.get(phone)?.budget ?? -1) < unspent)
-            phones.set(phone, { budget: unspent, how });
+          const way = { budget: unspent, how, excused };
+          if (better(way, phones.get(phone))) phones.set(phone, way);
         }
       },
     );
@@ -351,22 +375,28 @@ export async function everythingThatCanGoWrong(test: Case): Promise<Tally> {
     return result;
   }
 
-  let phones = new Map([[phoneBefore(test.before), { budget: test.faults, how: "" }]]);
+  let phones = new Map<string, Left>([
+    [phoneBefore(test.before), { budget: test.faults, how: "", excused: false }],
+  ]);
   for (const act of test.acts) {
     const next = new Map<string, Left>();
-    for (const [phone, { budget, how }] of phones) {
+    for (const [phone, { budget, how, excused }] of phones) {
       for (const [then, by] of await left(act, phone, budget)) {
-        // What the budget of an earlier, larger one paid for is not to be had here.
-        const unspent = Math.min(by.budget, budget);
-        if ((next.get(then)?.budget ?? -1) >= unspent) continue;
-        next.set(then, { budget: unspent, how: `${how}${how && "; "}${act.name}: ${by.how}` });
+        const way = {
+          // What the budget of an earlier, larger one paid for is not to be had here.
+          budget: Math.min(by.budget, budget),
+          how: `${how}${how && "; "}${act.name}: ${by.how}`,
+          excused: excused || by.excused,
+        };
+        if (better(way, next.get(then))) next.set(then, way);
       }
     }
     phones = next;
   }
-  for (const [phone, { how }] of phones) {
+  for (const [phone, { how, excused }] of phones) {
     const end = await once(start(test.later), phone);
-    for (const problem of problems(test, end, how)) note(problem, how);
+    const { wrong, given } = problems(test, end);
+    for (const problem of [...wrong, ...(excused ? [] : given)]) note(problem, how);
     const { disk, key }: PhoneState = JSON.parse(end.end);
     // Whatever is left, a restore must be able to get the phone out of it.
     const again = await once(
@@ -382,8 +412,11 @@ export async function everythingThatCanGoWrong(test: Case): Promise<Tally> {
   return tally;
 }
 
-/** What is wrong with the phone after `end`, a start in which nothing failed; empty when nothing is. */
-function problems({ before, later }: Case, end: Healthy, how: string): string[] {
+/**
+ * What is wrong with the phone after `end`, a start in which nothing failed. `given` is what has to be given up when both
+ * tries of a step failed.
+ */
+function problems({ before, later }: Case, end: Healthy): { wrong: string[]; given: string[] } {
   const phone = new MemoryPhone(JSON.parse(end.end));
   const { disk, waiting, arrived, told, key } = phone.state;
   const is = (of: string) => behaviour(later, of);
@@ -400,24 +433,26 @@ function problems({ before, later }: Case, end: Healthy, how: string): string[] 
   // The restores in their order, and those that came after the live file.
   const restores = Object.keys(told);
   const newer = restores.slice(restores.indexOf(live?.of ?? "") + 1);
-  const found: string[] = [];
+  const wrong: string[] = [];
+  const given: string[] = [];
 
   const other = restores.some((of) => whole(of) && (sound(of) || before.key === null));
-  if (mine && !whole(mine) && !other) found.push(`${mine} is lost, for no sound one`);
+  if (mine && !whole(mine) && !other) given.push(`${mine} is lost, for no sound one`);
 
   // A key that is gone opens no old file; only a restore that worked changes that.
   const keyGone = before.key === null && key === null;
   // Nothing to go back to when the file cannot be opened; and both stay while nothing says which is the history.
   const undecided = live !== undefined && live.of !== mine && is(live.of).verdict === "unknown";
   const nothingOpens = !mineOpens && live !== undefined && !opens(live.of);
-  if (!end.opens && !keyGone && !undecided && !nothingOpens) found.push("no history opens");
+  if (!end.opens && !keyGone && !undecided && !nothingOpens) given.push("no history opens");
   // SQLCipher cannot tell a wrong key from a file that is no database.
   const noDatabase = live !== undefined && is(live.of).opens === "not a database";
-  if (end.keyLost && key !== null && !noDatabase) found.push("the key is said to be lost");
+  if (end.keyLost && key !== null && !noDatabase) wrong.push("the key is said to be lost");
 
   let allowed = new Set([mine ?? "made"]);
   if (!mineOpens && had("made")) allowed.add("made");
-  if (had("stuck")) allowed.add("stuck");
+  const useless = Object.keys(USELESS).filter(had);
+  for (const of of useless) allowed.add(of);
   for (const of of restores) {
     const stays = sound(of) || !mineOpens;
     if (stays && told[of] === "done") allowed = new Set([of]);
@@ -425,23 +460,20 @@ function problems({ before, later }: Case, end: Healthy, how: string): string[] 
   }
   // A restored file that no check answered for makes room when the next restore fails, and the owner is told.
   if (restores.length > 1 && end.notice === "olderHistoryIsBack") allowed.add(mine ?? "made");
-  // Known limit: a stand-in that could not be told that it is one, twice.
-  const failedWrites = how.split(`throws at write ${LIVE_DB}`).length - 1;
-  if (failedWrites > 1 && whole("old")) allowed.add("made");
   if (!live || (live.part && mineOpens) || !allowed.has(live.of)) {
     const said = restores.map((of) => `${of} ${told[of]}`).join(", ");
-    found.push(`told ${said}, and ${live?.part ? "a part of " : ""}${live?.of} is live`);
+    given.push(`told ${said}, and ${live?.part ? "a part of " : ""}${live?.of} is live`);
   }
 
   const history = undecided && mineOpens ? phone.read(REPLACED_DB) : live;
-  if (undecided && mineOpens && history?.of !== mine) found.push("the history beside it is gone");
+  if (undecided && mineOpens && history?.of !== mine) given.push("the history beside it is gone");
   if (history && history.of === mine) {
     // With the rows of its log.
     const walks = Object.values(before.disk).flatMap((f) =>
       ("of" in f ? f.of : f.log) === mine ? f.walks : [],
     );
     if (!walks.every((walk) => history.walks.includes(walk)))
-      found.push("one of its walks is lost");
+      wrong.push("one of its walks is lost");
   }
 
   // Nobody has read a notice in any of these starts, so the last one has it whatever became of the ones before it.
@@ -457,16 +489,17 @@ function problems({ before, later }: Case, end: Healthy, how: string): string[] 
         : newer.some((of) => told[of] === "done")
           ? "olderHistoryIsBack"
           : undefined;
-  if (end.opens && due && end.notice !== due) found.push(`nothing says ${due}`);
+  if (end.opens && due && end.notice !== due) given.push(`nothing says ${due}`);
   const wrongly =
     end.notice === "damagedFileKept"
       ? !liveIsDamaged
       : end.notice !== undefined &&
-        ((live?.of === "made" && live.walks.length === 0) || (newer.every(sound) && !had("stuck")));
-  if (wrongly) found.push(`${end.notice} is said wrongly`);
+        ((live?.of === "made" && live.walks.length === 0) ||
+          (newer.every(sound) && useless.length === 0));
+  if (wrongly) given.push(`${end.notice} is said wrongly`);
 
   for (const walk of arrived) {
-    if (!live?.walks.includes(walk) && !waiting.includes(walk)) found.push("a new walk is lost");
+    if (!live?.walks.includes(walk) && !waiting.includes(walk)) wrong.push("a new walk is lost");
   }
-  return found;
+  return { wrong, given };
 }
