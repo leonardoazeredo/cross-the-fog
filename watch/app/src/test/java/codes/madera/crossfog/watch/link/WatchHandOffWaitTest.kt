@@ -29,15 +29,17 @@ class WatchHandOffWaitTest {
         assertTrue("$ms ms after", openingTries())
     }
 
+    /** By an opening after the longest wait: a saved walk would set the count back. */
     private fun miss() {
-        rig.handOff.walkSaved()
-        rig.awaitIdle()
+        clock.move(5 * MINUTE)
+        assertTrue("a miss", openingTries())
     }
 
     private fun meetThePhone() {
         rig.address = both.phone.address
+        clock.move(5 * MINUTE)
         val before = rig.count("ready")
-        rig.handOff.walkSaved()
+        rig.handOff.appOpened()
         rig.awaitStep("ready", before + 1)
         both.phone.hangUp()
         rig.awaitIdle()
@@ -115,6 +117,114 @@ class WatchHandOffWaitTest {
         rig.at.clear()
         assertTrue(openingTries())
     }
+
+    // A saved walk and a pairing set the count back too.
+
+    private val kinds = listOf("a walk", "a pairing")
+
+    private fun trigger(kind: String) = if (kind == "a walk") rig.handOff.walkSaved() else rig.handOff.paired()
+
+    /** At the next arrival there and only that. */
+    private fun onceAt(
+        step: String,
+        what: () -> Unit,
+    ) {
+        rig.at[step] = {
+            rig.at.remove(step)
+            what()
+        }
+    }
+
+    /** As when the screen goes dark. */
+    private fun leaveInTheNextSearch() = onceAt("next") { rig.handOff.left() }
+
+    @Test
+    fun theAttemptOfASavedWalkOrAPairingIsTheFirstMiss() =
+        both.forEach(kinds) { kind ->
+            repeat(3) { miss() }
+            leaveInTheNextSearch()
+            trigger(kind)
+            rig.awaitIdle()
+            assertWaits(15_000)
+            assertWaits(60_000)
+        }
+
+    @Test
+    fun theAttemptThatIsOwedForOneIsTheFirstMiss() =
+        both.forEach(kinds) { kind ->
+            repeat(3) { miss() }
+            rig.handOff.left()
+            trigger(kind)
+            leaveInTheNextSearch()
+            assertTrue("tried at once", openingTries())
+            assertWaits(15_000)
+            assertWaits(60_000)
+        }
+
+    /** The attempt that leaving has cut is counted after the walk was saved, and is not the one that is owed. */
+    @Test
+    fun theOwedOneIsTheFirstMissAlsoWhenTheOneBeforeWasNotOverYet() =
+        both.forEach(kinds) { kind ->
+            repeat(3) { miss() }
+            leaveInTheNextSearch()
+            onceAt("-wake") { trigger(kind) }
+            miss()
+            leaveInTheNextSearch()
+            assertTrue("tried at once", openingTries())
+            assertWaits(15_000)
+            assertWaits(60_000)
+        }
+
+    /** Also when it is saved as the attempt gives back, before its miss is counted, and just after that. */
+    @Test
+    fun anAttemptDuringWhichAWalkIsSavedIsTheFirstMiss() =
+        both.forEach(listOf("the search", "the releases", "the end line")) { moment ->
+            repeat(3) { miss() }
+            when (moment) {
+                "the search" ->
+                    onceAt("next") {
+                        rig.handOff.walkSaved()
+                        rig.handOff.left()
+                    }
+                "the releases" -> onceAt("-wake") { rig.handOff.walkSaved() }
+                else ->
+                    rig.onLog = {
+                        rig.onLog = {}
+                        rig.handOff.walkSaved()
+                    }
+            }
+            miss()
+            assertWaits(15_000)
+        }
+
+    /** It ends the search, whose miss comes before that of its own attempt. */
+    @Test
+    fun aPairingDuringASearchIsFollowedByTheFirstMiss() {
+        repeat(3) { miss() }
+        onceAt("next") {
+            rig.handOff.paired()
+            leaveInTheNextSearch()
+        }
+        clock.move(5 * MINUTE)
+        rig.handOff.appOpened()
+        rig.awaitIdle()
+        assertWaits(15_000)
+        assertWaits(60_000)
+    }
+
+    @Test
+    fun aSavedWalkDoesNotShortenTheWaitAfterNoWifi() =
+        both.forEach(listOf("before", "during")) { saved ->
+            rig.hasWifi = false
+            if (saved == "before") {
+                rig.handOff.walkSaved()
+                rig.awaitIdle()
+            } else {
+                onceAt("-wake") { rig.handOff.walkSaved() }
+                miss()
+            }
+            assertWaits(5 * MINUTE)
+        }
 
     // Ten openings, one a minute, with no Wi-Fi.
 

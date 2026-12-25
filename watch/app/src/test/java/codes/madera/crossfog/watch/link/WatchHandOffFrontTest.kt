@@ -32,9 +32,9 @@ class WatchHandOffFrontTest {
 
     /** Three misses, so that openings are not tried for five minutes. Then the phone is there again. */
     private fun missThreeTimes() {
-        repeat(3) {
-            rig.handOff.walkSaved()
-            rig.awaitIdle()
+        for (wait in listOf(0L, 15_000L, 60_000L)) {
+            clock.move(wait)
+            assertOpeningTries("after a wait of $wait ms", true)
         }
         assertOpeningTries("within the wait", false)
         rig.address = phone.address

@@ -38,7 +38,9 @@ internal typealias NewWatchSession =
  * It tries only while the app is in front, which [appOpened] begins and [left] ends: Android can freeze a process that
  * is not, and that keeps its request for Wi-Fi while its own time limits stand still. A walk that was queued and a
  * pairing are tried for whatever the last attempt came to, and with the app away they are owed to the next opening. An
- * opening by itself waits a while after the last attempt, [waitAfterLast], and does nothing during a recording.
+ * opening by itself waits a while after the last attempt, [waitAfterLast], and does nothing during a recording. That
+ * wait grows with each miss in a row, and a queued walk and a pairing begin the count anew: their first attempt is
+ * often cut short by a screen that goes dark, and the next one must not wait for what was missed on the way home.
  *
  * One attempt at a time, in blocking steps on a daemon thread of its own: is the watch paired, its key, the wake lock,
  * Wi-Fi, the last address that worked, then discovery. A connection counts once it is `ready`; whatever ends one before
@@ -102,7 +104,8 @@ internal class WatchHandOff(
 
     private class Ended(
         val at: Long,
-        val waitMs: Long,
+        val metThePhone: Boolean,
+        val hadNoWifi: Boolean,
     )
 
     /** Goes no further than [Attempt.run]: the attempt was told to end between two steps. */
@@ -112,7 +115,7 @@ internal class WatchHandOff(
     internal val lock = ReentrantLock()
     private val changed = lock.newCondition()
 
-    // These six are read and written under the lock.
+    // These seven are read and written under the lock.
     private var inFront = false
     private var noted: Trigger? = null
 
@@ -121,10 +124,10 @@ internal class WatchHandOff(
     private var forgetAsked = false
     private var running = false
     private var attempt: Attempt? = null
-
-    // Only the attempt's thread uses these, and one is over before the next one starts.
-    private var last: Ended? = null
     private var missesInARow = 0
+
+    // Only the attempt's thread uses it, and one is over before the next one starts.
+    private var last: Ended? = null
 
     private val looking = MutableStateFlow(false)
 
@@ -201,7 +204,7 @@ internal class WatchHandOff(
         val connection =
             lock.withLock {
                 val isReady = attempt?.isReady == true
-                if (kind == Trigger.APP_OPENED) inFront = true
+                if (kind == Trigger.APP_OPENED) inFront = true else missesInARow = 0
                 if (kind == Trigger.PAIRED && !isReady) ended = attempt?.also { it.tell(Told.STOPPED) }
                 // With the app away only a session that goes on can still take the walk, and what it leaves is owed.
                 if (inFront || isReady) {
@@ -245,7 +248,7 @@ internal class WatchHandOff(
                     // Here and not in forgetPhone: an attempt sets it as it ends, on this thread, so none of the old
                     // phone's can set it again after this.
                     last = null
-                    missesInARow = 0
+                    lock.withLock { missesInARow = 0 }
                     guarded(addresses::clear)
                 } else {
                     val trigger = kind ?: return
@@ -291,17 +294,22 @@ internal class WatchHandOff(
 
     private fun hasWaited(): Boolean {
         val last = last ?: return true
-        return clock.nowMillis() - last.at >= last.waitMs
+        return clock.nowMillis() - last.at >= waitAfterLast(last)
     }
 
-    /** A wait of no Wi-Fi is long at once: another attempt would cost all of [NETWORK_MS] again. */
-    private fun waitAfterLast(hadNoWifi: Boolean): Long =
-        when {
-            missesInARow == 0 -> AFTER_READY_MS
-            hadNoWifi || missesInARow > 2 -> AFTER_MORE_MISSES_MS
-            missesInARow == 2 -> AFTER_TWO_MISSES_MS
+    /**
+     * Worked out at each question, as the count can be set back after that attempt. The wait of no Wi-Fi is long at
+     * once: another attempt would cost all of [NETWORK_MS] again.
+     */
+    private fun waitAfterLast(last: Ended): Long {
+        val misses = lock.withLock { missesInARow }
+        return when {
+            last.metThePhone -> AFTER_READY_MS
+            last.hadNoWifi || misses > 2 -> AFTER_MORE_MISSES_MS
+            misses == 2 -> AFTER_TWO_MISSES_MS
             else -> AFTER_A_MISS_MS
         }
+    }
 
     private inner class Attempt {
         // These four are read and written under the lock.
@@ -347,8 +355,8 @@ internal class WatchHandOff(
             releaseDownTo(0)
             if (passedPairing) {
                 looking.value = false
-                missesInARow = if (isReady) 0 else missesInARow + 1
-                last = Ended(clock.nowMillis(), waitAfterLast(hadNoWifi))
+                last = Ended(clock.nowMillis(), isReady, hadNoWifi)
+                lock.withLock { missesInARow = if (isReady) 0 else missesInARow + 1 }
             }
             say { endLine(thrown) }
         }
@@ -360,8 +368,11 @@ internal class WatchHandOff(
         private fun begin(kind: Trigger): Boolean {
             // Stopped, as one that has not begun is told nothing else.
             if (told != null) return false
+            val isOwed = owed || kind != Trigger.APP_OPENED
             begun = inFront
-            owed = !inFront && (owed || kind != Trigger.APP_OPENED)
+            owed = !inFront && isOwed
+            // Once more: the end of the attempt before can have been counted after the walk was saved.
+            if (isOwed) missesInARow = 0
             return begun
         }
 
