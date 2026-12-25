@@ -129,7 +129,7 @@ function createHarness(
     exitApp: () => {
       exited.value = true;
     },
-    releaseSource: (uri) => {
+    releaseSource: ({ uri }) => {
       released.push(uri);
       return opts.releaseFails
         ? Promise.reject(new Error(`cannot delete ${uri} under /data/user/0`))
@@ -1232,7 +1232,7 @@ it("refuses an import, a clear and a shared file while a restore runs", async ()
   expect(h.pickFile).toHaveBeenCalledOnce();
 });
 
-it("releases the cached copy of a share it refuses while a restore runs, once", async () => {
+it("releases a share it refuses while a restore runs, once", async () => {
   const h = createHarness();
   await h.c.start();
   const restoring = deferred<boolean>();
@@ -1248,7 +1248,7 @@ it("releases the cached copy of a share it refuses while a restore runs, once", 
   await running;
 });
 
-it("still refuses a share during a restore when its cached copy cannot be released, and logs the class only", async () => {
+it("still refuses a share during a restore when it cannot be released, and logs the class only", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   const h = createHarness({ releaseFails: true });
   await h.c.start();
@@ -1266,7 +1266,7 @@ it("still refuses a share during a restore when its cached copy cannot be releas
   warn.mockRestore();
 });
 
-it("keeps the cached copy a waiting share still needs when the same file is refused during a restore", async () => {
+it("does not release a file that a waiting share still needs when the same file is refused during a restore", async () => {
   const h = createHarness();
   await saveToStore(h.store, aSrc, "a.zip");
   await h.c.start();
@@ -3814,7 +3814,7 @@ it.each([
       () => h.c.onWebMessage(msg),
     );
     expect({ k, ...(await outcome(h)) }).toEqual({ k, ...keptA, said: [COPY.importFailed] });
-    // dropped with the import the death ended: its cached copy goes, and it is not taken
+    // dropped with the import the death ended: it is released, and not taken
     expect(h.released.filter((u) => u === cSrc)).toHaveLength(1);
   }
   vi.restoreAllMocks();
