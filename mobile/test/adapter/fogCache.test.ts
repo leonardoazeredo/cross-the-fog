@@ -296,7 +296,10 @@ describe("an open that is slow, or never answers", () => {
     warn.mockRestore();
   });
 
-  type Request = Record<"onsuccess" | "onerror" | "onblocked", () => void> & { result: unknown };
+  type Request = Record<"onsuccess" | "onerror" | "onblocked", () => void> & {
+    result: unknown;
+    error?: unknown;
+  };
   function opening() {
     const close = vi.fn();
     const transaction = vi.fn();
@@ -330,19 +333,52 @@ describe("an open that is slow, or never answers", () => {
     expect(warn).toHaveBeenCalledOnce();
   });
 
-  it.each(["onsuccess", "onerror", "onblocked"] as const)(
-    "takes %s just inside the limit and leaves no timer behind",
-    async (on) => {
-      const { req, close, opened } = opening();
-      await vi.advanceTimersByTimeAsync(9_999);
-      req[on]();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(opened).toHaveBeenCalledOnce();
-      expect(close).not.toHaveBeenCalled();
-      expect(vi.getTimerCount()).toBe(0);
-      expect(warn).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    ["onsuccess", 0],
+    ["onerror", 1],
+    ["onblocked", 1],
+  ] as const)("takes %s just inside the limit and leaves no timer behind", async (on, logs) => {
+    const { req, close, opened } = opening();
+    await vi.advanceTimersByTimeAsync(9_999);
+    req[on]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opened).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(warn).toHaveBeenCalledTimes(logs);
+  });
+
+  it("logs an open that errors once, by the error's name alone", async () => {
+    const { req, opened } = opening();
+    req.error = Object.assign(new Error("secret detail"), { name: "VersionError" });
+    req.onerror();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(opened).toHaveBeenCalledOnce();
+    expect(warn.mock.calls).toEqual([["crossfog: fog cache not opened (VersionError)"]]);
+  });
+
+  it("logs a blocked open once, and closes it when it opens after all", async () => {
+    const { req, close, transaction, opened } = opening();
+    req.onblocked();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opened).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    req.onsuccess();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(close).toHaveBeenCalledOnce();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([["crossfog: fog cache not opened (blocked)"]]);
+  });
+
+  it("logs an open that throws once, by the error's name alone", async () => {
+    const throwing = {
+      open: () => {
+        throw Object.assign(new Error("secret detail"), { name: "SecurityError" });
+      },
+    } as unknown as IDBFactory;
+    await openFogCache(throwing, true);
+    expect(warn.mock.calls).toEqual([["crossfog: fog cache not opened (SecurityError)"]]);
+  });
 });
 
 describe("a store that fails after it opened", () => {
@@ -601,5 +637,106 @@ describe("a store that fails after it opened", () => {
     expect(await settles(c.get(A))).toBeNull();
     expect(await settles(c.getReveal(ACT))).toBeNull();
     expect(await settles(c.revealIds())).toEqual([]);
+  });
+
+  describe("a reveal call that is never answered", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    type Cache = Awaited<ReturnType<typeof openFogCache>>;
+
+    // Every request stays open until a test answers it.
+    async function silent() {
+      const requests: Record<string, unknown>[] = [];
+      const txs: StubTx[] = [];
+      const transaction = vi.fn(() => {
+        const req: Record<string, unknown> = {};
+        const call = () => {
+          requests.push(req);
+          return req;
+        };
+        const t = tx(req);
+        t.objectStore = () => ({
+          get: call,
+          getAllKeys: call,
+          put: call,
+          delete: call,
+          clear: call,
+        });
+        txs.push(t);
+        return t;
+      });
+      const c = await openFogCache(stubFactory(transaction), true);
+      return { c, transaction, requests, txs };
+    }
+
+    const calls: [string, (c: Cache) => Promise<unknown>, unknown][] = [
+      ["revealIds", (c) => c.revealIds(), []],
+      ["getReveal", (c) => c.getReveal(ACT), null],
+      ["putReveal", (c) => c.putReveal(ACT, stamp(1), new Int32Array([1, 2])), undefined],
+      ["deleteReveal", (c) => c.deleteReveal(ACT), undefined],
+    ];
+
+    it.each(calls)(
+      "%s gives up after the limit, and no reveal call reaches the store after it",
+      async (_name, call, fallback) => {
+        const { c, transaction } = await silent();
+        const got = vi.fn();
+        void call(c).then(got);
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(got).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(got.mock.calls).toEqual([[fallback]]);
+        // no timer is advanced: a call that is off answers at once
+        for (const [, next, value] of calls) expect(await next(c)).toEqual(value);
+        expect(transaction).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls).toEqual([["crossfog: fog cache failed (timeout)"]]);
+      },
+    );
+
+    it("stays on after a call answered inside the limit", async () => {
+      const { c, transaction, requests } = await silent();
+      const first = c.revealIds();
+      await vi.advanceTimersByTimeAsync(9_999);
+      const req = requests[0] as Record<string, unknown>;
+      req.result = [ACT];
+      (req.onsuccess as Handler)?.();
+      expect(await first).toEqual([ACT]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      void c.revealIds();
+      expect(transaction).toHaveBeenCalledTimes(2);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("stays on after a call that fails with an error", async () => {
+      const { c, transaction, txs } = await silent();
+      const first = c.revealIds();
+      txs[0]?.onabort?.();
+      expect(await first).toEqual([]);
+      void c.revealIds();
+      expect(transaction).toHaveBeenCalledTimes(2);
+    });
+
+    it("is not switched off by a copy that is slow to read or to write", async () => {
+      const { c, transaction } = await silent();
+      void c.putOnly(A, a);
+      void c.get(A);
+      await vi.advanceTimersByTimeAsync(10_000);
+      void c.revealIds();
+      expect(transaction).toHaveBeenCalledTimes(3);
+    });
+
+    it("leaves the reading and writing of the copy on", async () => {
+      const { c, transaction, requests } = await silent();
+      void c.revealIds();
+      await vi.advanceTimersByTimeAsync(10_000);
+      const got = c.get(A);
+      const req = requests[1] as Record<string, unknown>;
+      req.result = a;
+      (req.onsuccess as Handler)?.();
+      expect(await got).toEqual(a);
+      void c.putOnly(A, a);
+      expect(transaction).toHaveBeenCalledTimes(3);
+    });
   });
 });
