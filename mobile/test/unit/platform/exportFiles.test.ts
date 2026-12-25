@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // In-memory stand-in for expo-file-system under a cache root: files by uri, directories implied by their files.
 const disk = new Map<string, Uint8Array>();
 const CACHE = "file:///data/user/0/app/cache";
+/** The looks at a folder from now on that find nothing, whatever is there. */
+let missed = 0;
 
 const join = (...parts: (string | { uri: string })[]) =>
   parts.map((p) => (typeof p === "string" ? p : p.uri).replace(/\/$/, "")).join("/");
@@ -35,9 +37,12 @@ vi.mock("expo-file-system", () => {
       this.uri = join(...parts);
     }
     get exists() {
-      return under(this.uri).length > 0;
+      return missed-- <= 0 && under(this.uri).length > 0;
     }
-    create() {}
+    // As on Android: it looks too, and throws for a folder that is there unless it is told that this is fine.
+    create({ idempotent = false }) {
+      if (under(this.uri).length > 0 && !idempotent) throw new Error("it already exists");
+    }
     delete() {
       for (const k of under(this.uri)) disk.delete(k);
     }
@@ -51,7 +56,10 @@ vi.mock("expo-file-system", () => {
 
 const { createExportFs } = await import("../../../src/platform/exportFiles.js");
 
-beforeEach(() => disk.clear());
+beforeEach(() => {
+  disk.clear();
+  missed = 0;
+});
 
 describe("the export flow's cache files", () => {
   it("writes, reads and removes a file by its path under the cache", async () => {
@@ -60,6 +68,14 @@ describe("the export flow's cache files", () => {
     expect([...(await fs.read("export-e1/parts/aaaa/0"))]).toEqual([1, 2]);
     await fs.remove("export-e1");
     expect(disk.size).toBe(0);
+  });
+
+  it("writes into a folder that the look missed", async () => {
+    const fs = createExportFs();
+    await fs.write("export-e1/parts/aaaa/0", Uint8Array.of(1));
+    missed = 1;
+    await fs.write("export-e1/parts/aaaa/1", Uint8Array.of(2));
+    expect([...(await fs.read("export-e1/parts/aaaa/1"))]).toEqual([2]);
   });
 
   it("removes only the export directories of the cache", async () => {

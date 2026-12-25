@@ -27,7 +27,8 @@ export function createExportFs(): ExportFs {
     async write(path, bytes) {
       const parts = segments(path);
       const parent = new Directory(Paths.cache, ...parts.slice(0, -1));
-      if (!parent.exists) parent.create({ intermediates: true });
+      // `idempotent`, since the look can miss a folder that is there.
+      if (!parent.exists) parent.create({ intermediates: true, idempotent: true });
       await fileAt(path).write(bytes);
     },
     async read(path) {

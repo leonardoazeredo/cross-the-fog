@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { createHandOffFlow } from "../../../src/flows/handOff.js";
+import { createHandOffFlow, createRestoreHold } from "../../../src/flows/handOff.js";
 import { createReleaseFailures } from "../../../src/flows/releaseFailures.js";
 import { parseGpx } from "../../../src/history/gpx.js";
 import { createMemoryActivityStore } from "../../../src/history/memoryStores.js";
@@ -564,5 +564,92 @@ describe("hand-off", () => {
 
     link.stage(offer(A, "2026-03-01T10:00:00Z"));
     expect(await flow.run()).toEqual({ stored: 1, released: 1, unreadable: 0 });
+  });
+});
+
+describe("the hold of the restores of all screens", () => {
+  /** Begins a restore and returns what ends it. */
+  function restoreOf(hold: ReturnType<typeof createRestoreHold>, alone: () => void) {
+    let end = () => {};
+    const work = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    const over = hold.during(() => work, alone);
+    return () => {
+      end();
+      return over;
+    };
+  }
+
+  it("lasts until the last of two restores ends, and is told to each screen that is there then", async () => {
+    const hold = createRestoreHold();
+    const heard: string[] = [];
+    hold.onEnd(() => heard.push("first"));
+    const leave = hold.onEnd(() => heard.push("gone"));
+    const endFirst = restoreOf(hold, () => heard.push("alone"));
+    const endSecond = restoreOf(hold, () => heard.push("alone"));
+    hold.onEnd(() => heard.push("second"));
+    leave();
+
+    await endFirst();
+    expect({ held: hold.held(), heard }).toEqual({ held: true, heard: [] });
+    await endSecond();
+    expect({ held: hold.held(), heard }).toEqual({ held: false, heard: ["first", "second"] });
+    await restoreOf(hold, () => heard.push("alone"))();
+    expect(heard).toEqual(["first", "second", "first", "second"]);
+  });
+
+  it("is told to the screen of the last restore alone when no screen is there", async () => {
+    const hold = createRestoreHold();
+    const heard: string[] = [];
+    hold.onEnd(() => heard.push("gone"))();
+    const endFirst = restoreOf(hold, () => heard.push("first"));
+    const endSecond = restoreOf(hold, () => heard.push("second"));
+    await endFirst();
+    await endSecond();
+    expect(heard).toEqual(["second"]);
+  });
+});
+
+describe("the hand-offs of two screens at once over one staged walk", () => {
+  function twoScreens() {
+    const { link, activities } = setup();
+    link.stage(offer(A, "2026-03-01T10:00:00Z"));
+    const fs = createMemoryFileStore();
+    const flowOn = (own: Partial<typeof link> = {}) =>
+      createHandOffFlow({
+        link: { ...link, ...own },
+        activities,
+        parseGpx,
+        now: () => NOW,
+        releaseFailures: createReleaseFailures(fs),
+      });
+    return { link, activities, fs, flowOn };
+  }
+  const nothingFailed = { unreadable: 0, stuck: 0 };
+
+  it("store it once, and a release of the copy that is gone is no failure", async () => {
+    const { link, activities, fs, flowOn } = twoScreens();
+    const both = await Promise.all([flowOn().run(), flowOn().run()]);
+    expect(both).toEqual([
+      { stored: 1, released: 1, ...nothingFailed },
+      { stored: 0, released: 1, ...nothingFailed },
+    ]);
+    expect(link.released()).toEqual([A, A]);
+    expect(await activities.list()).toHaveLength(1);
+    expect([...fs.files.keys()]).toEqual([]);
+  });
+
+  it("count nothing when the copy goes between the list and the read of the other", async () => {
+    const { link, activities, fs, flowOn } = twoScreens();
+    const late = flowOn({
+      readActivity: async (id) => {
+        await flowOn().run();
+        return link.readActivity(id);
+      },
+    });
+    expect(await late.run()).toEqual({ stored: 0, released: 0, ...nothingFailed });
+    expect(await activities.list()).toHaveLength(1);
+    expect([...fs.files.keys()]).toEqual([]);
   });
 });

@@ -34,8 +34,8 @@ export interface FogStore {
    */
   recover(): Promise<{ discardedPending: boolean }>;
   /**
-   * Null when nothing is saved, also while a pointer stays that a Clear cut short has left, and when no list since the
-   * start has shown a pointer; rejects when a copy may be saved, but cannot be told.
+   * Null when nothing is saved, also while a pointer stays whose zip a start has found gone, as after a Clear that was cut
+   * short, and when no list since the start has shown a pointer; rejects when a copy may be saved, but cannot be told.
    */
   current(): Promise<CopyMeta | null>;
   /**
@@ -113,7 +113,7 @@ export function createFogStore(
   // seen or written a pointer, so that an empty list after it is known for a failed one.
   let pointerSeen = false;
 
-  // What the last start found named by a pointer whose zip was gone, as after a Clear that was cut short. The pointer can
+  // What a start found named by a pointer whose zip was gone, as after a Clear that was cut short. The pointer can
   // stay for many starts, and its copy is no saved fog, also when the same file is staged again and its zip is back. The
   // copies and not the pointers' names, which the next import can get again.
   let goneCopies: CopyMeta[] = [];
@@ -316,9 +316,9 @@ export function createFogStore(
         let kept: string | undefined;
         let keptMeta: CopyMeta | null = null;
         let pendingMeta: CopyMeta | null = null;
+        const gone: CopyMeta[] = [];
         try {
           names = await look();
-          const gone: CopyMeta[] = [];
           for (const { name } of pointersIn(names)) {
             const meta = await readListed(name);
             if (!meta) continue;
@@ -330,7 +330,8 @@ export function createFogStore(
             gone.push(meta);
           }
           // Set only once the pointers were read: a clean-up that cannot tell forgets nothing that an earlier one found.
-          goneCopies = gone;
+          // Nor is a copy forgotten whose pointer is gone since: a read does not wait, and can still hold that pointer's text.
+          goneCopies = [...goneCopies.filter((copy) => !isSameCopy(copy, keptMeta)), ...gone];
           if (names.includes(PENDING)) pendingMeta = await readListed(PENDING);
         } catch (e) {
           warnClass("fog store", "left every file for the next start", e);
@@ -353,7 +354,7 @@ export function createFogStore(
           names.includes(PENDING) && !stay.includes(PENDING) && !isSameCopy(pendingMeta, keptMeta);
         // Clear deletes the zips before the pointer: with none kept, one whose zip is gone was cut short. There is no saved
         // fog then that could be told of as unchanged.
-        const untold = dropped && kept === undefined && goneCopies.length > 0;
+        const untold = dropped && kept === undefined && gone.length > 0;
         if (untold)
           console.warn("crossfog: fog store dropped an import after a Clear that was cut short");
         return { discardedPending: dropped && !untold };

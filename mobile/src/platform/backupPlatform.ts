@@ -39,9 +39,13 @@ const scratchDir = () => new Directory(Paths.cache, "backup");
 
 export function createScratch(): Scratch & { clear(): void } {
   const dir = scratchDir();
-  if (!dir.exists) dir.create({ intermediates: true });
   return {
-    path: (name) => toPath(new File(dir, name).uri),
+    // Every file in the folder is named here first. One that cannot be made fails the backup or the restore, not the start.
+    // `idempotent`, since the look can miss a folder that is there.
+    path(name) {
+      if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
+      return toPath(new File(dir, name).uri);
+    },
     uri: toUri,
     async writeBytes(path, bytes) {
       await new File(toUri(path)).write(bytes);
@@ -61,7 +65,6 @@ export function createScratch(): Scratch & { clear(): void } {
     // A crash mid-backup leaves a copy of the history in the cache; the next start removes it.
     clear() {
       if (dir.exists) dir.delete();
-      dir.create({ intermediates: true });
     },
   };
 }

@@ -10,7 +10,8 @@ function baseName(uri: string): string {
 const isThere = (f: File) => f.exists || f.exists;
 
 export function createExpoFileStore(dir: Directory): FileStore {
-  if (!dir.exists) dir.create({ intermediates: true });
+  // `idempotent`: the look can miss a folder that is there, and a `create` that throws then would end the start.
+  if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
 
   function fileAt(name: string): File {
     return new File(dir, name);

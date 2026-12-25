@@ -22,9 +22,8 @@ import { createBackupFlows } from "./flows/backup.js";
 import { type ComposedFlows, createFlows } from "./flows/compose.js";
 import { createExportFlow, type ExportFlow } from "./flows/exportFlow.js";
 import { openHistoryAtStart } from "./flows/historyAtStart.js";
+import { openShell } from "./flows/nativeShell.js";
 import { createReleaseFailures } from "./flows/releaseFailures.js";
-import { createReloadGuard } from "./fog/reloadGuard.js";
-import { createFogStore } from "./fog/store.js";
 import { CHUNK_BYTES } from "./fog/transfer.js";
 import { subscribeIncoming } from "./import/incomingQueue.js";
 import { pickBackupFile } from "./import/pick.js";
@@ -43,10 +42,10 @@ import { createHistoryStores, withHistoryDb } from "./platform/historyStores.js"
 import { clearShareCopies, makeReleaseSource, shareExport } from "./platform/nativeHandlers.js";
 import { copyFromUri } from "./platform/platformModule.js";
 import { replaceDatabase } from "./platform/replaceDatabase.js";
-import { gpxRevision, sha256Hex } from "./platform/sha256.js";
+import { gpxRevision } from "./platform/sha256.js";
 import { alerts as nativeAlerts } from "./ui/nativeAlerts.js";
 import { PassphraseDialog, type PassphraseRequest } from "./ui/PassphraseDialog.js";
-import type { PassphraseAnswer } from "./ui/passphraseForm.js";
+import { createPassphraseAsker } from "./ui/passphraseAsker.js";
 
 // react-native-webview 14 defaults its props generic to `undefined`, which makes the props type
 // `never` for a bare `WebView` type. Drop this alias if that default changes.
@@ -86,7 +85,7 @@ function buildController(
   setWebKey: (load: number) => void,
   initialLoadDone: React.RefObject<boolean>,
   setBusy: (on: boolean) => void,
-  askPassphrase: (mode: PassphraseRequest["mode"]) => Promise<PassphraseAnswer | null>,
+  showPassphrase: (request: PassphraseRequest | null) => void,
   router: ReturnType<typeof useRouter>,
 ): {
   controller: Controller;
@@ -94,12 +93,11 @@ function buildController(
   exportFlow: ExportFlow;
   send: (msg: NativeToWeb) => void;
   alerts: ReturnType<typeof nativeAlerts.shell>;
+  passphrases: ReturnType<typeof createPassphraseAsker>;
 } {
   const alerts = nativeAlerts.shell();
-  const fogDir = new Directory(Paths.document, "fog");
-  const fs = createExpoFileStore(fogDir);
-  const store = createFogStore(fs, { sha256Hex, now: Date.now });
-  const guard = createReloadGuard(fs);
+  const passphrases = createPassphraseAsker(showPassphrase);
+  const { fs, store, guard, hold, cleanOnce } = openShell();
   // A message sent while the page is not loaded is lost; the page asks again through `ready`.
   const send = createSend({
     post: (raw) => webViewRef.current?.postMessage(raw),
@@ -107,7 +105,6 @@ function buildController(
   });
   const settings = createSettingsChannel({ send, timeoutMs: 5000 });
   const scratch = createScratch();
-  scratch.clear();
   const openBackup = createOpenBackup();
   const backupFlows = createBackupFlows({
     // An alert, not a toast: a restore result is read more than once and a toast cuts off past two lines.
@@ -119,14 +116,14 @@ function buildController(
       fs,
       scratch,
       settings,
-      askPassphrase: () => askPassphrase("backup"),
+      askPassphrase: () => passphrases.ask("backup"),
       confirmUnencrypted: () =>
         alerts.confirm(COPY.unencryptedTitle, COPY.unencryptedWarning, COPY.unencryptedConfirm),
       saveAs: saveFileAs,
       now: Date.now,
     }),
     restore: createRestoreFlow({
-      pickFile: pickRestoreFile,
+      pickFile: () => passphrases.untilEnd(pickRestoreFile()),
       copyFromUri,
       scratch,
       openBackup,
@@ -138,12 +135,11 @@ function buildController(
           COPY.restoreConfirmMessage,
           COPY.replaceEverything,
         ),
-      askPassphrase: () => askPassphrase("restore"),
+      askPassphrase: () => passphrases.ask("restore"),
       settings,
     }),
     notify,
   });
-  // A crash mid-export leaves plaintext tiles in the cache; the next start removes them.
   const exportFlow = createExportFlow({
     fs: createExportFs(),
     saveAs: saveFileAs,
@@ -151,8 +147,8 @@ function buildController(
     status: (exportId, state) => send({ v: 1, type: "exportStatus", exportId, state }),
     now: Date.now,
   });
-  void exportFlow.clear();
-  clearShareCopies();
+  // A crash can leave temporary files in the cache; the next start removes them.
+  cleanOnce([scratch.clear, exportFlow.clear, clearShareCopies]);
   const flows = createFlows({
     revisionOf: gpxRevision,
     link: createNativeWatchLink(),
@@ -162,6 +158,7 @@ function buildController(
     releaseFailures: createReleaseFailures(
       createExpoFileStore(new Directory(Paths.document, "hand-off")),
     ),
+    hold,
     backup: backupFlows,
     exportFlow,
     settings,
@@ -198,7 +195,7 @@ function buildController(
     flows,
     ...(__DEV__ ? { devAddActivity: devAddActivity(flows, notify) } : {}),
   });
-  return { controller, flows, exportFlow, send, alerts };
+  return { controller, flows, exportFlow, send, alerts, passphrases };
 }
 
 export function WebShell(): React.JSX.Element {
@@ -218,23 +215,15 @@ export function WebShell(): React.JSX.Element {
       setWebKey,
       initialLoadDone,
       setBusy,
-      (mode) =>
-        new Promise((resolve) => {
-          setPassphraseRequest({
-            mode,
-            resolve(answer) {
-              setPassphraseRequest(null);
-              resolve(answer);
-            },
-          });
-        }),
+      setPassphraseRequest,
       router,
     );
   }
-  const { controller, flows, exportFlow, send, alerts } = builtRef.current;
+  const { controller, flows, exportFlow, send, alerts, passphrases } = builtRef.current;
 
   // Not useFocusEffect: its cleanup also runs when About opens.
   useEffect(() => () => alerts.end(), [alerts]);
+  useEffect(() => () => passphrases.end(), [passphrases]);
 
   useEffect(() => {
     void controller.start();

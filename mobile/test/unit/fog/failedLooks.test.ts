@@ -563,7 +563,8 @@ describe("a start at which a file cannot be deleted", () => {
           savedAt: "",
           source: "picker",
         });
-      // The folder itself, since no way there is known.
+      // The folder itself, since no way there is known with one store: it takes two on one folder, and a kill before the
+      // older pointer is deleted.
       const p = phone(
         new Map(
           Object.entries({
@@ -788,6 +789,63 @@ describe("the pointer that a Clear cut short has left", () => {
     go();
     await second;
     expect(await p.store.current()).toBeNull();
+  });
+
+  it.each<[string, Name | null, (p: Phone) => Promise<unknown>]>([
+    [
+      "two more clean-ups",
+      null,
+      async (p) => {
+        await p.store.recover();
+        await p.store.recover();
+      },
+    ],
+    [
+      "a clean-up, an import that is kept and one more clean-up",
+      "b",
+      async (p) => {
+        await p.store.recover();
+        await save(p, "b");
+        await p.store.recover();
+      },
+    ],
+    [
+      "an import that is kept, another Clear that is cut short and two more clean-ups",
+      null,
+      async (p) => {
+        await save(p, "b");
+        locked.add("current-000002.json");
+        await p.store.clear().catch(() => undefined);
+        locked.clear();
+        await p.store.recover();
+        await p.store.recover();
+      },
+    ],
+  ])("is not named by a read that outlasts %s", async (_w, left, meanwhile) => {
+    const p = await afterCutClear(withOrphan);
+    locked.add(orphan);
+    await p.store.recover();
+    locked.clear();
+    const { readText } = p.fs;
+    let go = () => {};
+    const held = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    const reading = new Promise<void>((begun) => {
+      p.fs.readText = async (name) => {
+        p.fs.readText = readText;
+        const answer = await readText(name);
+        begun();
+        await held;
+        return answer;
+      };
+    });
+    const slow = p.store.current();
+    await reading;
+    await meanwhile(p);
+    go();
+    expect((await slow)?.name).not.toBe("a.zip");
+    expect((await p.store.current())?.name ?? null).toBe(left && `${left}.zip`);
   });
 
   describe.each<[string, (p: Phone) => Promise<unknown>]>([

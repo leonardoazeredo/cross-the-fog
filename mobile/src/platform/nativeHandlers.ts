@@ -14,7 +14,8 @@ export async function shareExport(file: {
 }): Promise<void> {
   const safe = safeExportName(file.filename);
   const exportsDir = new Directory(Paths.cache, SHARE_DIR);
-  if (!exportsDir.exists) exportsDir.create();
+  // `idempotent`, since the look can miss a folder that is there.
+  if (!exportsDir.exists) exportsDir.create({ idempotent: true });
   const dest = new File(exportsDir, safe);
   await dest.write(file.text);
   const uti = utiFor(file.filename);
