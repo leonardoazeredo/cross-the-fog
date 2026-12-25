@@ -163,6 +163,12 @@ it("shows the same notice once", () => {
   expect(noticeLines()).toEqual(["First.", "Second."]);
 });
 
+it("shows a notice as text, never as markup", () => {
+  status.showNotice("<b>First.</b>");
+  expect(noticeLines()).toEqual(["<b>First.</b>"]);
+  expect(document.querySelector("#crossfogNotice b")).toBeNull();
+});
+
 it("the dev button drops the cache", async () => {
   const cache: FogCache = {
     get: vi.fn(),

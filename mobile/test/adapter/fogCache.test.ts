@@ -719,11 +719,15 @@ describe("a store that fails after it opened", () => {
 
     it("is not switched off by a copy that is slow to read or to write", async () => {
       const { c, transaction } = await silent();
-      void c.putOnly(A, a);
+      const written = vi.fn();
+      void c.putOnly(A, a).then(written);
+      void c.clearAll().then(written);
       void c.get(A);
       await vi.advanceTimersByTimeAsync(10_000);
+      // the writes of the copy have no limit
+      expect(written).not.toHaveBeenCalled();
       void c.revealIds();
-      expect(transaction).toHaveBeenCalledTimes(3);
+      expect(transaction).toHaveBeenCalledTimes(4);
     });
 
     it("leaves the reading and writing of the copy on", async () => {
@@ -736,7 +740,22 @@ describe("a store that fails after it opened", () => {
       (req.onsuccess as Handler)?.();
       expect(await got).toEqual(a);
       void c.putOnly(A, a);
-      expect(transaction).toHaveBeenCalledTimes(3);
+      void c.clearAll();
+      expect(transaction).toHaveBeenCalledTimes(4);
+    });
+
+    it("stays off after a late answer, and as time passes", async () => {
+      const { c, transaction, requests, txs } = await silent();
+      void c.revealIds();
+      await vi.advanceTimersByTimeAsync(10_000);
+      const req = requests[0] as Record<string, unknown>;
+      req.result = [ACT];
+      (req.onsuccess as Handler)?.();
+      txs[0]?.oncomplete?.();
+      expect(await c.revealIds()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(await c.getReveal(ACT)).toBeNull();
+      expect(transaction).toHaveBeenCalledTimes(1);
     });
   });
 });
