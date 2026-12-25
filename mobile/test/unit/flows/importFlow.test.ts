@@ -693,7 +693,7 @@ describe("import flow failures", () => {
     expect(busy).toEqual([true, false]);
   });
 
-  it("releases the cached file of a share queued behind an import when the page dies", async () => {
+  it("releases a share queued behind an import when the page dies", async () => {
     const { flow, released, busy, queued } = setup({ pending: async () => null });
     await flow.pick();
     await flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" });
@@ -1144,7 +1144,7 @@ describe("a share that waits while a pick starts", () => {
     expect(t.begun).toEqual(["a.zip", "b.zip"]);
   });
 
-  it("keeps the cached copy when the same file is shared twice while a pick runs", async () => {
+  it("does not release a file that is shared twice while a pick runs before the last share is done with it", async () => {
     const t = racing({ current: "saved" });
     const { picking } = await t.queueBehindPick();
     await t.share("b.zip");

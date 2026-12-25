@@ -48,7 +48,8 @@ function nameIn(folder: string, uri: string): string | null {
 /**
  * Where the copy lies that goes once the import is done with it; null for a file that stays. Who made the copy decides,
  * and the address is a second check. `inbox` is the folder iOS copies an opened file into, null elsewhere: such a copy
- * comes with no mark, so its address alone tells it. When in doubt a file stays, since the system clears the cache.
+ * comes with no mark, so its address alone tells it. When in doubt a file stays: a copy too many does less harm than a
+ * file too few.
  */
 export function disposableCopy(
   file: SourceFile,

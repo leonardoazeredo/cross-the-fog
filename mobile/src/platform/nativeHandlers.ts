@@ -55,8 +55,9 @@ export function makeReleaseSource(os: string) {
   return async function releaseSource(file: SourceFile): Promise<void> {
     const copy = disposableCopy(file, folders);
     if (copy === null) return;
-    // Put together from what was checked, so exactly that file goes.
-    const f = new File(copy.folder, copy.name);
+    // Put together from what was checked, so exactly that file goes. Encoded here: Expo joins a name as it is, and
+    // Android then refuses an address with a bracket in it.
+    const f = new File(copy.folder + encodeURIComponent(copy.name));
     if (f.exists) f.delete();
   };
 }

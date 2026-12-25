@@ -13,36 +13,46 @@ const phone = vi.hoisted(() => ({
   disk: new Map<string, string>(),
   /** The document the picker gives next, by its name; null is a picker that was closed. */
   picks: null as string | null,
+  /** What a copy waits for before it is made. */
+  copying: null as Promise<void> | null,
   copyFails: false,
   deleteFails: false,
 }));
 const { app, disk } = phone;
 const FOG = `${app}/files/fog`;
-const PICKED = `${app}/cache/DocumentPicker/0b1c5a52-6b1e-4c0e-9a57-2f1f0f5f8f11.zip`;
+/** The path of the picker's copy of a document: a new name, with what follows the last dot of the document's own. */
+const copyOf = (name: string) => {
+  const ending = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
+  return `${app}/cache/DocumentPicker/0b1c5a52-6b1e-4c0e-9a57-2f1f0f5f8f11.${ending}`;
+};
+const PICKED = copyOf("fog.zip");
+const fileUrl = (path: string) => `file://${path.split("/").map(encodeURIComponent).join("/")}`;
+const inPackage = (name: string, file: string) =>
+  join(dirname(createRequire(import.meta.url).resolve(`${name}/package.json`)), file);
 
 vi.mock("expo-document-picker", () => ({
   getDocumentAsync: async () => {
     if (phone.picks === null) return { canceled: true };
-    disk.set(PICKED, `bytes of ${phone.picks}`);
-    return { canceled: false, assets: [{ uri: `file://${PICKED}`, name: phone.picks }] };
+    const copy = copyOf(phone.picks);
+    disk.set(copy, `bytes of ${phone.picks}`);
+    return { canceled: false, assets: [{ uri: fileUrl(copy), name: phone.picks }] };
   },
 }));
 vi.mock("expo-sharing", () => ({}));
-vi.mock("expo-file-system", () => {
+vi.mock("expo-file-system", async () => {
   type Part = string | { uri: string };
-  // As Expo does it: the first part is parsed as a URL, the others are names joined to its path.
-  const resolved = (parts: Part[]) => {
-    const [first = "", ...rest] = parts.map((p) => (typeof p === "string" ? p : p.uri));
-    const url = new URL(first);
-    url.pathname = posix.join(url.pathname, ...rest.map(encodeURIComponent));
-    return url;
-  };
+  // The library's own way from the parts to an address; it is not among the package's exports.
+  const { PathUtilities } = await import(
+    inPackage("expo-file-system", "build/pathUtilities/index.js")
+  );
   class Entry {
     uri: string;
     constructor(...parts: Part[]) {
-      this.uri = resolved(parts).toString();
+      this.uri = PathUtilities.join(...parts);
     }
+    // On Android java.net.URI reads the address, and throws for a character that must be encoded.
     get path() {
+      if (/[\s"<>\\^`{|}[\]]/.test(this.uri)) throw new TypeError(`illegal character: ${this.uri}`);
       return decodeURIComponent(new URL(this.uri).pathname);
     }
   }
@@ -57,6 +67,7 @@ vi.mock("expo-file-system", () => {
       disk.delete(this.path);
     }
     async copy(to: File) {
+      await phone.copying;
       const content = disk.get(this.path);
       if (content === undefined || phone.copyFails) throw new Error(`cannot read ${this.path}`);
       disk.set(to.path, content);
@@ -80,7 +91,7 @@ vi.mock("expo-file-system", () => {
     readonly exists = true;
     list() {
       const inside = [...disk.keys()].filter((k) => posix.dirname(k) === this.path);
-      return inside.map((path) => new File(`file://${path}`));
+      return inside.map((path) => new File(fileUrl(path)));
     }
   }
   const at = (dir: string) => ({ uri: `file://${app}/${dir}/` });
@@ -101,6 +112,7 @@ let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   disk.clear();
   phone.picks = "fog.zip";
+  phone.copying = null;
   phone.copyFails = false;
   phone.deleteFails = false;
   warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -195,14 +207,18 @@ describe("the copy of a picked backup is gone", () => {
     expect(outsideFog()).toEqual([]);
   });
 
-  it("after a file that is not a zip was refused", async () => {
-    const t = start();
-    phone.picks = "fog.gpx";
-    await t.flow.pick();
-    expect(t.said).toEqual([COPY.zipOnly]);
-    expect(t.busy).toEqual([false]);
-    expect(outsideFog()).toEqual([]);
-  });
+  it.each(["fog.gpx", "Fog.zip [1]", "Fog.zip (1)", "Fog.zip|1", "Fog.zip ", "Fog.\u00e9", "Fog"])(
+    "after a file that is not a zip was refused (%s)",
+    async (name) => {
+      const t = start();
+      phone.picks = name;
+      await t.flow.pick();
+      expect(t.said).toEqual([COPY.zipOnly]);
+      expect(t.busy).toEqual([false]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(outsideFog()).toEqual([]);
+    },
+  );
 
   it("after a newer import took its place, whose shared file stays", async () => {
     const t = start();
@@ -306,7 +322,15 @@ describe("a file that was shared or opened stays", () => {
 
 // The last one that holds the address decides when, and the picker's copy whether.
 describe("a pick and a share of one address", () => {
-  const share = () => shared(`file://${PICKED}`, "shared.zip");
+  const share = (at = PICKED) => shared(fileUrl(at), "shared.zip");
+  /** An import from now on waits with its file unread until the function this gives is called. */
+  const holdCopying = () => {
+    let go: () => void = () => undefined;
+    phone.copying = new Promise((r) => {
+      go = r;
+    });
+    return () => go();
+  };
 
   it("keep the copy for the share that waits, and it is gone after that one", async () => {
     const t = start();
@@ -326,14 +350,30 @@ describe("a pick and a share of one address", () => {
     const t = start();
     await t.flow.pick();
     await t.flow.loaded(OK);
-    const sharing = t.flow.incoming(share());
+    const at = copyOf("fog.gpx");
+    const sharing = t.flow.incoming(share(at));
     await vi.waitFor(() => expect(t.answers).toHaveLength(1));
     phone.picks = "fog.gpx";
     await t.flow.pick();
     expect(t.said).toEqual([COPY.zipOnly]);
-    expect(outsideFog()).toEqual([PICKED]);
+    expect(outsideFog()).toEqual([at]);
     await t.answer(false);
     await sharing;
+    expect(outsideFog()).toEqual([]);
+  });
+
+  it("keep the copy for a share that comes while the pick copies, and it is gone after that one", async () => {
+    const t = start();
+    const copied = holdCopying();
+    const picking = t.flow.pick();
+    await vi.waitFor(() => expect(t.busy).toEqual([true]));
+    await t.flow.incoming(share());
+    copied();
+    await picking;
+    expect(outsideFog()).toEqual([PICKED]);
+    const ended = t.flow.loaded(OK);
+    await t.answer(false);
+    await ended;
     expect(outsideFog()).toEqual([]);
   });
 
@@ -343,12 +383,18 @@ describe("a pick and a share of one address", () => {
     await t.flow.loaded(OK);
     const sharing = t.flow.incoming(share());
     await vi.waitFor(() => expect(t.answers).toHaveLength(1));
+    phone.picks = "second.zip";
+    const copied = holdCopying();
     const picking = t.flow.pick();
+    await vi.waitFor(() => expect(t.busy.at(-1)).toBe(true));
     await t.answer(false);
     await sharing;
+    expect(outsideFog()).toEqual([PICKED]);
+    copied();
     await picking;
     await t.flow.loaded(OK);
-    expect(await t.saved()).toBe("fog.zip");
+    expect(t.said).toEqual([]);
+    expect(await t.saved()).toBe("second.zip");
     expect(outsideFog()).toEqual([]);
   });
 });
@@ -366,7 +412,7 @@ describe("a copy that cannot be deleted", () => {
     phone.deleteFails = true;
     await t.flow.pick();
     if (verdict) await t.flow.loaded(verdict);
-    expect(outsideFog()).toEqual([PICKED]);
+    expect(outsideFog()).toEqual([copyOf(name)]);
     expect(t.said).toEqual(said);
     expect(await t.saved()).toBe(saved);
     expect(t.flow.active()).toBe(false);
@@ -391,11 +437,8 @@ it("the file that goes is the one whose name was checked", async () => {
 
 // Should an update move the folder, every picked copy would stay in the cache and nothing would say so.
 it("the installed picker puts its copies where the release looks for them", () => {
-  const picker = dirname(
-    createRequire(import.meta.url).resolve("expo-document-picker/package.json"),
-  );
   const module = "android/src/main/java/expo/modules/documentpicker/DocumentPickerModule.kt";
-  expect(readFileSync(join(picker, module), "utf8")).toMatch(
+  expect(readFileSync(inPackage("expo-document-picker", module), "utf8")).toMatch(
     /generateOutputPath\(\s*context\.cacheDir,\s*"DocumentPicker",/,
   );
 });
