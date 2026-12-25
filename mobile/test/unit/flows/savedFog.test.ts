@@ -64,6 +64,9 @@ afterEach(() => {
   for (const db of open.splice(0)) db.cleanup();
 });
 
+// No test here opens another screen. Spread into the deps, so that a name the controller does not ask for compiles too.
+const openers = { openAbout: () => undefined, openPairing: () => undefined };
+
 async function phone(saved: "a" | null, files?: Map<string, Uint8Array>): Promise<Phone> {
   const db = await createHarness();
   open.push(db);
@@ -144,7 +147,7 @@ async function phone(saved: "a" | null, files?: Map<string, Uint8Array>): Promis
     notify: (t) => said.push(t),
     shareExport: done,
     openExternal: done,
-    openAbout: () => undefined,
+    ...openers,
     exitApp: () => undefined,
     releaseSource: done,
     setBusy: (on) => busy.push(on),

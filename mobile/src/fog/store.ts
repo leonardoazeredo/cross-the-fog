@@ -175,8 +175,10 @@ export function createFogStore(
   //
   // While no pointer is listed a zip that nothing names stays, since it may be all that is left of the saved fog. So a
   // change that can end with no pointer deletes a zip before the file that names it: cut short, it leaves a name without a
-  // zip, which the next start clears. beginImport does not: its zip comes before pending.json, and an app killed between
-  // the two in a first import leaves a zip that stays until the start after the next import that is kept.
+  // zip, which the next start clears. With nothing saved, a zip can still stay until the start after the next import
+  // that is kept: when the app is killed in beginImport, whose zip comes before pending.json, and when a staged import
+  // could not be read for the page. The next beginImport replaces its pending.json, and dropping the new import takes
+  // only the new zip.
   let lastChange: Promise<unknown> = Promise.resolve();
   function inTurn<T>(change: () => Promise<T>): Promise<T> {
     const done = lastChange.then(change);
