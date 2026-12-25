@@ -74,18 +74,18 @@ settings, and nothing from the caches (street map, elevation tiles, derived fog)
 with a passphrase you type into the app, never into the page (SQLCipher), unless you tick "No
 encryption" after a warning: an unencrypted backup shows where you were and when. If you lose the
 passphrase nobody can open that backup, and if you lose the phone without a backup your history is
-gone. **Restore…** replaces everything on the phone with a backup, after you confirm. Exports are
-plain files and happen only when you tap them, each after a warning you can cancel (Cancel sends
-nothing). **Export for Fog of World** (phone app) writes the cells you have explored, imported and
-from activities, in Fog of World's own format, which has no encryption and no times; the phone app
-zips the tiles under `Sync/` and asks where to save the zip. **GPX** writes the route you planned,
-point by point. The phone app uses the camera only on the screen that pairs your watch. The picture
-is read on the phone and is never saved or sent. When you scan a pairing QR, the phone connects
-straight to the address in that QR, which is your watch's. Nothing passes through a server. The
-crash log and the page's log lines carry no positions: a crash-log line is a
-timestamp and the error's class, never its message. The site also counts
-visits with [GoatCounter](https://www.goatcounter.com/), a privacy-friendly, cookie-less counter
-(page views only; no personal data, no tracking across sites).
+gone. **Restore…** replaces your history, routes and settings with the backup's, and your saved fog
+if the backup has one, after you confirm. Exports are plain files and happen only when you tap them,
+each after a warning you can cancel (Cancel sends nothing). **Export for Fog of World** (phone app)
+writes the cells you have explored, imported and from activities, in Fog of World's own format,
+which has no encryption and no times; the phone app zips the tiles under `Sync/` and asks where to
+save the zip. **GPX** writes the route you planned, point by point. The phone app uses the camera
+only on the screen that pairs your watch. The picture is read on the phone and is never saved or
+sent. When you scan a pairing QR, the phone connects straight to the address in that QR, which is
+your watch's. Nothing passes through a server. The crash log and the page's log lines carry no
+positions: a crash-log line is a timestamp and the error's class, never its message. The site also
+counts visits with [GoatCounter](https://www.goatcounter.com/), a privacy-friendly, cookie-less
+counter (page views only; no personal data, no tracking across sites).
 
 While the watch's pairing screen is open, the watch listens on your Wi-Fi for your phone, at most
 five minutes per code. Nothing goes through a server.
