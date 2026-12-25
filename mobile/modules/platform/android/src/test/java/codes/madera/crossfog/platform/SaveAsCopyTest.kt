@@ -2,6 +2,7 @@ package codes.madera.crossfog.platform
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -75,21 +76,57 @@ class SaveAsCopyTest {
   private val written = ByteArrayOutputStream()
   private val reported = mutableListOf<String>()
 
+  private val modes = mutableListOf<String>()
+  private val steps = mutableListOf<String>()
+
+  // What was opened: its size is null for a pipe, and a failing cut leaves it as it was.
+  private inner class FakeDocument(private var size: Long?, private val cutFails: Exception? = null) : OpenDocument {
+    override val output = object : OutputStream() {
+      override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+      override fun write(b: ByteArray, off: Int, len: Int) {
+        if (steps.lastOrNull() != "write") steps += "write"
+        written.write(b, off, len)
+      }
+    }
+
+    override fun fileSize() = size
+
+    override fun cut() {
+      steps += "cut"
+      cutFails?.let { throw it }
+      size = 0
+    }
+
+    override fun close() {
+      steps += "close"
+    }
+  }
+
   private fun save(
     source: () -> Pair<InputStream, Long> = { ByteArrayInputStream(bytes(10)) to 10L },
-    target: () -> OutputStream = { written },
+    target: (String) -> OpenDocument? = { FakeDocument(0) },
     targetSize: () -> Long?,
-  ) = SaveAs.save(source, target, targetSize, { deleted = true }) { reported += it }
+  ) = SaveAs.save(source, { mode -> modes += mode; target(mode) }, targetSize, { deleted = true }) { reported += it }
+
+  // A provider that refuses "wt" by throwing [refusal] and opens "w".
+  private fun refusingWt(refusal: Exception, size: Long? = 100): (String) -> OpenDocument? =
+    { mode -> if (mode == "wt") throw refusal else FakeDocument(size) }
+
+  // Gives one byte and then fails, or fails at once.
+  private fun failingSource(afterAByte: Boolean): () -> Pair<InputStream, Long> = {
+    object : InputStream() {
+      private var reads = 0
+      override fun read() = throw UnsupportedOperationException()
+      override fun read(b: ByteArray): Int = if (afterAByte && reads++ == 0) 1 else throw IOException("boom")
+    } to 10L
+  }
 
   // The copy's own failure is what comes out, whatever the look at the target does.
   private fun failedBeforeTheTargetIsOpen(targetSize: () -> Long?) {
     val failure = IOException("gone")
-    var opened = false
-    val thrown = assertThrows(IOException::class.java) {
-      save(source = { throw failure }, target = { written.also { opened = true } }, targetSize = targetSize)
-    }
+    val thrown = assertThrows(IOException::class.java) { save(source = { throw failure }, targetSize = targetSize) }
     assertSame(failure, thrown)
-    assertFalse(opened)
+    assertTrue(modes.isEmpty())
   }
 
   @Test
@@ -126,24 +163,107 @@ class SaveAsCopyTest {
   }
 
   @Test
-  fun aTargetThatDoesNotOpenKeepsItsBytes() {
-    assertThrows(IOException::class.java) { save(target = { throw IOException("read only") }) { 5L } }
+  fun aSaveOpensWithWtAndClosesWhatItOpened() {
+    save { 0L }
+    assertEquals(listOf("wt"), modes)
+    assertEquals(listOf("write", "close"), steps)
+  }
+
+  @Test
+  fun aFileThatWtDidNotCutIsCutBeforeTheFirstByte() {
+    save(target = { FakeDocument(100) }) { 100L }
+    assertEquals(listOf("cut", "write", "close"), steps)
+  }
+
+  @Test
+  fun eachWayToRefuseWtLeadsToWAndACut() {
+    for (refusal in listOf(FileNotFoundException(), IllegalArgumentException(), UnsupportedOperationException())) {
+      modes.clear()
+      steps.clear()
+      written.reset()
+      assertEquals(10L, save(target = refusingWt(refusal)) { 100L })
+      assertEquals(listOf("wt", "w"), modes)
+      assertEquals(listOf("cut", "write", "close"), steps)
+      assertArrayEquals(bytes(10), written.toByteArray())
+    }
     assertFalse(deleted)
   }
 
   @Test
-  fun aHalfWrittenDocumentIsDeleted() {
-    val failing = object : InputStream() {
-      private var reads = 0
-      override fun read() = if (reads++ < 3) 1 else throw IOException("boom")
+  fun anyOtherFailureToOpenIsNotTriedAgain() {
+    for (failure in listOf(SecurityException(), IOException("read only"))) {
+      modes.clear()
+      val thrown = assertThrows(failure.javaClass) { save(target = { throw failure }) { 5L } }
+      assertSame(failure, thrown)
+      assertEquals(listOf("wt"), modes)
     }
-    assertThrows(IOException::class.java) { save(source = { failing to 10L }) { 5L } }
+    assertFalse(deleted)
+  }
+
+  @Test
+  fun aRefusalOfWTooFailsTheSaveAndKeepsTheFile() {
+    val second = FileNotFoundException("w")
+    val thrown = assertThrows(FileNotFoundException::class.java) {
+      save(target = { mode -> throw if (mode == "w") second else UnsupportedOperationException() }) { 5L }
+    }
+    assertSame(second, thrown)
+    assertFalse(deleted)
+  }
+
+  @Test
+  fun aProviderThatGivesNothingIsNotTriedAgain() {
+    assertThrows(IOException::class.java) { save(target = { null }) { 5L } }
+    assertEquals(listOf("wt"), modes)
+    assertFalse(deleted)
+  }
+
+  @Test
+  fun aCutThatFailsWritesNothingAndKeepsTheFile() {
+    val failure = IOException("cannot cut")
+    val thrown = assertThrows(IOException::class.java) { save(target = { FakeDocument(100, failure) }) { 100L } }
+    assertSame(failure, thrown)
+    assertEquals(listOf("cut", "close"), steps)
+    assertFalse(deleted)
+  }
+
+  @Test
+  fun aCutOrEmptyFileIsDeletedThoughNoByteWentOut() {
+    for (size in listOf(0L, 100L)) {
+      deleted = false
+      assertThrows(IOException::class.java) {
+        save(source = failingSource(afterAByte = false), target = { FakeDocument(size) }) { null }
+      }
+      assertTrue(deleted)
+    }
+  }
+
+  @Test
+  fun aPipeIsWrittenWithoutACut() {
+    assertEquals(10L, save(target = { FakeDocument(null) }) { null })
+    assertEquals(listOf("write", "close"), steps)
+    assertArrayEquals(bytes(10), written.toByteArray())
+  }
+
+  @Test
+  fun aPipeCountsAsBegunWhenItOpens() {
+    assertThrows(IOException::class.java) {
+      save(source = failingSource(afterAByte = false), target = { FakeDocument(null) }) { null }
+    }
     assertTrue(deleted)
   }
 
   @Test
+  fun aHalfWrittenDocumentIsDeletedAndClosed() {
+    assertThrows(IOException::class.java) { save(source = failingSource(afterAByte = true)) { 5L } }
+    assertTrue(deleted)
+    assertEquals(listOf("write", "close"), steps)
+  }
+
+  @Test
   fun aCopyOfTheWrongLengthIsDeletedAlsoWhenTheDocumentHadBytes() {
-    assertThrows(IOException::class.java) { save(source = { ByteArrayInputStream(bytes(10)) to 11L }) { 5L } }
+    assertThrows(IOException::class.java) {
+      save(source = { ByteArrayInputStream(bytes(10)) to 11L }, target = { FakeDocument(100) }) { 5L }
+    }
     assertTrue(deleted)
   }
 }

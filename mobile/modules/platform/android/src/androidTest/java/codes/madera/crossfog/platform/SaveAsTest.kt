@@ -16,7 +16,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
-// createDocument needs a person at the picker, so only the two copies run here, on file:// targets.
+// createDocument needs a person at the picker, so only the two copies run here, on file:// targets and on
+// RefusesWtProvider.
 @RunWith(AndroidJUnit4::class)
 class SaveAsTest {
   private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -175,6 +176,25 @@ class SaveAsTest {
       outside.delete()
     }
     assertArrayEquals(data(100), target.readBytes())
+  }
+
+  @Test
+  fun aSaveOverALongerFileLeavesOnlyTheNewBytes() {
+    val source = File(dir, "s.bin").apply { writeBytes(data(10)) }
+    val target = existingDocument()
+
+    assertEquals(10L, saveAs.copyToUri(source.path, Uri.fromFile(target)))
+    assertArrayEquals(data(10), target.readBytes())
+  }
+
+  @Test
+  fun aSaveOverALongerFileLeavesOnlyTheNewBytesWithAProviderThatRefusesWt() {
+    val source = File(dir, "s.bin").apply { writeBytes(data(10)) }
+    val target = existingDocument()
+    val uri = Uri.parse("content://${RefusesWtProvider.AUTHORITY}/${target.name}")
+
+    assertEquals(10L, saveAs.copyToUri(source.path, uri))
+    assertArrayEquals(data(10), target.readBytes())
   }
 
   @Test

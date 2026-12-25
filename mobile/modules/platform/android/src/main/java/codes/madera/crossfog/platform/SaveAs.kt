@@ -2,15 +2,41 @@ package codes.madera.crossfog.platform
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
+import java.io.Closeable
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 
 class CopyResult(val size: Long, val head: ByteArray)
+
+/** A document that is open for writing, as [SaveAs.save] needs it. Closing it closes [output]. */
+internal interface OpenDocument : Closeable {
+  val output: OutputStream
+
+  /** The size of a regular file; null for a pipe or anything else that has none. */
+  fun fileSize(): Long?
+
+  /** Cuts a regular file to nothing. */
+  fun cut()
+}
+
+private class DescriptorDocument(private val descriptor: ParcelFileDescriptor) : OpenDocument {
+  override val output = ParcelFileDescriptor.AutoCloseOutputStream(descriptor)
+
+  override fun fileSize() = Os.fstat(descriptor.fileDescriptor).takeIf { OsConstants.S_ISREG(it.st_mode) }?.st_size
+
+  override fun cut() = Os.ftruncate(descriptor.fileDescriptor, 0)
+
+  override fun close() = output.close()
+}
 
 /**
  * Streams between app-private files and documents the user picked; nothing backup-sized is held in memory.
@@ -37,7 +63,7 @@ class SaveAs(
         val expected = lengthOf(source)
         source.inputStream() to expected
       },
-      target = { resolver.openOutputStream(uri, "w") ?: throw IOException("cannot open the document") },
+      target = { mode -> resolver.openFileDescriptor(uri, mode)?.let(::DescriptorDocument) },
       targetSize = { sizeOf(uri) },
       delete = { deleteQuietly(uri) },
       report = report,
@@ -100,14 +126,15 @@ class SaveAs(
     }
 
     /**
-     * Writes the source, given with its length, into the target. The document may be a file that the user chose to
-     * replace, so a failure before the target is open deletes it only when it is known to be empty, which is what the
-     * picker has just made: a leftover empty file costs less than a lost one. Once it is open for writing, a failure
-     * deletes it.
+     * Writes the source, given with its length, into the target, so that a save over a longer file leaves only the
+     * new bytes. The document may be a file that the user chose to replace, so a failure deletes it only once a
+     * regular file is open with nothing of it remaining, or when it is known to be empty, which is what the picker has
+     * just made: a leftover empty file costs less than a lost one. What is no regular file cannot be looked at or cut,
+     * and counts as begun when it opens.
      */
-    fun save(
+    internal fun save(
       source: () -> Pair<InputStream, Long>,
-      target: () -> OutputStream,
+      target: (mode: String) -> OpenDocument?,
       targetSize: () -> Long?,
       delete: () -> Unit,
       report: (String) -> Unit,
@@ -126,9 +153,13 @@ class SaveAs(
         val (input, expected) = source()
         input.use {
           // After the source, so that whatever can fail without the target fails while it is still untouched.
-          val sink = target()
-          begun = true
-          val written = sink.use { out -> copy(input, out).size }
+          val written = openForWriting(target).use { document ->
+            val size = document.fileSize()
+            // Looked at after either mode: "w" does not cut, and a provider can accept "wt" and not cut either.
+            if (size != null && size != 0L) document.cut()
+            begun = true
+            copy(input, document.output).size
+          }
           if (written != expected) throw IOException("the copy is not the size of the source")
           return written
         }
@@ -136,6 +167,27 @@ class SaveAs(
         if (begun || knownEmpty()) delete()
         throw e
       }
+    }
+
+    /**
+     * "wt" first, then "w" if it is refused. Providers refuse a mode in three ways, which Android carries across
+     * processes: UnsupportedOperationException is what `DocumentsProvider.openDocument` asks for,
+     * FileNotFoundException is what `ContentProvider.openFile` names for an invalid mode, and
+     * IllegalArgumentException is what Android's own mode parser throws. Each can also mean something else; trying
+     * "w" then changes nothing, and its own failure ends the save.
+     */
+    private fun openForWriting(target: (mode: String) -> OpenDocument?): OpenDocument {
+      val document =
+        try {
+          target("wt")
+        } catch (e: FileNotFoundException) {
+          target("w")
+        } catch (e: IllegalArgumentException) {
+          target("w")
+        } catch (e: UnsupportedOperationException) {
+          target("w")
+        }
+      return document ?: throw IOException("cannot open the document")
     }
 
     private const val BUFFER_BYTES = 1024 * 1024
