@@ -4,8 +4,10 @@ import {
   type Act,
   DAMAGED,
   everythingThatCanGoWrong,
+  FAULTS_OF_TWO_RESTORES,
   FINE,
   type Files,
+  goingWrong,
   LISTED,
   old,
   printTotals,
@@ -31,14 +33,14 @@ describe.each([
   ["is so damaged that nothing can be read", DAMAGED],
 ])("a damaged restored file, and an old history that %s", (_, oldFile) => {
   it.each(Object.keys(NEXT))(
-    "loses nothing in the restore that the text asks for, with a kill at any step of each and a fault, %s",
+    `loses nothing in the restore that the text asks for, with ${goingWrong(FAULTS_OF_TWO_RESTORES)}, %s`,
     async (when) => {
       const files = { old: oldFile, restored: DAMAGED, second: DAMAGED };
       const { phones, wrong, givenUp } = await everythingThatCanGoWrong({
         before: { disk: { [LIVE_DB]: old() } },
         acts: [restore("restored", files), ...NEXT[when]!(files)],
         later: files,
-        faults: 1,
+        faults: FAULTS_OF_TWO_RESTORES,
       });
       expect(wrong).toEqual({});
       expect(givenUp).toEqual({});

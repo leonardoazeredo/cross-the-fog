@@ -5,7 +5,9 @@ import {
   type Case,
   DAMAGED,
   everythingThatCanGoWrong,
+  FAULTS,
   FINE,
+  goingWrong,
   type Limit,
   NO_DATABASE,
   old,
@@ -28,6 +30,8 @@ type Before = Case["before"] & {
   today?: Behaviour;
   /** What its cases may give up besides `LOST_TEXT`. */
   limits?: Limit[];
+  /** It goes the way of another phone, or of a start in `restoreStandIn.test.ts`: only the kills in the ordinary run. */
+  likeAnother?: true;
 };
 
 /** On any phone with an old history that a start puts back. It costs no walk. */
@@ -57,6 +61,7 @@ const BEFORE = {
   "a history with a damaged page": {
     disk: { [LIVE_DB]: old() },
     old: { now: READABLE, later: READABLE },
+    likeAnother: true,
   },
   "an empty file that a start made beside the copy": {
     disk: { [LIVE_DB]: made, [REPLACED_DB]: old() },
@@ -68,6 +73,7 @@ const BEFORE = {
     notOpened: true,
     old: { now: DAMAGED, later: DAMAGED },
     limits: [NOT_OPENED_TWICE],
+    likeAnother: true,
   },
   "a file that never opens, and the history beside it": {
     disk: {
@@ -79,6 +85,7 @@ const BEFORE = {
   "a file that never opens, and a history with a damaged page beside it": {
     disk: { [LIVE_DB]: stuck, [REPLACED_DB]: old() },
     old: { now: READABLE, later: READABLE },
+    likeAnother: true,
   },
   "a file that the key does not open, and a history beside it that gives no answer at first": {
     disk: { [LIVE_DB]: old({ of: "strange", walks: [] }), [REPLACED_DB]: old() },
@@ -116,10 +123,18 @@ const RESTORED: Record<string, { now: Behaviour; later: Behaviour }> = {
 export function describeRestoresOn(phones: Array<keyof typeof BEFORE>): void {
   afterAll(printTotals);
   describe.each(phones)("a restore on a phone with %s", (phone) => {
-    const { notOpened, old: oldFile, today = FINE, limits = [], ...before }: Before = BEFORE[phone];
+    const {
+      notOpened,
+      old: oldFile,
+      today = FINE,
+      limits = [],
+      likeAnother,
+      ...before
+    }: Before = BEFORE[phone];
+    const faults = likeAnother && FAULTS === 1 ? 0 : FAULTS;
 
     it.each(Object.keys(RESTORED))(
-      "loses nothing, with a kill or up to two faults at any step, when the restored file %s",
+      `loses nothing, with ${goingWrong(faults)}, when the restored file %s`,
       async (file) => {
         const restored = RESTORED[file]!;
         const later = { old: oldFile?.later ?? FINE, restored: restored.later, today };
@@ -138,7 +153,7 @@ export function describeRestoresOn(phones: Array<keyof typeof BEFORE>): void {
             start(later),
           ],
           later,
-          faults: 2,
+          faults,
         });
         expect(wrong).toEqual({});
         expect([LOST_TEXT, ...limits]).toEqual(expect.arrayContaining(Object.keys(givenUp)));

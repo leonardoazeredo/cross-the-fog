@@ -813,7 +813,10 @@ describe("a start that finds a restored file and no copy", () => {
     expect(checked).toEqual(["restored", "restored"]);
   });
 
-  it("asks again at the next start when the mark cannot be cleared", async () => {
+  it("asks again at the next start when the mark cannot be cleared in two tries", async () => {
+    markFails = 1;
+    expect(await createDatabase()).not.toHaveProperty("provisional");
+    header.set("restored", RESTORED);
     markStays = true;
     expect(await createDatabase()).toMatchObject({ provisional: true });
     expect(warn).toHaveBeenCalledWith("crossfog: restore clean-up", "RangeError");

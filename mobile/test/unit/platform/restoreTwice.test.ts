@@ -4,7 +4,9 @@ import type { Behaviour } from "../../support/memoryPhone.js";
 import {
   DAMAGED,
   everythingThatCanGoWrong,
+  FAULTS_OF_TWO_RESTORES,
   FINE,
+  goingWrong,
   LISTED,
   NO_DATABASE,
   old,
@@ -40,7 +42,7 @@ describe.each([
 ])("a second restore, over an old history that is %s", (_, oldFile) => {
   describe.each(Object.keys(FIRST))("and a first restored file that %s", (first) => {
     it.each(Object.keys(SECOND))(
-      "loses nothing, with a kill at any step of each and a fault, when its own file %s",
+      `loses nothing, with ${goingWrong(FAULTS_OF_TWO_RESTORES)} of each, when its own file %s`,
       async (second) => {
         const { now, later: restored } = FIRST[first]!;
         const later = { old: oldFile, restored, second: DAMAGED };
@@ -51,7 +53,7 @@ describe.each([
             restore("second", { ...later, second: SECOND[second]! }, "in the test"),
           ],
           later,
-          faults: 1,
+          faults: FAULTS_OF_TWO_RESTORES,
         });
         expect(wrong).toEqual({});
         expect(givenUp).toEqual({});

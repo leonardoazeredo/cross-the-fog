@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import { LIVE_DB, REPLACED_DB, RESTORING_DB } from "../../src/backup/replace.js";
 import type { RestoreNotice } from "../../src/backup/restoredMark.js";
 import type { HistoryDatabase } from "../../src/db/openHistory.js";
+import { createHandOffFlow } from "../../src/flows/handOff.js";
 import type { ParsedGpx } from "../../src/history/gpx.js";
 import {
   type Behaviour,
@@ -59,6 +60,17 @@ export const old = (over: Partial<DbFile> = {}): DbFile => ({
   key: KEY,
   ...over,
 });
+/**
+ * How many calls can go wrong besides the kills. One in the ordinary run: two take minutes, and are for a change to the
+ * code that these tests are about. Two restores in a row have one less.
+ */
+export const FAULTS = Number(process.env.CROSSFOG_RESTORE_FAULTS || 1);
+export const FAULTS_OF_TWO_RESTORES = Math.max(FAULTS - 1, 0);
+
+/** For the title of a test: what can go wrong in it. */
+export const goingWrong = (faults: number): string =>
+  `a kill at any step${faults === 0 ? "" : faults === 1 ? " and one fault" : ` and up to ${faults} faults`}`;
+
 export const oldLog = { log: "old", walks: ["a walk in the log"] };
 
 export const FINE: Behaviour = { opens: true, verdict: "intact" };
@@ -112,9 +124,7 @@ export async function newProcess(from: string, files: Files) {
   held.phone = phone;
   vi.resetModules();
   const { createDatabase, restoreNoticeRead } = await import("../../src/platform/database.js");
-  const { replaceDatabase } = await import("../../src/platform/replaceDatabase.js");
   const { createHistoryStores } = await import("../../src/platform/historyStores.js");
-  const { createHandOffFlow } = await import("../../src/flows/handOff.js");
   // Of the modules just loaded, or the code under test does not know the class.
   const { NotADatabaseError } = await import("../../src/db/driver.js");
   held.notADatabase = () => new NotADatabaseError("file is not a database");
@@ -156,6 +166,8 @@ export async function newProcess(from: string, files: Files) {
     },
     /** A restore, with a walk that the watch hands over meanwhile, and the hand-off that follows it. */
     async restore(of: string): Promise<void> {
+      // Only here, since most processes are a start, and loading modules is most of the time that these tests take.
+      const { replaceDatabase } = await import("../../src/platform/replaceDatabase.js");
       restoreAt = phone.steps.length;
       walk("during a restore");
       state.told[of] = "nothing";
@@ -221,7 +233,7 @@ export const restore = (
 // A look that throws ends the restore or the start as other faults do, so where two faults are tried it is not paired with
 // another one: the models would be more than twice as long.
 const costOf = (call: string, fault: Fault, faults: number) =>
-  fault === "throws" && call.startsWith("look") ? faults : 1;
+  fault === "throws" && call.startsWith("look") ? Math.max(faults, 1) : 1;
 
 /**
  * Runs `act` with every plan that `budget` pays for, out of `faults` in all, with two exceptions. A further fault is only

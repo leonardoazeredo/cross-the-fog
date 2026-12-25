@@ -3,7 +3,9 @@ import { LIVE_DB, REPLACED_DB } from "../../../src/backup/replace.js";
 import {
   DAMAGED,
   everythingThatCanGoWrong,
+  FAULTS,
   FINE,
+  goingWrong,
   old,
   printTotals,
   READABLE,
@@ -29,14 +31,14 @@ describe("starts with an empty file beside the old history, a walk after each, a
     ["the old one never answers", STUCK, STUCK, FINE],
     ["the old one gives no answer at first", STUCK, FINE, FINE],
   ])(
-    "lose nothing, with a kill or up to two faults at any step, when %s",
+    `lose nothing, with ${goingWrong(FAULTS)}, when %s`,
     async (_, atFirst, oldFile, made) => {
       const later = { old: oldFile, made, second: DAMAGED };
       const { phones, wrong, givenUp } = await everythingThatCanGoWrong({
         before: { disk: { [LIVE_DB]: old({ of: "made", walks: [] }), [REPLACED_DB]: old() } },
         acts: [start({ ...later, old: atFirst }), restore("second", later, "in the test")],
         later,
-        faults: 2,
+        faults: FAULTS,
       });
       expect(wrong).toEqual({});
       expect(givenUp).toEqual({});
