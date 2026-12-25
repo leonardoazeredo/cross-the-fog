@@ -111,9 +111,10 @@ export function createFogStore(
   // seen or written a pointer, so that an empty list after it is known for a failed one.
   let pointerSeen = false;
 
-  // What the newest pointer still names after a Clear that was cut short. It can stay for many starts, beside a zip that
-  // cannot be deleted, and is no saved fog. The copy and not the pointer's name, which the next import can get again.
-  let clearedCopy: CopyMeta | null = null;
+  // What the last start found named by a pointer whose zip was gone, as after a Clear that was cut short. The pointer can
+  // stay for many starts, and its copy is no saved fog, also when the same file is staged again and its zip is back. The
+  // copies and not the pointers' names, which the next import can get again.
+  let goneCopies: CopyMeta[] = [];
 
   /** One list for each change: what it names decides what is saved and what may be deleted. */
   async function look(): Promise<string[]> {
@@ -135,20 +136,17 @@ export function createFogStore(
     return text != null ? parseMeta(text) : null;
   }
 
-  // The newest pointer whose zip is there, as a start keeps it: one above it that lost its zip can refuse its delete. When
-  // none has its zip the newest is the answer, since a zip that is gone does not say that nothing is saved. A damaged newest
-  // pointer is no answer: the start after this one decides what is left of it.
+  // The newest pointer whose zip is there, as a start keeps it. When none has its zip, the newest that had one at the start:
+  // a zip that is gone since then does not say that nothing is saved. A damaged newest pointer is no answer: the start
+  // after this one decides what is left of it.
   async function savedIn(names: string[]): Promise<CopyMeta | null> {
     let newest: CopyMeta | null = null;
-    for (const { name } of pointersIn(names)) {
+    for (const [i, { name }] of pointersIn(names).entries()) {
       const meta = await readListed(name);
-      if (newest === null) {
-        if (!meta) throw new SavedFogUnreadError();
-        // Before any older one: what a Clear took can be there again as the zip of an import.
-        if (isSameCopy(meta, clearedCopy)) return null;
-        newest = meta;
-      }
-      if (meta && names.includes(zipName(meta))) return meta;
+      if (!meta && i === 0) throw new SavedFogUnreadError();
+      if (!meta || goneCopies.some((gone) => isSameCopy(gone, meta))) continue;
+      if (names.includes(zipName(meta))) return meta;
+      newest ??= meta;
     }
     return newest;
   }
@@ -318,8 +316,7 @@ export function createFogStore(
         let pendingMeta: CopyMeta | null = null;
         try {
           names = await look();
-          // Clear deletes the zips before the pointer: one whose zip is gone was cut short.
-          let cleared: CopyMeta | null = null;
+          const gone: CopyMeta[] = [];
           for (const { name } of pointersIn(names)) {
             const meta = await readListed(name);
             if (!meta) continue;
@@ -328,10 +325,10 @@ export function createFogStore(
               keptMeta = meta;
               break;
             }
-            cleared ??= meta;
+            gone.push(meta);
           }
           // Set only once the pointers were read: a clean-up that cannot tell forgets nothing that an earlier one found.
-          clearedCopy = kept === undefined ? cleared : null;
+          goneCopies = gone;
           if (names.includes(PENDING)) pendingMeta = await readListed(PENDING);
         } catch (e) {
           warnClass("fog store", "left every file for the next start", e);
@@ -352,8 +349,9 @@ export function createFogStore(
         // was promoted and only its removal failed: that import worked.
         const dropped =
           names.includes(PENDING) && !stay.includes(PENDING) && !isSameCopy(pendingMeta, keptMeta);
-        // After a Clear there is no saved fog that could be told of as unchanged.
-        const untold = dropped && clearedCopy !== null;
+        // Clear deletes the zips before the pointer: with none kept, one whose zip is gone was cut short. There is no saved
+        // fog then that could be told of as unchanged.
+        const untold = dropped && kept === undefined && goneCopies.length > 0;
         if (untold)
           console.warn("crossfog: fog store dropped an import after a Clear that was cut short");
         return { discardedPending: dropped && !untold };

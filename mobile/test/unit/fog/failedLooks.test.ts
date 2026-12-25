@@ -547,12 +547,14 @@ describe("a start at which a file cannot be deleted", () => {
     },
   );
 
-  it.each<[string, Record<string, Uint8Array>]>([
-    ["", {}],
-    [" and a damaged one between them", { "current-000002.json": new Uint8Array([123]) }],
+  it.each<[string, Name, Record<string, Uint8Array>, boolean?]>([
+    ["a later import", "old", {}],
+    ["one beside a damaged pointer", "old", { "current-000002.json": new Uint8Array([123]) }],
+    ["the file that this pointer names, picked again,", "b", {}],
+    ["one in a run whose start could not list the folder", "old", {}, true],
   ])(
-    "leaves the saved copy whole below a newer pointer that lost its zip and stays%s, when a later import is dropped",
-    async (_w, between) => {
+    "leaves the saved copy whole below a newer pointer that lost its zip and stays, when %s is dropped",
+    async (_w, dropped, between, unlisted = false) => {
       const meta = (name: Name) =>
         text({
           name: `${name}.zip`,
@@ -578,11 +580,13 @@ describe("a start at which a file cannot be deleted", () => {
         if (name === "current-000003.json" || name in between) throw new Error("locked");
         return remove(name);
       };
+      if (unlisted) vi.spyOn(p.fs, "list").mockRejectedValueOnce(new Error("x"));
       await p.store.recover();
       expect(names(p)).toEqual(before);
-      await stage(p, "old");
+      await stage(p, dropped);
+      expect((await p.store.current())?.name).toBe("a.zip");
       await p.store.discardPending();
-      expect(p.fs.files.get(zip("a"))).toEqual(BYTES.a);
+      expect(names(p)).toEqual(before);
       expect((await p.store.current())?.name).toBe("a.zip");
       expect(await afterRestart(p)).toBe("a");
     },
