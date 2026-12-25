@@ -36,7 +36,7 @@ class PlatformModule : Module() {
   // failure to make it is answered like any other staging failure.
   private val link: PhoneLink
     get() = processPhoneLink.link { emit ->
-      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, keystoreLinkIdentity, log, emit)
+      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, keystoreLinkIdentity, log, emit = emit)
     }
 
   private val saveAs by lazy { SaveAs(context.contentResolver, context.cacheDir) }
