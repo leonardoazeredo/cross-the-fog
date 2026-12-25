@@ -238,6 +238,29 @@ class WatchHandOffFrontTest {
         assertEquals(4, attempts)
     }
 
+    /** The attempt before has met the phone and is over, and the one for this walk has not begun. */
+    @Test
+    fun aWalkIsOwedWhenTheAppIsLeftDuringTheLookAtTheQueue() {
+        rig.address = phone.address
+        rig.handOff.walkSaved()
+        rig.awaitStep("ready")
+        val release = rig.holdAt("-wake")
+        phone.hangUp()
+        release.awaitArrival("the release of the wake lock")
+        rig.walk(ID_A)
+        rig.handOff.walkSaved()
+        val look = rig.holdAt("read")
+        release.open()
+        look.awaitArrival("the look at the queue")
+        rig.handOff.left()
+        look.open()
+        rig.awaitIdle()
+        assertEquals("none with the app away", 1, attempts)
+        rig.handOff.appOpened()
+        awaitWalk(ID_A)
+        assertEquals(2, attempts)
+    }
+
     /** It waits for the next trigger, like any walk saved during an attempt that never meets the phone. */
     @Test
     fun aWalkSavedDuringTheAttemptThatLeavingEndsIsNotOwed() {

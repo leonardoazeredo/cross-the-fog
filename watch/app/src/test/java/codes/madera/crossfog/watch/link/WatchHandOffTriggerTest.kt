@@ -310,6 +310,21 @@ class WatchHandOffTriggerTest {
         assertEquals(1, attempts)
     }
 
+    /** The lost network has not made the walk's note one for a new attempt. */
+    @Test
+    fun noneFollowsAnAttemptWhoseNetworkWasLostBeforeTheWalkWasSaved() {
+        rig.address = null
+        rig.walk(ID_A)
+        val gate = rig.holdAt("next")
+        rig.handOff.walkSaved()
+        gate.awaitArrival("the search")
+        rig.requests.single().onLost()
+        rig.handOff.walkSaved()
+        gate.open()
+        rig.awaitIdle()
+        assertEquals(1, attempts)
+    }
+
     /**
      * The app's trigger would otherwise get an attempt a moment after the last one, for a walk that no session can
      * send.
