@@ -310,6 +310,24 @@ class WatchHandOffTriggerTest {
         assertEquals(1, attempts)
     }
 
+    /** The opening alone would have to wait, and the thread takes the two as one. */
+    @Test
+    fun aWalkSavedRightAfterAnOpeningIsTriedWithinAWaitToo() =
+        listOf("the walk last", "the opening last").forEach { order ->
+            attempt(ready = false)
+            val before = attempts
+            val calls = listOf({ rig.handOff.appOpened() }, { rig.handOff.walkSaved() })
+            val (first, second) = if (order == "the walk last") calls else calls.reversed()
+            val gate = rig.holdAt("thread")
+            val starting = thread { first() }
+            gate.awaitArrival("the start of the thread")
+            second()
+            gate.open()
+            starting.join()
+            rig.awaitIdle()
+            assertEquals(order, 1, attempts - before)
+        }
+
     /** The lost network has not made the walk's note one for a new attempt. */
     @Test
     fun noneFollowsAnAttemptWhoseNetworkWasLostBeforeTheWalkWasSaved() {
