@@ -651,7 +651,6 @@
     <string name="gpx_bike_recordings_will_appear_here">"Les enregistrements à vélo s’afficheront ici."</string>
     <string name="gpx_brouter_loop_title">"Boucle BRouter %1$s %2$s"</string>
     <string name="gpx_brouter_route_title">"Itinéraire BRouter %1$s"</string>
-    <string name="gpx_brouter_unavailable">"BRouter indisponible"</string>
     <string name="gpx_change_end">"Changer l’arrivée"</string>
     <string name="gpx_change_start">"Changer le départ"</string>
     <string name="gpx_check_loop_data_save_it_or_try_another">"Vérifiez les données de la boucle, enregistrez-la ou essayez-en une autre."</string>

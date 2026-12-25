@@ -1,11 +1,14 @@
 package codes.madera.crossfog.watch.data.repository.internal
 
+import codes.madera.crossfog.watch.core.service.diagnostics.DebugTelemetry
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -17,6 +20,20 @@ import java.security.MessageDigest
 
 class AtomicStreamWriterTest {
     private val logs = mutableListOf<String>()
+
+    @Before
+    fun startWithNoCapture() {
+        DebugTelemetry.setTransitionMarkersEnabledForTests(false)
+        DebugTelemetry.setEnabledFromCaptureSettings(false)
+        DebugTelemetry.clear()
+    }
+
+    @After
+    fun stopCapture() {
+        DebugTelemetry.setEnabledFromCaptureSettings(false)
+        DebugTelemetry.clear()
+        DebugTelemetry.setTransitionMarkersEnabledForTests(true)
+    }
 
     @Test
     fun freshWriteComputesSha256() =
@@ -467,6 +484,51 @@ class AtomicStreamWriterTest {
             assertEquals(listOf("event=sync_failure error=SyncFailedException"), logs)
         }
 
+    @Test
+    fun theLineOfAFinishedWriteDoesNotNameTheFile() =
+        runTest {
+            DebugTelemetry.setEnabledFromCaptureSettings(true)
+            // android.util.Log throws here, after the line is kept.
+            runCatching {
+                AtomicStreamWriter.writeAtomic(
+                    dir = createTempDir(),
+                    fileName = NAMED,
+                    inputStream = "payload".byteInputStream(),
+                    onProgress = {},
+                    options = AtomicStreamWriter.Options(fsync = false, diagnosticContext = "route=$NAMED"),
+                )
+            }
+
+            val line = DebugTelemetry.snapshot().single().substringAfter("[AtomicStreamWriter] ")
+            val shape =
+                Regex(
+                    """event=atomic_output_complete written=7B durationMs=\d+ outputThroughputMiBps=\d+\.\d\d """ +
+                        """inputReadMs=\d+ outputWriteMs=\d+ flushMs=\d+ fsyncMs=0 commitDurationMs=\d+ fsync=false""",
+                )
+            assertTrue(line, shape.matches(line))
+        }
+
+    @Test
+    fun theLineOfACutPartialDoesNotNameTheFile() =
+        runTest {
+            val dir = createTempDir()
+            File(dir, ".$NAMED.part").writeText("first-half-and-more")
+            AtomicStreamWriter.writeAtomic(
+                dir = dir,
+                fileName = NAMED,
+                inputStream = "second-half".byteInputStream(),
+                onProgress = {},
+                options =
+                    AtomicStreamWriter.Options(
+                        fsync = false,
+                        resumeOffset = 11L,
+                        disk = AtomicStreamWriter.DiskSteps(log = { logs += it }),
+                    ),
+            )
+
+            assertEquals(listOf("event=partial_truncate from=19 to=11"), logs)
+        }
+
     private suspend fun writeWithFailingMove(
         dir: File,
         keepPartialOnFailure: Boolean,
@@ -502,4 +564,9 @@ class AtomicStreamWriterTest {
             .getInstance("SHA-256")
             .digest(bytes)
             .joinToString("") { byte -> "%02x".format(byte) }
+
+    private companion object {
+        // A made-up title and position, as a file name.
+        const val NAMED = "Morning-loop_51.5000_-0.1000.gpx"
+    }
 }
