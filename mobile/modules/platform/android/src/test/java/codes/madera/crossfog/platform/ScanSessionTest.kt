@@ -4,6 +4,7 @@ import androidx.camera.core.CameraState
 import androidx.camera.core.CameraState.ERROR_CAMERA_DISABLED
 import androidx.camera.core.CameraState.ERROR_CAMERA_FATAL_ERROR
 import androidx.camera.core.CameraState.ERROR_CAMERA_IN_USE
+import androidx.camera.core.CameraState.ERROR_CAMERA_REMOVED
 import androidx.camera.core.CameraState.ERROR_OTHER_RECOVERABLE_ERROR
 import androidx.camera.core.CameraState.ERROR_STREAM_CONFIG
 import androidx.camera.core.CameraState.Type
@@ -89,6 +90,7 @@ class ScanSessionTest {
     rig.session.frame { frame }
     runPosted()
     assertEquals(listOf("other"), rig.events)
+    assertFalse(rig.session.hasTold)
     repeat(2) { rig.session.frame { frame } }
     runPosted()
     assertEquals(listOf("other", "released", "code"), rig.events)
@@ -178,24 +180,44 @@ class ScanSessionTest {
 
   private var closed = 0
 
-  /** CameraX's image over [rows], which are padded to [rowStride] but for the last. */
+  /**
+   * CameraX's image over [rows], which are padded to [rowStride] but for the last. As with CameraX's own, the buffer has
+   * no array, two planes of colour follow, and nothing can be had of it once it is closed.
+   */
   private fun image(width: Int, rows: List<ByteArray>, rowStride: Int): ImageProxy {
-    val buffer = ByteBuffer.allocate(rowStride * (rows.size - 1) + width)
+    val buffer = ByteBuffer.allocateDirect(rowStride * (rows.size - 1) + width)
     for ((y, row) in rows.withIndex()) {
       buffer.position(y * rowStride)
       buffer.put(row)
     }
     buffer.rewind()
-    val plane = standIn<ImageProxy.PlaneProxy> { if (it == "getBuffer") buffer else rowStride }
-    return image(width, rows.size) { arrayOf(plane) }
+    val brightness = standIn<ImageProxy.PlaneProxy> {
+      when (it) {
+        "getBuffer" -> buffer
+        "getRowStride" -> rowStride
+        "getPixelStride" -> 1
+        else -> error(it)
+      }
+    }
+    val colour = standIn<ImageProxy.PlaneProxy> { error("$it of a colour") }
+    return image(width, rows.size, { buffer.limit(0) }) { arrayOf(brightness, colour, colour) }
   }
 
-  private fun image(width: Int, height: Int, planes: () -> Array<ImageProxy.PlaneProxy>) = standIn<ImageProxy> {
-    when (it) {
-      "getWidth" -> width
-      "getHeight" -> height
-      "getPlanes" -> planes()
-      else -> closed++
+  private fun image(width: Int, height: Int, onClose: () -> Unit = {}, planes: () -> Array<ImageProxy.PlaneProxy>): ImageProxy {
+    var isOpen = true
+    return standIn {
+      check(isOpen) { "$it after the close" }
+      when (it) {
+        "getWidth" -> width
+        "getHeight" -> height
+        "getPlanes" -> planes()
+        "close" -> {
+          isOpen = false
+          closed++
+          onClose()
+        }
+        else -> error(it)
+      }
     }
   }
 
@@ -222,6 +244,17 @@ class ScanSessionTest {
     assertEquals(listOf("camera: IllegalStateException", "released", "failed at 0"), rig.events)
   }
 
+  /** CameraX would hand on no other one, and an analysis that is being ended can still have one under way. */
+  @Test
+  fun anImageAfterTheStopIsClosedToo() {
+    val rig = Rig(code)
+    rig.session.stop()
+    rig.session.image(image(1, listOf(byteArrayOf(1)), 1))
+    runPosted()
+    assertEquals(1, closed)
+    assertEquals(listOf("released"), rig.events)
+  }
+
   /** With the reader that the view uses. */
   @Test
   fun aCodeIsReadFromAnImageWithPaddedRows() {
@@ -241,6 +274,8 @@ class ScanSessionTest {
   private fun act(at: Long, what: ScanSession.() -> Unit) = Step(at, null, act = what)
   private fun away(at: Long) = act(at) { inFront(false) }
   private fun back(at: Long) = act(at) { inFront(true) }
+  private fun picture(at: Long) = act(at) { image(image(1, listOf(byteArrayOf(1)), 1)) }
+  private fun pictures(vararg at: Long) = at.map(::picture).toTypedArray()
 
   private fun state(type: Type, error: Int?) = CameraState.create(type, error?.let { CameraState.StateError.create(it) })
 
@@ -248,7 +283,7 @@ class ScanSessionTest {
   private fun told(vararg steps: Step): List<String> {
     now = 0
     waiting.clear()
-    val rig = Rig()
+    val rig = Rig(*arrayOfNulls<String>(steps.size))
     rig.session.inFront(true)
     lateinit var hear: (CameraState) -> Unit
     rig.session.hearStates { hear = it }
@@ -289,9 +324,11 @@ class ScanSessionTest {
     )
   }
 
+  private val finalErrors = listOf(ERROR_STREAM_CONFIG, ERROR_CAMERA_DISABLED, ERROR_CAMERA_REMOVED)
+
   @Test
   fun anErrorAfterWhichCameraXDoesNotOpenTheCameraAgainEndsTheScanAtOnce() {
-    for (error in listOf(ERROR_STREAM_CONFIG, ERROR_CAMERA_DISABLED)) {
+    for (error in finalErrors) {
       for (type in Type.entries - OPENING) {
         assertEquals("$type", listOf("camera: error $error", "failed at 120"), told(Step(10, OPENING), Step(120, type, error)))
       }
@@ -306,7 +343,7 @@ class ScanSessionTest {
   @Test
   fun anyOtherErrorLeavesTheRestOfTheTime() {
     for (error in 1..8) {
-      if (error == ERROR_STREAM_CONFIG || error == ERROR_CAMERA_DISABLED) continue
+      if (error in finalErrors) continue
       for (type in listOf(CLOSING, CLOSED)) {
         assertEquals(emptyList<String>(), told(Step(10, OPENING), Step(120, type, error), Step(4_000, OPEN)))
         assertEquals(listOf("camera: not open in time, error $error", "failed at 10000"), told(Step(10, OPENING), Step(120, type, error)))
@@ -320,7 +357,7 @@ class ScanSessionTest {
 
   @Test
   fun anErrorOfACameraThatIsStillOpeningLeavesTheRestOfTheTime() {
-    for (error in listOf(ERROR_STREAM_CONFIG, ERROR_CAMERA_DISABLED, ERROR_CAMERA_FATAL_ERROR)) {
+    for (error in finalErrors + ERROR_CAMERA_FATAL_ERROR) {
       val retried = Step(100, OPENING, error)
       assertEquals(emptyList<String>(), told(retried, Step(9_999, OPEN)))
       val late = listOf("camera: not open in time, error $error", "failed at 10000")
@@ -361,6 +398,69 @@ class ScanSessionTest {
       listOf("camera: not open in time", "failed at 30000"),
       told(Step(100, PENDING_OPEN, ERROR_CAMERA_IN_USE), Step(2_000, OPEN), Step(20_000, CLOSED)),
     )
+  }
+
+  /** After an error CameraX can open the camera again and never say so. */
+  @Test
+  fun aCameraThatGivesImagesHasNotFailedThoughNoOpenIsTold() {
+    val retried = arrayOf(Step(10, OPENING), Step(120, CLOSING, ERROR_CAMERA_FATAL_ERROR))
+    val goesOn = "camera: images but no open, error 6"
+    assertEquals(listOf(goesOn), told(*retried, *pictures(3_000, 12_000, 29_000, 39_000, 41_000, 55_000)))
+    // The images stop: the wait from 20 s on has none. The error is the one of the first wait.
+    assertEquals(
+      listOf(goesOn, "camera: not open in time, error 6", "failed at 30000"),
+      told(*retried, *pictures(3_000, 9_000, 19_999)),
+    )
+    // An error of a later wait takes its place.
+    assertEquals(
+      listOf(goesOn, "camera: not open in time, error 3", "failed at 30000"),
+      told(*retried, picture(9_000), Step(15_000, PENDING_OPEN, ERROR_OTHER_RECOVERABLE_ERROR), picture(16_000)),
+    )
+  }
+
+  /** The search for a QR can take longer than what is left of the wait. */
+  @Test
+  fun anImageCountsBeforeItIsRead() {
+    val failures = mutableListOf<Long>()
+    val later = { delayMs: Long, block: () -> Unit -> waiting += now + delayMs to block }
+    val session = ScanSession({ posted += it }, later, {}, {}, { failures += now }, {}) { passTo(12_000); null }
+    session.inFront(true)
+    passTo(9_000)
+    session.image(image(1, listOf(byteArrayOf(1)), 1))
+    assertEquals(emptyList<Long>(), failures)
+    passTo(60_000)
+    assertEquals(listOf(20_000L), failures)
+  }
+
+  @Test
+  fun anImageFromBeforeTheCameraClosedDoesNotKeepTheScanGoing() {
+    val closed = arrayOf(Step(400, OPEN), picture(4_999), Step(5_000, CLOSED))
+    assertEquals(listOf("camera: not open in time", "failed at 15000"), told(*closed))
+    // One that was still on its way does not end the wait, only the next one does without any.
+    assertEquals(
+      listOf("camera: images but no open", "camera: not open in time", "failed at 25000"),
+      told(*closed, picture(5_010)),
+    )
+  }
+
+  @Test
+  fun imagesBeginNoTimeInTheBackgroundNorAfterTheStop() {
+    assertEquals(emptyList<String>(), told(picture(1_000), away(2_000), picture(2_010)))
+    // The error was told before the app was away.
+    assertEquals(
+      listOf("camera: images but no open", "camera: not open in time", "failed at 26000"),
+      told(Step(500, PENDING_OPEN, ERROR_CAMERA_IN_USE), picture(1_000), away(4_000), back(6_000), picture(7_000)),
+    )
+    // Whatever still waits holds the view.
+    now = 0
+    waiting.clear()
+    val rig = Rig(null)
+    rig.session.inFront(true)
+    rig.session.image(image(1, listOf(byteArrayOf(1)), 1))
+    rig.session.stop()
+    passTo(10_000)
+    assertEquals(0, waiting.size)
+    assertEquals(listOf("released"), rig.events)
   }
 
   /** An error of an earlier scan, or an OPEN of a camera that has not been told yet to close. */
