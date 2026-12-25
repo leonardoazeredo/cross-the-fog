@@ -25,7 +25,8 @@ function standIn() {
   return {
     owner,
     shown,
-    titles: () => shown.map((s) => s.title || s.message),
+    /** A question by its title, a result or a notice by its message. */
+    texts: () => shown.map((s) => s.title || s.message),
     leave() {
       active = false;
     },
@@ -55,6 +56,17 @@ const ask = (shell: ReturnType<ReturnType<typeof standIn>["owner"]["shell"]>, ti
   watch(shell.confirm(title, undefined, "Yes"));
 
 describe("alert owner", () => {
+  it("shows a result as the message with no title, and a question with both", () => {
+    const t = standIn();
+    const shell = t.owner.shell();
+    shell.result("R");
+    void shell.confirm("Q", "why", "Yes");
+    expect(t.shown.map(({ title, message }) => ({ title, message }))).toEqual([
+      { title: "", message: "R" },
+      { title: "Q", message: "why" },
+    ]);
+  });
+
   it("settles a replaced question false once, and ignores a later press on it", async () => {
     const t = standIn();
     const shell = t.owner.shell();
@@ -125,10 +137,10 @@ describe("alert owner", () => {
     expect(a).toEqual([]);
 
     t.back();
-    expect(t.titles()).toEqual(["A"]);
+    expect(t.texts()).toEqual(["A"]);
     t.leave();
     t.back();
-    expect(t.titles()).toEqual(["A"]);
+    expect(t.texts()).toEqual(["A"]);
 
     press(t.shown[0], "Yes");
     await flush();
@@ -141,7 +153,7 @@ describe("alert owner", () => {
     t.leave();
     t.back();
     await flush();
-    expect(t.titles()).toEqual(["A"]);
+    expect(t.texts()).toEqual(["A"]);
     expect(a).toEqual([]);
 
     press(t.shown[0], "Cancel");
@@ -157,7 +169,7 @@ describe("alert owner", () => {
     t.back();
     t.leave();
     t.back();
-    expect(t.titles()).toEqual(["R"]);
+    expect(t.texts()).toEqual(["R"]);
   });
 
   it("settles a waiting question false when a result is raised, and shows only the result", async () => {
@@ -169,7 +181,7 @@ describe("alert owner", () => {
     await flush();
     expect(a).toEqual([false]);
     t.back();
-    expect(t.titles()).toEqual(["R"]);
+    expect(t.texts()).toEqual(["R"]);
   });
 
   it("shows only the second of two results raised in the background", () => {
@@ -179,7 +191,7 @@ describe("alert owner", () => {
     shell.result("first");
     shell.result("second");
     t.back();
-    expect(t.titles()).toEqual(["second"]);
+    expect(t.texts()).toEqual(["second"]);
   });
 
   it("settles an open question false when an alert is raised in the background", async () => {
@@ -190,9 +202,9 @@ describe("alert owner", () => {
     shell.result("R");
     await flush();
     expect(a).toEqual([false]);
-    expect(t.titles()).toEqual(["A"]);
+    expect(t.texts()).toEqual(["A"]);
     t.back();
-    expect(t.titles()).toEqual(["A", "R"]);
+    expect(t.texts()).toEqual(["A", "R"]);
   });
 
   it("settles a shell's waiting question false when it ends, and does not show it", async () => {
@@ -237,7 +249,7 @@ describe("alert owner", () => {
     await flush();
     expect(a).toEqual([false]);
     expect(b).toEqual([]);
-    expect(t.titles()).toEqual(["B"]);
+    expect(t.texts()).toEqual(["B"]);
 
     press(t.shown[0], "Yes");
     await flush();
@@ -257,7 +269,7 @@ describe("alert owner", () => {
       else ask(gone, "R");
       await flush();
       expect(b).toEqual([false]);
-      expect(t.titles()).toEqual(["B", "R"]);
+      expect(t.texts()).toEqual(["B", "R"]);
     },
   );
 
@@ -283,7 +295,7 @@ describe("alert owner", () => {
     await flush();
     expect(b).toEqual([]);
     t.back();
-    expect(t.titles()).toEqual(["B"]);
+    expect(t.texts()).toEqual(["B"]);
   });
 
   it("still shows a result that is waiting when its shell ends", () => {
@@ -293,7 +305,7 @@ describe("alert owner", () => {
     shell.result("R");
     shell.end();
     t.back();
-    expect(t.titles()).toEqual(["R"]);
+    expect(t.texts()).toEqual(["R"]);
   });
 
   it.each([true, false])(
@@ -304,9 +316,9 @@ describe("alert owner", () => {
       shell.end();
       if (!inFront) t.leave();
       shell.result("R");
-      expect(t.titles()).toEqual(inFront ? ["R"] : []);
+      expect(t.texts()).toEqual(inFront ? ["R"] : []);
       t.back();
-      expect(t.titles()).toEqual(["R"]);
+      expect(t.texts()).toEqual(["R"]);
     },
   );
 
@@ -315,7 +327,7 @@ describe("alert owner", () => {
       const t = standIn();
       let reads = 0;
       t.owner.shell().notice("N", () => reads++);
-      expect(t.titles()).toEqual(["N"]);
+      expect(t.texts()).toEqual(["N"]);
       t.shown[0]?.dismiss();
       expect(reads).toBe(0);
       press(t.shown[0], "OK");
@@ -337,12 +349,12 @@ describe("alert owner", () => {
       shell.notice("N", () => reads++);
       await flush();
       expect(a).toEqual([]);
-      expect(t.titles()).toEqual(["A"]);
+      expect(t.texts()).toEqual(["A"]);
 
       press(t.shown[0], "Yes");
       await flush();
       expect(a).toEqual([true]);
-      expect(t.titles()).toEqual(["A", "N"]);
+      expect(t.texts()).toEqual(["A", "N"]);
       press(t.shown[1], "OK");
       expect(reads).toBe(1);
     });
@@ -354,15 +366,15 @@ describe("alert owner", () => {
       shell.notice("N", () => reads++);
       ask(shell, "A");
       press(t.shown[1], "Cancel");
-      expect(t.titles()).toEqual(["N", "A", "N"]);
+      expect(t.texts()).toEqual(["N", "A", "N"]);
       ask(shell, "B");
       shell.end();
-      expect(t.titles()).toEqual(["N", "A", "N", "B", "N"]);
+      expect(t.texts()).toEqual(["N", "A", "N", "B", "N"]);
       press(t.shown[4], "OK");
       expect(reads).toBe(1);
       ask(t.owner.shell(), "C");
       press(t.shown[5], "Yes");
-      expect(t.titles()).toEqual(["N", "A", "N", "B", "N", "C"]);
+      expect(t.texts()).toEqual(["N", "A", "N", "B", "N", "C"]);
     });
 
     it("is shown once when the app comes to the front", () => {
@@ -374,7 +386,7 @@ describe("alert owner", () => {
       t.back();
       t.leave();
       t.back();
-      expect(t.titles()).toEqual(["N"]);
+      expect(t.texts()).toEqual(["N"]);
       press(t.shown[0], "OK");
       expect(reads).toBe(1);
     });
@@ -387,7 +399,7 @@ describe("alert owner", () => {
       press(t.shown[0], "OK");
       press(t.shown[1], "OK");
       expect(reads).toEqual(["new"]);
-      expect(t.titles()).toEqual(["N", "N"]);
+      expect(t.texts()).toEqual(["N", "N"]);
     });
   });
 });

@@ -7,12 +7,15 @@ import { parseSettings } from "./settings.js";
 import type { PassphraseAnswer, Scratch } from "./types.js";
 
 /**
+ * `restoredFogStays`, `restoredNoFog`: the backup holds no fog, and the phone has a saved copy, or has none or cannot tell.
  * `fogNotReplaced`: the history is the backup's but the store does not show the saved fog import as swapped.
- * `settingsNotApplied`: everything else is the backup's, but the page never confirmed its settings.
+ * `settingsNotApplied`: all else that the backup holds is restored, but the page never confirmed its settings.
  * `noSpace`: refused before the live database changed; a copy already made is removed.
  */
 export type RestoreResult =
   | "restored"
+  | "restoredFogStays"
+  | "restoredNoFog"
   | "fogNotReplaced"
   | "settingsNotApplied"
   | "cancelled"
@@ -82,14 +85,13 @@ export function createRestoreFlow(deps: RestoreDeps): { run(): Promise<RestoreRe
     return fogStore.beginImport({ uri: scratch.uri(tmpZip), name: zip.name }, "picker");
   }
 
-  // A promote or clear can throw after it has taken effect, so the store is asked what is saved now.
-  async function fogWasSwapped(staged: CopyMeta | null): Promise<boolean> {
-    if (staged !== null) return isSavedCopy(fogStore, staged, "restore");
+  // A backup without fog cannot say whether none was saved or it was left out, so the phone's own copy stays.
+  async function withoutFog(): Promise<"restoredFogStays" | "restoredNoFog"> {
     try {
-      return (await fogStore.current()) === null;
+      return (await fogStore.current()) === null ? "restoredNoFog" : "restoredFogStays";
     } catch (e) {
-      warnClass("restore", "could not read the saved fog after a failed clear", e);
-      return false;
+      warnClass("restore", "could not tell whether fog is saved", e);
+      return "restoredNoFog";
     }
   }
 
@@ -146,18 +148,23 @@ export function createRestoreFlow(deps: RestoreDeps): { run(): Promise<RestoreRe
           // Only a copy that was staged can have been served to a page.
           throw staged ? new RestoreFailedAfterStagingError(e) : e;
         }
-        try {
-          if (staged) await fogStore.promotePending();
-          else await fogStore.clear();
-        } catch (e) {
-          warnClass("restore", "could not replace the saved fog", e);
-          // The history is already the backup's; the page must reload even though the fog could not follow.
-          if (!(await fogWasSwapped(staged))) return "fogNotReplaced";
-          // A pending.json that stays is served as a pending copy and dropped on the page's verdict.
-          await fogStore.discardPending().catch((e2: unknown) => {
-            warnClass("restore", "could not clear what the fog swap left behind", e2);
+        // After a promote, a pending.json that stays names the saved zip: it is served as a pending copy and dropped on the
+        // page's verdict. A leftover import's zip can be gone by then, and the page waits for it until the next start.
+        const dropLeftover = () =>
+          fogStore.discardPending().catch((e: unknown) => {
+            warnClass("restore", "could not clear a leftover import", e);
           });
-        }
+        if (staged) {
+          try {
+            await fogStore.promotePending();
+          } catch (e) {
+            warnClass("restore", "could not replace the saved fog", e);
+            // The history is already the backup's; the page must reload even though the fog could not follow. A promote
+            // can throw after it has taken effect, so the store is asked what is saved now.
+            if (!(await isSavedCopy(fogStore, staged, "restore"))) return "fogNotReplaced";
+            await dropLeftover();
+          }
+        } else await dropLeftover();
 
         if (settings !== null && parseSettings(settings) !== null) {
           // The history and the fog are already back; a page that does not answer only keeps its
@@ -171,7 +178,7 @@ export function createRestoreFlow(deps: RestoreDeps): { run(): Promise<RestoreRe
           );
           if (!applied) return "settingsNotApplied";
         }
-        return "restored";
+        return staged ? "restored" : await withoutFog();
       } finally {
         // Cleanup runs after the outcome is known and must not turn it into a failure.
         await backup?.close().catch(() => undefined);

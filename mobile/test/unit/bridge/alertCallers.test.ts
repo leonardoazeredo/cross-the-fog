@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
+import { COPY } from "../../../src/copy.js";
 
 const root = new URL("../../../", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), "utf-8");
@@ -55,6 +56,22 @@ it("WebShell opens the history behind the gate that a restore holds", () => {
   const shell = read("src/WebShell.tsx");
   expect(shell).toMatch(/open: \(\) => historyGate\.shared\(\(\) => createDatabase\(\)\),/);
   expect(shell.match(/\bcreateDatabase\(/g)).toHaveLength(1);
+});
+
+// Letter for letter: the owner approved these texts.
+it("asks before a restore, and tells of one without fog, in the owner's words", () => {
+  expect(COPY.restoreConfirmMessage).toBe(
+    "Your history, routes and settings here are replaced, and your saved fog if the backup has one. This can't be undone.",
+  );
+  expect(COPY.restoreDoneFogStays).toBe(
+    "Restored: history, routes and settings. This backup has no saved fog, so the fog on this phone stays.",
+  );
+  expect(COPY.restoreDoneNoFog).toBe(
+    "Restored: history, routes and settings. This backup has no saved fog.",
+  );
+  expect(read("src/WebShell.tsx")).toMatch(
+    /alerts\.confirm\(\s*COPY\.restoreConfirmTitle,\s*COPY\.restoreConfirmMessage,\s*COPY\.replaceEverything,\s*\)/,
+  );
 });
 
 it("raises the restore result and the start-up history alerts through the owner", () => {

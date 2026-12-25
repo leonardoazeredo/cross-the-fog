@@ -33,6 +33,9 @@ export const COPY = {
   backupNoSettings: "Backup not made: the page didn't answer. Try again.",
   backupRunning: "A backup or restore is already running.",
   restoreDone: "Restored: history, routes, fog and settings.",
+  restoreDoneFogStays:
+    "Restored: history, routes and settings. This backup has no saved fog, so the fog on this phone stays.",
+  restoreDoneNoFog: "Restored: history, routes and settings. This backup has no saved fog.",
   restoreWrongPassphrase: "Wrong passphrase, or not a backup. Nothing changed.",
   restoreNotABackup: "Not a backup this app can read. Nothing changed.",
   restoreFogNotReplaced: "History restored, but the saved fog is unchanged. Import it again.",
@@ -47,7 +50,7 @@ export const COPY = {
   restoreBusy: "Wait for the import to finish, then try again.",
   restoreConfirmTitle: "Replace everything on this phone with this backup?",
   restoreConfirmMessage:
-    "Your history, routes, saved fog and settings here are replaced. This can't be undone.",
+    "Your history, routes and settings here are replaced, and your saved fog if the backup has one. This can't be undone.",
   replaceEverything: "Replace",
   unencryptedTitle: "Save without encryption?",
   unencryptedWarning: "This file shows where you were and when. Anyone who gets it can read it.",

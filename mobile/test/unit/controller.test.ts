@@ -581,6 +581,13 @@ describe("a saved copy the phone could not read", () => {
       ["crossfog: controller could not read the saved fog for the page", "Error"],
     ],
     [
+      "the folder lists as empty",
+      (h) => {
+        h.fs.list = async () => [];
+      },
+      ["crossfog: controller could not read the saved fog for the page", "SavedFogUnreadError"],
+    ],
+    [
       "its pointer is gone",
       (h) => h.fs.files.delete("current-000001.json"),
       ["crossfog: controller the page asked for a copy the store no longer has"],
@@ -1517,7 +1524,7 @@ it("ends the import and says so when the store read fails on needBytes", async (
   const h = await importingHarness();
   await h.c.onWebMessage(ready);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  vi.spyOn(h.store, "current").mockRejectedValue(new Error("x"));
+  vi.spyOn(h.store, "pending").mockRejectedValue(new Error("x"));
   await expect(
     h.c.onWebMessage({ v: 1, type: "needBytes", fingerprint: sha(B) }),
   ).resolves.toBeUndefined();
@@ -3312,14 +3319,14 @@ function holdNextPending(h: Harness) {
   return { reached: reached.promise, release: () => gate.resolve() };
 }
 
-// Holds the next folder listing, the first thing a `needBytes` asks of the store.
+// Holds the next file read, the first thing a `needBytes` asks of the store.
 function holdNextRead(h: Harness): ReturnType<typeof deferred<void>> {
   const gate = deferred<void>();
-  const list = h.fs.list.bind(h.fs);
-  h.fs.list = async () => {
-    h.fs.list = list;
+  const readText = h.fs.readText.bind(h.fs);
+  h.fs.readText = async (name) => {
+    h.fs.readText = readText;
     await gate.promise;
-    return list();
+    return readText(name);
   };
   return gate;
 }
@@ -3904,7 +3911,7 @@ it("sends a reloaded page its copy while the verdict on the dead one is still sa
   await h.c.onWebMessage(ready);
   expect(h.sent.find((m) => m.type === "reload")).toMatchObject({ role: "pending" });
 
-  // The request's first read of the store is before the promote, its second after it.
+  // The request's first read of the store is before the promote; a second one would be after it.
   let reads = 0;
   for (const name of ["current", "pending"] as const) {
     const read = h.store[name].bind(h.store);
@@ -3920,5 +3927,7 @@ it("sends a reloaded page its copy while the verdict on the dead one is still sa
 
   expect(chunks(h)).toBe(1);
   expect(h.notified).toEqual([]);
+  saving.resolve();
+  await verdict;
   vi.restoreAllMocks();
 });
