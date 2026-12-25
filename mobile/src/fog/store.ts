@@ -179,20 +179,20 @@ export function createFogStore(
    * An import can still be staged that was told as failed, or that no start could tell of. With nothing saved its zip goes
    * before its record is replaced, or nothing would name it any more. A list with the new file in it is one that worked.
    */
-  async function dropReplacedZip(newZip: string): Promise<void> {
+  async function dropReplacedZip(): Promise<void> {
     try {
       const replaced = await readPending();
       const names = await look();
       if (!names.includes(INCOMING) || pointersIn(names).length > 0) return;
-      await removeAll(unneededZips(names, null, replaced).filter((z) => z !== newZip));
+      await removeAll(unneededZips(names, null, replaced));
     } catch (e) {
       warnClass("fog store", "could not clear the import before this one", e);
     }
   }
 
   // The changes run one after the other; reads do not wait. They delete the zips that nothing names any more, so two at once
-  // can delete the copy one of them is about to name, and the saved one.
-  // Nor may another change take the zip of beginImport between the rename and pending.json.
+  // can delete the copy one of them is about to name, and the saved one. Nor may another change take the zip of beginImport
+  // between the rename and pending.json.
   //
   // While no pointer is listed a zip that nothing names stays, since it may be all that is left of the saved fog. So a
   // change that can end with no pointer deletes a zip before the file that names it: cut short, it leaves a name without a
@@ -240,7 +240,7 @@ export function createFogStore(
       };
       // Only from here: copying a large file must not hold up the changes behind it.
       await inTurn(async () => {
-        await dropReplacedZip(zName);
+        await dropReplacedZip();
         if (await fs.exists(zName)) {
           await fs.remove(INCOMING);
         } else {
