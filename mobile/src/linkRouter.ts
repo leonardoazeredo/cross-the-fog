@@ -14,7 +14,8 @@ export function holdLinkRouter(router: LinkRouter): () => void {
 }
 
 /** Closes what lies over the map and opens [href] there, so there is one map and no open screen changes its place.
- *  Does nothing when no root is mounted. */
+ *  The link is lost while no root is mounted, and for a moment after one is: React holds the first screen back for about
+ *  300 ms. */
 export function openFromMap(href: "/" | "/about" | "/pair"): void {
   held?.dismissTo("/");
   if (href !== "/") held?.navigate(href);

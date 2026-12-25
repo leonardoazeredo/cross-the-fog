@@ -45,21 +45,19 @@ const { openNativePairScreen } = await import("../../../src/flows/nativePairScre
 const { COPY } = await import("../../../src/copy.js");
 type View = Parameters<Parameters<typeof openNativePairScreen>[1]>[0];
 
-const navigation = { canGoBack: vi.fn(() => true), goBack: vi.fn() };
-const router = { replace: vi.fn() };
-const ways = () => ({ navigation, router });
+const dismissTo = vi.fn();
+const router = () => ({ dismissTo });
 
 const settled = () => new Promise((resolve) => setTimeout(resolve));
 
 beforeEach(() => {
   vi.clearAllMocks();
   native.check.mockResolvedValue(false);
-  navigation.canGoBack.mockReturnValue(true);
 });
 
 it("asks for the camera alone, leads to the settings and looks again on the return", async () => {
   const views: View[] = [];
-  const leave = openNativePairScreen(ways, (view) => views.push(view));
+  const leave = openNativePairScreen(router, (view) => views.push(view));
   await settled();
   expect(native.check.mock.calls).toEqual([["android.permission.CAMERA"]]);
   expect(native.request.mock.calls).toEqual([["android.permission.CAMERA"]]);
@@ -82,13 +80,11 @@ it("asks for the camera alone, leads to the settings and looks again on the retu
   expect(views.at(-1)?.camera).toBeNull();
 });
 
-it("goes back when there is a screen beneath, and to the map when there is none", async () => {
+it("Back and Done lead to the map, by the router of the last render", async () => {
   native.check.mockResolvedValue(true);
   let view: View | undefined;
-  let latest: ReturnType<typeof ways> = {
-    navigation: { canGoBack: vi.fn(() => true), goBack: vi.fn() },
-    router: { replace: vi.fn() },
-  };
+  const first = { dismissTo: vi.fn() };
+  let latest = first;
   const leave = openNativePairScreen(
     () => latest,
     (next) => {
@@ -96,21 +92,14 @@ it("goes back when there is a screen beneath, and to the map when there is none"
     },
   );
   await settled();
-  // A later render brought other objects, and theirs is the way out.
-  latest = ways();
-  for (const [beneath, back, replaced] of [
-    [true, 1, []],
-    [false, 1, [["/"]]],
-  ] as const) {
-    navigation.canGoBack.mockReturnValue(beneath);
-    expect([...native.hardwareBack].map((press) => press())).toEqual([true]);
-    expect(navigation.goBack).toHaveBeenCalledTimes(back);
-    expect(router.replace.mock.calls).toEqual(replaced);
-  }
+  latest = router();
+  expect([...native.hardwareBack].map((press) => press())).toEqual([true]);
+  expect(dismissTo.mock.calls).toEqual([["/"]]);
   view?.camera?.onScanned("made-up");
   await settled();
   view?.button?.press();
-  expect(router.replace).toHaveBeenCalledTimes(2);
+  expect(dismissTo.mock.calls).toEqual([["/"], ["/"]]);
+  expect(first.dismissTo).not.toHaveBeenCalled();
   leave();
 });
 
@@ -119,7 +108,7 @@ it("a pairing goes on while the app is in the background", async () => {
   const { promise, resolve } = Promise.withResolvers<void>();
   native.pair.mockReturnValueOnce(promise);
   let view: View | undefined;
-  const leave = openNativePairScreen(ways, (next) => {
+  const leave = openNativePairScreen(router, (next) => {
     view = next;
   });
   await settled();
@@ -143,7 +132,7 @@ it("the route reads no parameter, and gives each scan a view of its own", () => 
   const route = read("app/pair.tsx");
   expect(route).not.toMatch(/Params|usePathname|useSegments|useURL|Linking/);
   expect(route).toMatch(
-    /\n {2}latest\.current = ways;\n {2}useFocusEffect\(useCallback\(\(\) => openNativePairScreen\(\(\) => latest\.current, setView\), \[\]\)\);/,
+    /\n {2}const router = useRouter\(\);\n(?: {2}\/\/.*\n)*.*\n {2}latest\.current = router;\n {2}useFocusEffect\(useCallback\(\(\) => openNativePairScreen\(\(\) => latest\.current, setView\), \[\]\)\);/,
   );
   expect(route).toMatch(/<QrScanView\n[^<]*\bkey=\{camera\.id\}/);
   // The event holds the pairing code, so nothing else may be done with it.

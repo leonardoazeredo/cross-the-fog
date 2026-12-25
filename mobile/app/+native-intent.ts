@@ -1,3 +1,4 @@
+import { warnClass } from "../src/flows/warn.js";
 import { fileFromSystemPath } from "../src/import/incoming.js";
 import { enqueueIncoming } from "../src/import/incomingQueue.js";
 import { openFromMap } from "../src/linkRouter.js";
@@ -15,8 +16,8 @@ function screenOf(link: string): (typeof SCREENS)[number] | "/" {
   return SCREENS.find((screen) => screen === `/${parts.join("/")}`) ?? "/";
 }
 
-/** The path that launches the app. In a running app always null: a path that the router opens itself goes on top of
- *  what is open, so a link to the map opens a second map over another screen. */
+/** The path that launches the app. In a running app this leads the app itself and always returns null: a path that the
+ *  router opens goes on top of what is open, so a link to the map opens a second map over another screen. */
 export function redirectSystemPath(args: { path: string; initial: boolean }): string | null {
   try {
     const file = fileFromSystemPath(args.path);
@@ -24,7 +25,8 @@ export function redirectSystemPath(args: { path: string; initial: boolean }): st
     if (args.initial) return screenOf(args.path);
     if (!PAIRING_CODE.test(args.path)) openFromMap(screenOf(args.path));
     return null;
-  } catch {
+  } catch (e) {
+    warnClass("link", "not opened", e);
     return args.initial ? "/" : null;
   }
 }

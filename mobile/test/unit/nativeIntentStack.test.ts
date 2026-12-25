@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { holdLinkRouter } from "../../src/linkRouter.js";
+import { bundleApp, startApp, turn } from "../support/mountedRouter.js";
 
 const nativeIntent = await import("../../app/+native-intent.js");
 
@@ -91,8 +92,8 @@ async function launched(url: string | null) {
     routeNode,
   );
 
-  /** What the router does with [link] for `navigate`, `dismissTo` and `replace`. */
-  function go(link: string, event: "NAVIGATE" | "POP_TO" | "REPLACE"): void {
+  /** What the router does with [link] for `navigate` and `dismissTo`. */
+  function go(link: string, event: "NAVIGATE" | "POP_TO"): void {
     const { StackRouter } = router("layouts/stack-router");
     const { indexNavigationTree, reduceNavigationTree, resolveOrigin } = router(
       "global-state/reduceNavigationTree",
@@ -140,7 +141,6 @@ async function launched(url: string | null) {
   return {
     open: (link: string) => onUrl({ url: link }),
     tap: (href: string) => go(href, "NAVIGATE"),
-    replace: (href: string) => go(href, "REPLACE"),
     screens: () => open().map((route) => route.name),
     keys: () => open().map((route) => route.key),
   };
@@ -251,8 +251,101 @@ it.each(["/about", "/pair"])(
   },
 );
 
-it("the way out of a scan screen that launched the app leads to the one map", async () => {
-  const app = await launched("crossfog://pair");
-  app.replace("/");
-  expect(app.screens()).toEqual(["index"]);
+const THREE = ["crossfog:///", "crossfog://about", "crossfog://pair"];
+/** The screens after [link], one of the three. */
+const opened = (link: string) => ["index", ...(link.match(/\w+$/) ?? [])];
+const STARTS = [null, "crossfog://about", "crossfog://pair"];
+
+it.each(STARTS)(
+  "any four links in a row in the app that %s launched leave one map",
+  async (start) => {
+    const orders = THREE.map((link) => [link]);
+    for (const order of orders)
+      if (order.length < 4) orders.push(...THREE.map((l) => [...order, l]));
+    for (const order of orders.filter(({ length }) => length === 4)) {
+      const app = await launched(start);
+      for (const link of order) {
+        await app.open(link);
+        expect(app.screens(), order.join()).toEqual(opened(link));
+      }
+    }
+  },
+);
+
+// What a link opens is there some turns after it, so a second link or Back can come before. All this ends in one map.
+describe("mounted by React", () => {
+  let bundle: string;
+  beforeAll(async () => {
+    bundle = await bundleApp();
+  });
+  const turns = async (count: number) => {
+    for (let i = 0; i < count; i++) await turn();
+  };
+
+  it.each(STARTS)(
+    "two links, at once or some turns apart, in the app that %s launched",
+    async (start) => {
+      const app = startApp(bundle);
+      const root = app.mount(start);
+      expect(await root.settled()).toEqual(start === null ? ["index"] : [opened(start)[1]]);
+      for (const first of THREE)
+        for (const second of THREE)
+          for (const apart of [0, 1, 3]) {
+            app.open(first);
+            await turns(apart);
+            app.open(second);
+            expect(await root.settled(), `${first} ${second} ${apart}`).toEqual(opened(second));
+          }
+    },
+  );
+
+  it.each(STARTS)("Back on the scan screen in the app that %s launched", async (start) => {
+    const app = startApp(bundle);
+    const root = app.mount(start);
+    await root.settled();
+    if (start !== "crossfog://pair") app.open("crossfog://pair");
+    expect((await root.settled()).at(-1)).toBe("pair");
+    app.pressBack();
+    expect(await root.settled()).toEqual(["index"]);
+  });
+
+  it.each(THREE)("Back on the scan screen 0 to 5 turns after %s", async (link) => {
+    const app = startApp(bundle);
+    for (const start of [null, "crossfog://pair"])
+      for (let apart = 0; apart <= 5; apart++) {
+        const root = app.mount(start);
+        await root.settled();
+        if (start === null) app.open("crossfog://pair");
+        expect((await root.settled()).at(-1)).toBe("pair");
+        app.open(link);
+        await turns(apart);
+        app.pressBack();
+        expect(await root.settled(), `${start} ${apart}`).toEqual(["index"]);
+        root.end();
+      }
+  });
+
+  // Android rebuilds the activity for a new font size, and the new root can be there before the old one ends.
+  it.each(["before the second mounts", "while it mounts", "once it is there"])(
+    "links reach a second root when the first one ends %s",
+    async (end) => {
+      for (const open of THREE) {
+        const app = startApp(bundle);
+        const first = app.mount();
+        await first.settled();
+        app.open(open);
+        await first.settled();
+        if (end === "before the second mounts") first.end();
+        const second = app.mount();
+        await turns(2);
+        if (end === "while it mounts") first.end();
+        expect(await second.settled()).toEqual(["index"]);
+        if (end === "once it is there") first.end();
+        for (const link of [...THREE, ...THREE]) {
+          app.open(link);
+          expect(await second.settled(), `${open} ${link}`).toEqual(opened(link));
+        }
+      }
+    },
+  );
 });
