@@ -17,6 +17,11 @@ interface AlertDeps {
 interface ShellAlerts {
   confirm: (title: string, message: string | undefined, confirmLabel: string) => Promise<boolean>;
   result: (text: string) => void;
+  /**
+   * A text that must not be missed: it waits for a question that is open, and one that takes its place brings it back when
+   * it is answered. `read` is called only when its button was pressed: Android also dismisses an alert by itself.
+   */
+  notice: (text: string, read: () => void) => void;
   end: () => void;
 }
 
@@ -24,7 +29,11 @@ interface Raised {
   show: () => void;
   waiting: boolean;
   question?: { shell: ShellAlerts; refuse: () => void };
+  notice?: true;
 }
+
+// What React Native puts on an alert that is given no button; a press on that one is not reported.
+const OK = "OK";
 
 /**
  * Android dismisses the open alert when another is shown, and drops one raised while the app is not in
@@ -34,12 +43,25 @@ interface Raised {
 export function createAlertOwner(deps: AlertDeps): { shell: () => ShellAlerts } {
   // The last alert raised. Anything reported for an earlier one is ignored.
   let current: Raised | null = null;
+  /** A notice that waits until the question in front of it is answered. */
+  let held: Raised | null = null;
 
   function raise(alert: Raised): void {
     const replaced = current;
     current = alert;
     replaced?.question?.refuse();
+    if (replaced?.notice) held = alert.notice ? null : replaced;
     if (!alert.waiting) alert.show();
+  }
+
+  /** The current alert was answered or read. */
+  function close(): void {
+    const next = held;
+    current = null;
+    held = null;
+    if (!next) return;
+    next.waiting = !deps.inFront();
+    raise(next);
   }
 
   deps.onFront(() => {
@@ -58,8 +80,8 @@ export function createAlertOwner(deps: AlertDeps): { shell: () => ShellAlerts } 
           return new Promise((resolve) => {
             const settle = (answer: boolean): void => {
               if (current !== alert) return;
-              current = null;
               resolve(answer);
+              close();
             };
             const alert: Raised = {
               waiting: !deps.inFront(),
@@ -86,11 +108,36 @@ export function createAlertOwner(deps: AlertDeps): { shell: () => ShellAlerts } 
             show: () => deps.show("", text, undefined, () => {}),
           });
         },
+        notice(text, read) {
+          const alert: Raised = {
+            waiting: !deps.inFront(),
+            notice: true,
+            show: () =>
+              // As the message: Android cuts a title after two lines, and this text must be read whole.
+              deps.show(
+                "",
+                text,
+                [
+                  {
+                    text: OK,
+                    onPress: () => {
+                      if (current !== alert) return;
+                      close();
+                      read();
+                    },
+                  },
+                ],
+                () => {},
+              ),
+          };
+          if (current?.question) held = alert;
+          else raise(alert);
+        },
         end() {
           ended = true;
           if (current?.question?.shell !== shell) return;
           current.question.refuse();
-          current = null;
+          close();
         },
       };
       return shell;

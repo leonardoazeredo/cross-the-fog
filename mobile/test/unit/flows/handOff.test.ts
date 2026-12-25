@@ -152,6 +152,29 @@ describe("hand-off release failures", () => {
     expect(record).not.toHaveBeenCalled();
   });
 
+  it("keeps the staged copy of a walk while a start can still bring an older history back, and counts no failure", async () => {
+    const { link, failing, fs } = withFailures();
+    failing.on = false;
+    const activities = createMemoryActivityStore();
+    let provisional = true;
+    const flow = createHandOffFlow({
+      link,
+      activities: { add: async (a) => ({ ...(await activities.add(a)), provisional }) },
+      parseGpx,
+      now: () => NOW,
+      releaseFailures: createReleaseFailures(fs),
+    });
+    link.stage(offer(A, "2026-03-01T10:00:00Z"));
+    for (const stored of [1, 0, 0, 0]) {
+      expect(await flow.run()).toEqual({ stored, released: 0, unreadable: 0, stuck: 0 });
+    }
+    expect(link.released()).toEqual([]);
+
+    provisional = false;
+    expect(await flow.run()).toMatchObject({ stored: 0, released: 1 });
+    expect(link.released()).toEqual([A]);
+  });
+
   it("stores the walk and gives no stuck count when only recording the failure throws", async () => {
     const link = createFakeWatchLink();
     const activities = createMemoryActivityStore();

@@ -42,6 +42,10 @@ export const COPY = {
   restoreSettingsNotApplied: "Restored, but the page settings were not applied.",
   restoreNoSpace: "Not enough free space to restore (about 5 times the backup). Nothing changed.",
   restoreFailed: "The restore didn't finish. Try again.",
+  restoredHistoryDamagedOlderBack:
+    "The restored history was damaged, so your earlier history is back. Restore your backup again.",
+  restoredHistoryDamagedKept:
+    "The restored history is damaged. Some walks may be missing. Restore your backup again.",
   restoreRunning: "A restore is running. Try again when it is done.",
   restoreBusy: "Wait for the import to finish, then try again.",
   restoreConfirmTitle: "Replace everything on this phone with this backup?",

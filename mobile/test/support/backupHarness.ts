@@ -10,7 +10,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DatabaseFiles, LIVE_DB, type ReplaceDeps } from "../../src/backup/replace.js";
+import {
+  type DatabaseFiles,
+  LIVE_DB,
+  REPLACED_DB,
+  type ReplaceDeps,
+  recoverInterruptedReplace,
+} from "../../src/backup/replace.js";
+import { setMark } from "../../src/backup/restoredMark.js";
 import type { Scratch } from "../../src/backup/types.js";
 import type { SqlDriver } from "../../src/db/driver.js";
 import { createGate, type Gate } from "../../src/db/gate.js";
@@ -74,7 +81,7 @@ export async function createHarness(opts: { free?: number } = {}): Promise<Harne
     pathOf: (name) => join(sqliteDir, name),
     exists: (name) => existsSync(join(sqliteDir, name)),
     remove: (name) => rmSync(join(sqliteDir, name), { force: true }),
-    // As Expo's `File.moveSync` without options does; a plain rename would replace the target.
+    // As Expo's `File.rename` does; a plain rename would replace the target.
     move(from, to) {
       if (existsSync(join(sqliteDir, to))) throw new Error("the destination already exists");
       renameSync(join(sqliteDir, from), join(sqliteDir, to));
@@ -100,7 +107,11 @@ export async function createHarness(opts: { free?: number } = {}): Promise<Harne
           if (open) await db.close();
           open = false;
         },
-        markSwapped: () => {},
+        // As the app's, for files that a start has nothing to settle in.
+        prepare: async () => {
+          recoverInterruptedReplace(over.files ?? files);
+          return (over.files ?? files).exists(REPLACED_DB) ? "copy" : "nothing";
+        },
         reopen: async () => {
           db = createNodeSqliteDriver(join(sqliteDir, LIVE_DB));
           await migrate(db);
@@ -113,6 +124,7 @@ export async function createHarness(opts: { free?: number } = {}): Promise<Harne
         isKeyLost: (e) => e instanceof Error && e.name === "KeyLostError",
         openFile: async (name) => createNodeSqliteDriver(join(sqliteDir, name)),
         verifyLive: async () => "intact" as const,
+        settle: () => setMark(db, null),
         ...over,
       };
     },

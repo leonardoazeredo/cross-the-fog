@@ -1,7 +1,12 @@
 import { expect, it, vi } from "vitest";
-import { HistoryKeyLostError, HistoryOpenFailedError } from "../../../src/db/openHistory.js";
+import {
+  type HistoryDatabase,
+  HistoryKeyLostError,
+  HistoryOpenFailedError,
+} from "../../../src/db/openHistory.js";
 
 let openFails = false;
+let history: HistoryDatabase = { kind: "keyLost" };
 
 // The real module opens SQLCipher through expo; only the open's outcome matters here.
 vi.mock("../../../src/platform/database.js", async () => {
@@ -9,12 +14,15 @@ vi.mock("../../../src/platform/database.js", async () => {
   return {
     createDatabase: async () => {
       if (openFails) throw new Error("disk at /data/user/0 is full");
-      return { kind: "keyLost" };
+      return history;
     },
     historyGate: createGate(),
   };
 });
 
+const { activity } = await import("../history/fixtures.js");
+const { createNodeSqliteDriver } = await import("../../support/nodeSqliteDriver.js");
+const { migrate } = await import("../../../src/db/schema.js");
 const { createHistoryStores } = await import("../../../src/platform/historyStores.js");
 
 it("rejects every store call with HistoryKeyLostError while the key is lost", async () => {
@@ -37,5 +45,21 @@ it("rejects with HistoryOpenFailedError, carrying the failure as its cause, when
     expect(((error as Error).cause as Error).message).toContain("disk");
   } finally {
     openFails = false;
+  }
+});
+
+it("says of a stored walk whether an older history can still take the place of this one", async () => {
+  const db = createNodeSqliteDriver(":memory:");
+  try {
+    await migrate(db);
+    const { activities } = createHistoryStores();
+    history = { kind: "ready", db, provisional: true };
+    expect(await activities.add(activity())).toEqual({ stored: true, provisional: true });
+    // The restore that is running has settled it meanwhile.
+    history.provisional = false;
+    expect(await activities.add(activity())).toEqual({ stored: false, provisional: false });
+  } finally {
+    history = { kind: "keyLost" };
+    await db.close();
   }
 });
