@@ -30,7 +30,7 @@ type Before = Case["before"] & {
   today?: Behaviour;
   /** What its cases may give up besides `LOST_TEXT`. */
   limits?: Limit[];
-  /** It goes the way of another phone, or of a start in `restoreStandIn.test.ts`: only the kills in the ordinary run. */
+  /** It goes the way of another phone, and has only the kills in the ordinary run. */
   likeAnother?: true;
 };
 
@@ -73,7 +73,6 @@ const BEFORE = {
     notOpened: true,
     old: { now: DAMAGED, later: DAMAGED },
     limits: [NOT_OPENED_TWICE],
-    likeAnother: true,
   },
   "a file that never opens, and the history beside it": {
     disk: {
@@ -132,9 +131,11 @@ export function describeRestoresOn(phones: Array<keyof typeof BEFORE>): void {
       ...before
     }: Before = BEFORE[phone];
     const faults = likeAnother && FAULTS === 1 ? 0 : FAULTS;
+    // Every limit takes two faults.
+    const nothing = limits.length > 0 && faults > 1 ? "nothing but what a limit names" : "nothing";
 
     it.each(Object.keys(RESTORED))(
-      `loses nothing, with ${goingWrong(faults)}, when the restored file %s`,
+      `loses ${nothing}, with ${goingWrong(faults)}, when the restored file %s`,
       async (file) => {
         const restored = RESTORED[file]!;
         const later = { old: oldFile?.later ?? FINE, restored: restored.later, today };

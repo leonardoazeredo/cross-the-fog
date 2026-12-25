@@ -1473,6 +1473,7 @@ describe("a start on a phone whose history is only at the replaced name", () => 
       expect(await createDatabase()).not.toHaveProperty("provisional");
     });
 
+    // Not a double of `restoreStandIn.test.ts`, which comes upon this only with two faults, so not in the ordinary run.
     it("is not hidden by a file that cannot be marked: one failed write is made again, and after two nobody gets the file", async () => {
       copyGivesNoAnswer();
       markFails = 1;
@@ -1497,6 +1498,7 @@ describe("a start on a phone whose history is only at the replaced name", () => 
       expect(JSON.stringify(warn.mock.calls)).not.toContain("/data/x");
     });
 
+    // The only test of this: no restore model has a copy that holds nothing and is damaged.
     it("is not deleted when it seems to hold nothing and is damaged", async () => {
       empty.add("old");
       checkFile = async () => "damaged";
