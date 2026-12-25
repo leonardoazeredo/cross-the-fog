@@ -22,7 +22,8 @@ internal class SaveAsRequest {
     }
     try {
       launch()
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
+      // Errors too: Expo rejects the promise for one, and a slot still taken would have it settled again.
       take(done)?.invoke(Result.failure(e))
     }
   }
@@ -31,11 +32,6 @@ internal class SaveAsRequest {
   fun answer(requestCode: Int, ok: Boolean, document: String?) {
     if (requestCode != SAVE_AS_REQUEST) return
     take()?.invoke(Result.success(if (ok) document else null))
-  }
-
-  /** For the module's end: the JavaScript that waits ends with it, so its promise is not settled. */
-  fun drop() {
-    take()
   }
 
   // [only] keeps a launch that throws after its answer from taking the request that came next.

@@ -54,10 +54,7 @@ class PlatformModule : Module() {
     // Nothing is made here: a throw would keep the modules after this one from getting their OnCreate.
     OnCreate { processPhoneLink.register(receiver) }
 
-    OnDestroy {
-      processPhoneLink.unregister(receiver)
-      saveAsRequest.drop()
-    }
+    OnDestroy { processPhoneLink.unregister(receiver) }
 
     AsyncFunction("getDatabaseKeyHex") { keyCall { keys.databaseKey().toHex() } }
 

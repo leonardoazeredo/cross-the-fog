@@ -84,6 +84,19 @@ class SaveAsRequestTest {
   }
 
   @Test
+  fun anErrorFromTheStartIsAnsweredAndFreesTheSlotToo() {
+    val failure = Error("no dialog")
+    val first = Caller()
+    request.start(first) { throw failure }
+    assertSame(failure, first.got.single().exceptionOrNull())
+
+    val second = waitingCaller()
+    answer()
+    assertEquals(1, first.got.size)
+    assertEquals(listOf("content://made-up/1"), documents(second))
+  }
+
+  @Test
   fun aSecondStartIsRefusedAtOnceAndTheFirstStillGetsItsAnswer() {
     val first = waitingCaller()
     val second = Caller()
@@ -118,18 +131,6 @@ class SaveAsRequestTest {
     assertTrue(second.got.isEmpty())
     answer(document = "content://made-up/2")
     assertEquals(listOf("content://made-up/2"), documents(second))
-  }
-
-  @Test
-  fun aDroppedCallerIsNeverSettledAndTheNextOneStarts() {
-    val dropped = waitingCaller()
-    request.drop()
-    answer()
-    val next = waitingCaller()
-    assertTrue(next.got.isEmpty())
-    answer(document = "content://made-up/2")
-    assertTrue(dropped.got.isEmpty())
-    assertEquals(listOf("content://made-up/2"), documents(next))
   }
 
   // 1 is the web view's file chooser; 4137, 5394 and 8524 are expo-document-picker's, expo-file-system's and
