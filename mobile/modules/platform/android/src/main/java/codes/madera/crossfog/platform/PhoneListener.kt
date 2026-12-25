@@ -35,7 +35,8 @@ internal typealias NewPhoneSession = (ByteStream, Identity, PinStore, PhoneRoute
  *   served once a place is free. A ready connection takes none of these places.
  * - **From the moment it is told to close**, by either rule or by [stop], a connection begins no store of a walk and no
  *   offer of a route, whatever had arrived: the pin is read in the handshake only, and an unpair or another pairing may
- *   be why. The watch keeps the walk. A store that is under way finishes and is confirmed.
+ *   be why. The watch keeps the walk. A store that is under way finishes.
+ * - **A new pairing ends a running session at once,** and so does an unpair: that is [stop] with `atOnce`.
  *
  * One daemon thread accepts. Everything about one connection, the load of the key too, happens on that connection's own
  * threads, so a slow Keystore or a slow host holds up the accepting only while every stranger's place is taken.
@@ -100,17 +101,18 @@ internal class PhoneListener(
 
   /**
    * Ends the listener and its sessions, and returns without waiting for their end, which [onEnd] tells. A stranger's
-   * socket is closed at once; a ready session still gets its last messages out. Not for the main thread: the close of a
-   * server socket that is in `accept` can block, seen on macOS for ten seconds and more.
+   * socket is closed at once; a ready session closes politely, unless it is to end [atOnce]. A second call with that
+   * ends also what the first one has left to end by itself. Not for the main thread: the close of a server socket
+   * that is in `accept` can block, seen on macOS for ten seconds and more.
    */
-  fun stop() {
-    val (ready, strangers) = lock.withLock {
+  fun stop(atOnce: Boolean = false) {
+    val (polite, others) = lock.withLock {
       stopped = true
       changed.signalAll()
-      connections.onEach { it.told = true }.partition { it.ready }
+      connections.onEach { it.told = true }.partition { it.ready && !atOnce }
     }
-    ready.forEach { it.driver.close() }
-    strangers.forEach(::cut)
+    polite.forEach { it.driver.close() }
+    others.forEach { cut(it, reset = atOnce) }
     // Last, so that nothing it does can keep a session running.
     guarded(server::close)
   }
@@ -182,10 +184,14 @@ internal class PhoneListener(
     }
   }
 
-  /** Ends a stranger. Its driver alone would wait for the end of its stream, and a silent host never gives one. */
-  private fun cut(stranger: Connection) {
-    stranger.driver.close()
-    guarded(stranger.socket::close)
+  /**
+   * Ends a connection with no wait for a polite close. Its driver alone would wait for the end of its stream, and a silent
+   * host never gives one. [reset] is for an end at once: the close is then a TCP reset.
+   */
+  private fun cut(connection: Connection, reset: Boolean = false) {
+    connection.driver.close()
+    if (reset) guarded { connection.socket.setSoLinger(true, 0) }
+    guarded(connection.socket::close)
   }
 
   private fun remove(connection: Connection) {

@@ -17,27 +17,19 @@ class PlatformModule : Module() {
   }
   private val keys by lazy { Keys(context) }
 
-  // Both stores live in noBackupFilesDir for the same reason as the database key: a restored copy
-  // would be undecryptable.
-  private val stagingDir by lazy { File(context.noBackupFilesDir, StoredNames.STAGING_DIR) }
-  private val outboxDir by lazy { File(context.noBackupFilesDir, StoredNames.OUTBOX_DIR) }
-  private val stagingKey by lazy { keys.stagingKey(listOf(stagingDir, outboxDir)) }
-  // One instance per directory for the process, so a transport service writing these directories
-  // shares the module's lock instead of racing it.
-  private val staging by lazy { processStagingStores.forDir(stagingDir, StoreKind.STAGING, { stagingKey }, ::fsyncDirectory) }
-  private val outbox by lazy { processStagingStores.forDir(outboxDir, StoreKind.OUTBOX, { stagingKey }, ::fsyncDirectory) }
+  // The process's, which the listener uses too.
+  private val processLink by lazy { ProcessLink.of(context) }
+  private val stores get() = processLink.stores
 
   // What this module hears of the process's one PhoneLink, while it is the newest. An event sent with no
-  // page is lost. The stores make good activityStaged when the app's JS starts and linkStatus at each page load, but
-  // nothing repeats routeSaved or routeSetAside.
+  // page is lost, and the watch can come before the page. The stores make good activityStaged when the app's JS
+  // starts and linkStatus at each page load, but nothing repeats routeSaved or routeSetAside.
   private val receiver: LinkEmit = { name, payload -> sendEvent(name, payload) }
 
   // A getter, so it is made inside the call that uses it. Every one that does makes it in `coded`, so a
   // failure to make it is answered like any other staging failure.
   private val link: PhoneLink
-    get() = processPhoneLink.link { emit ->
-      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, keystoreLinkIdentity, log, emit = emit)
-    }
+    get() = processLink.link()
 
   private val saveAs by lazy { SaveAs(context.contentResolver, context.cacheDir) }
   private lateinit var createLauncher: AppContextActivityResultLauncher<CreateInput, Uri?>
@@ -116,7 +108,7 @@ class PlatformModule : Module() {
 
     AsyncFunction("keyPresence") { keyCall { keys.keyPresence().wire } }
 
-    // Nothing looks for the watch yet, so nothing is ever reachable; "paired" needs a pin and the identity key it was made for.
+    // "Reachable" is always false: whether a session runs is not looked at. "Paired" needs a pin and the identity key it was made for.
     AsyncFunction("status") { statusCall(log) { link.state } }
 
     // The scanned text holds the pairing code and is never logged or echoed.
@@ -127,30 +119,25 @@ class PlatformModule : Module() {
 
     AsyncFunction("unpair") { coded(log) { link.state.unpair() } }
 
-    AsyncFunction("pendingActivities") { pendingActivitiesCall(log, stagingDir) { staging } }
+    AsyncFunction("pendingActivities") { pendingActivitiesCall(log, stores.stagingDir) { stores.staging } }
 
     // Counted on its own because an unreadable item is neither listed nor deleted, so without the
     // count the page would never learn it exists.
-    AsyncFunction("unreadableActivities") { unreadableActivitiesCall(log, stagingDir) { staging } }
+    AsyncFunction("unreadableActivities") { unreadableActivitiesCall(log, stores.stagingDir) { stores.staging } }
 
     // Removes the outbox routes that cannot be opened (sealed before a lost staging alias, say) or that cannot be
     // read or looked up now, and returns how many it removed, so the page can tell the user to send them again.
-    AsyncFunction("discardUnreadableRoutes") { discardUnreadableRoutesCall(log) { outbox } }
+    AsyncFunction("discardUnreadableRoutes") { discardUnreadableRoutesCall(log) { stores.outbox } }
 
     AsyncFunction("readActivity") { id: String ->
-      val bytes = coded(log) { staging.read(id) }
+      val bytes = coded(log) { stores.staging.read(id) }
         ?: throw CodedException(NOT_FOUND, "no staged activity with that id", null)
       String(bytes, Charsets.UTF_8)
     }
 
-    AsyncFunction("release") { id: String -> coded(log) { staging.release(id) } }
+    AsyncFunction("release") { id: String -> coded(log) { stores.staging.release(id) } }
 
-    AsyncFunction("queueRoute") { routeJson: String ->
-      coded(log) {
-        val bytes = routeJson.toByteArray(Charsets.UTF_8)
-        link.routes.queue(Frames.parseRouteOffer(bytes).routeId, bytes)
-      }
-    }
+    AsyncFunction("queueRoute") { routeJson: String -> queueRouteCall(log, { link }, processLink.listening, routeJson) }
 
     View(QrScanView::class) {
       Events("onScanned", "onOtherQr", "onCameraFailed")
@@ -183,8 +170,7 @@ class PlatformModule : Module() {
   internal companion object {
     private const val TAG = "Platform"
 
-    // Here and not in the instance: the process's PhoneLink keeps it, and must not keep a module alive.
-    val log: (String) -> Unit = { Log.w(TAG, it) }
+    val log = ProcessLink.log
   }
 }
 

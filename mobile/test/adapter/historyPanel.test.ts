@@ -144,6 +144,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Word for word as the owner approved it.
+const HINT =
+  "Walks and routes move while this app and the watch app are both open, on the same Wi-Fi.";
+
 describe("the pairing row", () => {
   const row = () => {
     const shown = $("pairRow").style.display !== "none";
@@ -173,6 +177,23 @@ describe("the pairing row", () => {
     expect(row()).toEqual(["Your watch is paired.", "Pair again"]);
     linkStatus({ paired: false, reachable: false });
     expect(row()).toEqual(["No watch is paired.", "Pair watch"]);
+  });
+
+  it("says under a paired watch when walks and routes move, and nowhere else", () => {
+    const hint = () => $("pairHint").textContent;
+    linkStatus({ paired: false, reachable: false });
+    expect(hint()).toBe("");
+    linkStatus({ paired: true, reachable: false });
+    expect(hint()).toBe(HINT);
+    expect($("pairRow").nextElementSibling).toBe($("pairHint"));
+    panel.setActivities([summary(A, "2026-03-01T10:00:00Z")]);
+    click(cards()[0] ?? null);
+    expect(hint()).toBe("");
+    click(document.querySelector(".histBack"));
+    expect(hint()).toBe(HINT);
+    delete window.crossfog;
+    panel.refresh();
+    expect(hint()).toBe("");
   });
 
   it("leaves the chip beside Send as it was", () => {
@@ -562,6 +583,27 @@ describe("Send to watch", () => {
     expect(msg.route.id).toBe(route.routeRecord()?.id);
     expect(msg.route).not.toHaveProperty("travelMode");
     expect(parseWebToNative(encode(msg))).toEqual(msg);
+  });
+
+  it("says under a route that waits when it moves, and no longer once it is on the watch or edited", () => {
+    const hint = () => $("sendHint").textContent;
+    route.setFixedRoute(PINS(), COORDS, STATS);
+    send.update();
+    expect(hint()).toBe("");
+    click(sendBtn());
+    const { route: record } = sent[0] as Extract<WebToNative, { type: "sendRoute" }>;
+    const status = (state: string) =>
+      send.routeStatus({ routeId: record.id, state, revision: record.revision });
+    status("waiting");
+    expect(chip()).toBe("Queued for the watch");
+    expect(hint()).toBe(HINT);
+    expect(sendBtn().parentElement?.nextElementSibling).toBe($("sendHint"));
+    status("onWatch");
+    expect(hint()).toBe("");
+    status("waiting");
+    route.clear();
+    send.update();
+    expect(hint()).toBe("");
   });
 
   it("sends the SHA-256 of the GPX as the route's revision, as the phone and link/ compute it", () => {

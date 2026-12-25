@@ -90,31 +90,29 @@ class OpenServerSocketTest {
   @Test
   fun withTheAppsOwnPartsItListensAndStops() {
     val ports = CopyOnWriteArrayList<Int>()
-    val stores = WatchStores()
-    stores.walks += ActivityOffer(WALK, null, "1", "<gpx/>")
+    val watch = WatchStores()
+    watch.walks += ActivityOffer(WALK, null, "1", "<gpx/>")
     val logged = CopyOnWriteArrayList<String>()
-    val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
-    val link = PhoneLink(
-      staging = StagingStore(File(tmp.root, "staging"), key, StoreKind.STAGING, {}),
-      outbox = StagingStore(File(tmp.root, "outbox"), key, StoreKind.OUTBOX, {}),
-      linkDir = File(tmp.root, "link"),
-      syncDir = {},
-      identity = noIdentity(),
-      log = {},
-      emit = { _, _ -> },
-    )
-    link.pins.put(PairingKeys.watch.spkiHash())
+    val here = object : WifiPlace {
+      override val address = LOOPBACK as Inet4Address
+
+      override fun announce(port: Int, onFailed: () -> Unit) = AutoCloseable {}.also { ports += port }
+    }
+    val watchWifi: WatchWifi = { tell -> AutoCloseable {}.also { tell(here) } }
+    val stores = LinkStores({ tmp.root }, { SecretKeySpec(ByteArray(32) { 7 }, "AES") }, StagingStores(), syncDir = {})
+    lateinit var link: PhoneLink
     val clock: Clock = TestClock()
-    val listening = PhoneListening({ link }, { PairingKeys.phone }, { _, port, _ -> ports += port; AutoCloseable {} }, clock, logged::add)
-    listening.addressIs(LOOPBACK as Inet4Address)
+    val listening = PhoneListening({ link }, { PairingKeys.phone }, watchWifi, clock, logged::add)
+    link = phoneLinkFor(stores, noIdentity(), listening, {}) { _, _ -> }
+    link.pins.put(PairingKeys.watch.spkiHash())
     listening.cameToFront()
     val worker = try {
       eventually("the announcement") { ports.size == 1 }
       assertEquals("the address it was given and no other", LOOPBACK, listening.server!!.inetAddress)
       // Another program on this machine may have the port.
       assertTrue("the port both apps know", ports.single() == PhoneService.PORT || "listening: port taken" in logged)
-      WatchEnd(connect(ports.single()), stores).use {
-        eventually("the confirmed walk") { stores.walks.isEmpty() }
+      WatchEnd(connect(ports.single()), watch).use {
+        eventually("the confirmed walk") { watch.walks.isEmpty() }
         it.hangUp()
       }
       assertTrue("the walk is stored", File(tmp.root, "staging/$WALK.bin").exists())

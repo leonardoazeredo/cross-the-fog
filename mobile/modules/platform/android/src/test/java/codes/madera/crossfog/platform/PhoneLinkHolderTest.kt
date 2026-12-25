@@ -34,7 +34,7 @@ class PhoneLinkHolderTest {
   }
 
   private fun make(emit: LinkEmit) =
-    PhoneLink(staging, outbox, File(tmp.root, "link"), {}, noIdentity(), {}, emit = emit)
+    PhoneLink(staging, outbox, File(tmp.root, "link"), {}, noIdentity(), {}, onPairing = {}, onUnpair = {}, emit = emit)
 
   private class Receiver : LinkEmit {
     val names = mutableListOf<String>()

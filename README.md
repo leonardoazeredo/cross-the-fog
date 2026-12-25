@@ -90,6 +90,11 @@ visits with [GoatCounter](https://www.goatcounter.com/), a privacy-friendly, coo
 While the watch's pairing screen is open, the watch listens on your Wi-Fi for your phone, at most
 five minutes per code. Nothing goes through a server.
 
+After you pair a watch, the phone app listens for it whenever the app is open on the screen and the
+phone is on Wi-Fi, also on a Wi-Fi that is not yours. Other devices on that Wi-Fi can then see that
+this app is open and the phone's address there, and could recognise the phone again on another
+Wi-Fi. Walks and routes go only between the phone and your paired watch.
+
 ## Use it
 
 Open **<https://szalapak.github.io/defog/>** in your browser and click

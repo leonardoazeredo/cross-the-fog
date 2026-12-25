@@ -219,6 +219,8 @@ internal class ListenerEnd(
     syncDir = { File(it, StoredNames.LINK_LEDGER_FILE).takeIf(File::isFile)?.let { f -> ledgerTexts += f.readText() } },
     identity = noIdentity(),
     log = { logged += it },
+    onPairing = {},
+    onUnpair = {},
   ) { name, payload ->
     notUnderLock("emit")
     onEmit()
@@ -390,12 +392,16 @@ internal class WatchStores : WatchRouteStore, ActivityOutbox {
   }
 }
 
-/** The watch's end of one connection, for real. After [vanishAt] bytes it reads nothing more and leaves its socket open. */
+/**
+ * The watch's end of one connection, for real. After [vanishAt] bytes it reads nothing more, and after [stallAt] bytes it
+ * sends nothing more, until [goOn]; its socket stays open.
+ */
 internal class WatchEnd(
   private val socket: Socket,
   stores: WatchStores = WatchStores(),
   identity: Identity = PairingKeys.watch,
   vanishAt: Long = Long.MAX_VALUE,
+  stallAt: Long = Long.MAX_VALUE,
 ) : AutoCloseable {
   val vanished = CountDownLatch(1)
   private val ended = CountDownLatch(1)
@@ -412,9 +418,21 @@ internal class WatchEnd(
       return super.read(b, off, len).also { seen += it }
     }
   }
+  private val output = object : FilterOutputStream(socket.getOutputStream()) {
+    private var sent = 0L
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+      if (sent >= stallAt) {
+        vanished.countDown()
+        released.await()
+      }
+      out.write(b, off, len)
+      sent += len
+    }
+  }
   private val clock = TestClock()
   private val driver = SessionDriver(
-    input, socket.getOutputStream(), socket::shutdownOutput, socket::close, clock, PATIENT.session, {}, ended::countDown,
+    input, output, socket::shutdownOutput, socket::close, clock, PATIENT.session, {}, ended::countDown,
   ) { raw ->
     val pins = PhoneLinkStandIn(PairingKeys.phone.spkiHash())
     Sessions.normalWatch(raw, identity, pins, stores, stores, clock, PATIENT.session, object : LinkEvents {
@@ -429,8 +447,24 @@ internal class WatchEnd(
   /** Ends the session from the watch's side. */
   fun hangUp() = driver.close()
 
+  fun goOn() = released.countDown()
+
   fun reason(): CloseReason {
     ended.within("the end of the watch's driver")
+    return closed.single()
+  }
+
+  /**
+   * [reason], for a watch whose phone is gone. Its kernel may have told it nothing of that: on macOS a reset that meets a
+   * write can get lost. Then it is the watch's own limit for silence that ends it, once it has read all that had arrived.
+   */
+  fun reasonWithThePhoneGone(): CloseReason {
+    eventually("the watch to have read all") { runCatching { socket.getInputStream().available() == 0 }.getOrDefault(true) }
+    eventually("the end of the watch's driver") {
+      clock.ahead += PATIENT.session.silenceTimeoutMs
+      driver.wake()
+      ended.count == 0L
+    }
     return closed.single()
   }
 

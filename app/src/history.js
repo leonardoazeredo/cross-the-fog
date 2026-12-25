@@ -15,6 +15,8 @@
     offline: "This page is not running in the app, so the track cannot be loaded."
   };
   const DELETE_OFFLINE = "This page is not running in the app, so nothing was deleted.";
+  // Under "Your watch is paired." and "Queued for the watch": without it nothing says why a walk or a route does not move.
+  const LINK_HINT = "Walks and routes move while this app and the watch app are both open, on the same Wi-Fi.";
 
   // ----- formatting (pure) -------------------------------------------------------
   function formatDuration(seconds) {
@@ -74,6 +76,7 @@
     const listEl = root.querySelector("#historyList"), detailEl = root.querySelector("#historyDetail"), emptyEl = root.querySelector("#historyEmpty");
     const unreadableEl = root.querySelector("#historyUnreadable"), stateEl = root.querySelector("#historyState"), stuckEl = root.querySelector("#historyStuck");
     const pairRow = root.querySelector("#pairRow"), pairStatus = root.querySelector("#pairStatus"), pairBtn = root.querySelector("#pairBtn");
+    const pairHint = root.querySelector("#pairHint");
     const units = () => (opts.getUnits ? opts.getUnits() : "metric");
     let items = [];
     let unreadable = 0;
@@ -202,7 +205,9 @@
       listEl.style.display = inDetail ? "none" : "";
       detailEl.style.display = inDetail ? "" : "none";
       emptyEl.style.display = !inDetail && items.length === 0 && state === "ready" ? "" : "none";
-      pairRow.style.display = !inDetail && opts.canPair() ? "" : "none";
+      const showPairing = !inDetail && opts.canPair();
+      pairRow.style.display = showPairing ? "" : "none";
+      pairHint.textContent = showPairing && paired ? LINK_HINT : "";
       pairStatus.textContent = paired === null ? "" : paired ? "Your watch is paired." : "No watch is paired.";
       pairBtn.textContent = paired ? "Pair again" : "Pair watch";
       if (stateEl) renderState(inDetail);
@@ -288,7 +293,7 @@
   // ----- Send to watch -------------------------------------------------------------
   const STATUS_TEXT = { waiting: "Queued for the watch", onWatch: "On the watch", failed: "Could not send" };
 
-  // opts: { button, chip, getRecord() -> RouteRecord | null, hasRoute() -> boolean, revision() -> number,
+  // opts: { button, chip, hint, getRecord() -> RouteRecord | null, hasRoute() -> boolean, revision() -> number,
   //         contentHash(gpx) -> string, send(record), canSend() }
   // hasRoute is the cheap "is there something to send" (getRecord builds the whole GPX); revision moves
   // whenever the route may have changed. The chip speaks for the route as it was when sent: an edit or a
@@ -299,7 +304,7 @@
   // cannot say "On the watch" for v2. A status with no revision (a build from before revisions) is matched
   // by route id alone, as it was.
   function createSendControl(opts) {
-    const btn = opts.button, chip = opts.chip;
+    const btn = opts.button, chip = opts.chip, hint = opts.hint;
     let sent = null; // { id, revision, hash } of the record last sent: the route's change counter and the hash of its GPX
     let state = null; // waiting | onWatch | failed, for `sent`
     let why = null; // the phone's own words for a failure, when it sent any
@@ -322,6 +327,7 @@
       // A route's own status outranks the line about routes lost earlier, which outranks "Not paired":
       // the user has to send those routes again whether or not the watch is paired.
       chip.textContent = state ? (state === "failed" && why) || STATUS_TEXT[state] : unsent > 0 ? unsentText(unsent) : paired === false ? "Not paired" : "";
+      hint.textContent = state === "waiting" ? LINK_HINT : "";
     }
     function unsentText(n) {
       return n === 1 ? "A route could not be sent. Send it again." : n + " routes could not be sent. Send them again.";
@@ -393,7 +399,7 @@
     // The pairing row shows only with a phone, which is there once the page has loaded.
     global.addEventListener("load", () => panel.refresh());
     const send = createSendControl({
-      button: doc.getElementById("sendWatch"), chip: doc.getElementById("sendStatus"),
+      button: doc.getElementById("sendWatch"), chip: doc.getElementById("sendStatus"), hint: doc.getElementById("sendHint"),
       getRecord: opts.getRecord, hasRoute: opts.hasRoute, revision: opts.revision,
       contentHash: (gpx) => global.Sha256.hex(gpx),
       canSend: () => phone() != null,

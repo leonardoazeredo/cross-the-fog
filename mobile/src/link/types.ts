@@ -85,11 +85,14 @@ export interface WatchLink {
   cancelPair(): Promise<void>;
   /**
    * Forgets the paired watch and ends a pairing that runs; a link that is not paired stays so. One that fails rejects, and
-   * `linkStatus` then says what is still stored, or nothing comes when the phone cannot read that.
+   * `linkStatus` then says what is still stored, or nothing comes when the phone cannot read that or cannot open the link.
    */
   unpair(): Promise<void>;
   status(): Promise<LinkStatus>;
-  /** Persists the route on the phone, across the app closing, until the watch confirms it with `routeSaved`. Nothing delivers it yet. */
+  /**
+   * Persists the route on the phone, across the app closing, until the watch confirms it with `routeSaved`. It goes out
+   * when the watch next connects, or at once in a session that is open.
+   */
   queueRoute(route: RouteRecord): Promise<void>;
   pendingActivities(): Promise<PendingActivity[]>;
   /**

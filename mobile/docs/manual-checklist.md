@@ -58,7 +58,7 @@ _A2–A6 were checked on Android._
 
 | # | Step | Result |
 |---|------|--------|
-| B1 | **Permissions:** `check-apk.sh` prints `OK permissions: android.permission.CAMERA android.permission.INTERNET` and `OK camera features not required: android.hardware.camera android.hardware.camera.autofocus`; it fails on any other name | ✓ |
+| B1 | **Permissions:** `check-apk.sh` prints `OK permissions: android.permission.ACCESS_NETWORK_STATE android.permission.CAMERA android.permission.CHANGE_WIFI_MULTICAST_STATE android.permission.INTERNET` and `OK camera features not required: android.hardware.camera android.hardware.camera.autofocus`; it fails on any other name | not run yet with the two names for listening on Wi-Fi |
 | B2 | **Target SDK:** `check-apk.sh` prints `OK targetSdk` (36) | ✓ |
 | B3 | **Zip alignment:** `check-apk.sh` prints `OK zipalign` | ✓ |
 | B4 | **16 KB ELF pages:** `check-apk.sh` prints `OK 16k-elf` (a static check of the APK, so it needs no device) | ✓ |

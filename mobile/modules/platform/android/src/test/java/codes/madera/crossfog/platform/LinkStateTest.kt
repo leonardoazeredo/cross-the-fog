@@ -112,6 +112,32 @@ class LinkStateTest {
     assertTrue(pins.pin != null)
   }
 
+  /** The listener's own look can come before the clear, and nothing else would tell it that its watch is gone. */
+  @Test
+  fun aPinThatAnAnnouncementClearsIsToldToTheListenerAfterTheClear() {
+    val pins = Pins(hash)
+    val pinWhenTold = mutableListOf<Boolean>()
+    val state = LinkState(pins, identityPresent = { false }, onPairing = { pinWhenTold += pins.pin != null })
+    assertEquals(false, state.announce()?.paired)
+    assertEquals(listOf(true, false), pinWhenTold)
+  }
+
+  /** A sync that fails once the file is gone: nothing else would tell the listener that its watch is gone. */
+  @Test
+  fun aPinThatAStatusClearsWithAThrowIsToldToTheListenerToo() {
+    val pins = Pins(hash)
+    val throwsAfterTheClear = object : PinStore by pins {
+      override fun clearIfStale(keyIsGone: () -> Boolean): Boolean {
+        pins.clearIfStale(keyIsGone)
+        throw java.io.IOException("cannot sync the folder")
+      }
+    }
+    val pinWhenTold = mutableListOf<Boolean>()
+    val state = LinkState(throwsAfterTheClear, identityPresent = { false }, onPairing = { pinWhenTold += pins.pin != null })
+    assertFalse(state.status().paired)
+    assertEquals(listOf(false), pinWhenTold)
+  }
+
   /** The second look finds nothing to correct, so the first word stays the last. */
   @Test
   fun aStatusThatCannotBeReadAgainStaysAsItWasSaid() {
@@ -189,11 +215,18 @@ class LinkStateTest {
   }
 
   @Test
-  fun aLookFindsNoPairingWithoutAPinOrWithoutItsKeyAndClearsNothing() {
+  fun aLookFindsNoPairingWithoutAPin() {
+    assertEquals(PairedLook.NotPaired, LinkState(Pins()).look())
+    assertEquals("whatever the key", PairedLook.NotPaired, LinkState(Pins(), identityPresent = { false }).look())
+  }
+
+  /** [LinkState.status] reads the same as "not paired", and clears the pin once it has asked twice. */
+  @Test
+  fun aLookAtAPinWithoutItsKeyCannotTellAndClearsNothing() {
     val seen = mutableListOf<Boolean>()
     val pins = Pins(hash)
-    assertEquals(PairedLook.NotPaired, LinkState(Pins()).look())
-    assertEquals(PairedLook.NotPaired, LinkState(pins, identityPresent = { false }, onChange = { seen += it.paired }).look())
+    val look = LinkState(pins, identityPresent = { false }, onChange = { seen += it.paired }).look() as PairedLook.CannotTell
+    assertTrue(look.why is java.security.UnrecoverableKeyException)
     assertTrue(pins.pin != null)
     assertTrue(seen.isEmpty())
   }
@@ -203,11 +236,9 @@ class LinkStateTest {
     val pins = Pins(hash)
     val unread = LinkState(cannotBeRead()).look() as PairedLook.CannotTell
     assertTrue(unread.why is java.io.IOException)
-    assertNull(unread.pin)
     for (why in listOf(java.security.KeyStoreException("busy"), OutOfMemoryError("no memory"))) {
       val busy = LinkState(pins, identityPresent = { throw why }).look() as PairedLook.CannotTell
       assertSame(why, busy.why)
-      assertArrayEquals("the pin was read by then", hash, busy.pin)
     }
     assertTrue(pins.pin != null)
   }

@@ -43,7 +43,10 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
   /** Each opening that was asked for. */
   val opens = CopyOnWriteArrayList<Pair<Inet4Address, Int>>()
   val servers = CopyOnWriteArrayList<Server>()
+  val accepted = CopyOnWriteArrayList<Accepted>()
   val announcements = CopyOnWriteArrayList<Announcement>()
+  val watchings = CopyOnWriteArrayList<Watching>()
+  @Volatile private var place: Place? = null
   val workers = CopyOnWriteArrayList<Thread>()
   private val faults = CopyOnWriteArrayList<String>()
   private val held = CopyOnWriteArrayList<CountDownLatch>()
@@ -60,6 +63,10 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
   @Volatile var onWithdraw: () -> Unit = {}
   @Volatile var onCloseServer: () -> Unit = {}
 
+  /** By default a watching says where the phone is before its start has returned, the earliest it can. */
+  @Volatile var onWatch: (Watching) -> Unit = { it.tell() }
+  @Volatile var onWatchingEnds: () -> Unit = {}
+
   /** On the accept thread, as its last accept throws. */
   @Volatile var onLastAccept: () -> Unit = {}
   @Volatile var onWorker: () -> Unit = {}
@@ -70,6 +77,9 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
 
   /** On the session's thread, once a walk is stored. */
   @Volatile var onEmit: () -> Unit = {}
+
+  /** Once a file of the link or of its stores is in its place. A throw is a write that failed after that. */
+  @Volatile var onSync: () -> Unit = {}
 
   /** The threads that have asked the hand clock. */
   val askedTheClock: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -84,6 +94,16 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
     override fun childValue(parentValue: Unit) = onNewThread()
   }
 
+  class Accepted : LoopbackSocket() {
+    /** Whether its first close was a TCP reset. */
+    @Volatile var wasReset = false
+
+    override fun close() {
+      if (!isClosed) wasReset = soLinger == 0
+      super.close()
+    }
+  }
+
   inner class Server : LoopbackServer() {
     /** Its close has returned; `isClosed` is true before that. */
     @Volatile var isGone = false
@@ -92,7 +112,10 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
       notUnderLock("accept")
       if (!isGone) othersMustBeGone(this, "accepts")
       try {
-        return super.accept()
+        return Accepted().also {
+          implAccept(it)
+          accepted += it
+        }
       } catch (e: IOException) {
         onLastAccept()
         throw e
@@ -110,6 +133,30 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
 
     /** As if something else had closed it: whoever listens on it has not. */
     fun breakDown() = super.close()
+  }
+
+  /** The phone on one network. */
+  private inner class Place(override val address: Inet4Address) : WifiPlace {
+    override fun announce(port: Int, onFailed: () -> Unit): AutoCloseable {
+      notUnderLock("announce")
+      onAnnounce()
+      return Announcement(address, port, onFailed).also { announcements += it }
+    }
+  }
+
+  /** One watching of Wi-Fi. */
+  inner class Watching(private val teller: (WifiPlace?) -> Unit) : AutoCloseable {
+    @Volatile var isOpen = true
+
+    /** Says where the phone is, also after the end: Android's thread can be on its way then. */
+    fun tell() = teller(place)
+
+    override fun close() {
+      notUnderLock("end the watching")
+      if (open().isNotEmpty()) faults += "the watching ended before the listener"
+      isOpen = false
+      onWatchingEnds()
+    }
   }
 
   inner class Announcement(val address: Inet4Address, val port: Int, val onFailed: () -> Unit) : AutoCloseable {
@@ -139,19 +186,14 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
   }
 
   private val sealKey = SecretKeySpec(ByteArray(32) { 7 }, "AES")
-  val link = PhoneLink(
-    staging = StagingStore(File(dir, "staging"), sealKey, StoreKind.STAGING, {}),
-    outbox = StagingStore(File(dir, "outbox"), sealKey, StoreKind.OUTBOX, {}),
-    linkDir = File(dir, "link"),
-    syncDir = {},
-    identity = identity,
-    log = { logged += it },
-    onPairing = { listening.pairingMayHaveChanged() },
-    onUnpair = { listening.unpairAsked() },
-  ) { name, payload ->
-    notUnderLock("emit")
-    if (name == "activityStaged") onEmit()
-    emitted += name to (payload["routeId"] ?: payload["activityId"]) as String?
+
+  /** Built as the app builds it, so that what the link has to tell the listener is held here too. */
+  val link: PhoneLink by lazy {
+    phoneLinkFor(LinkStores({ dir }, { sealKey }, StagingStores(), syncDir = { onSync() }), identity, listening, { logged += it }) { name, payload ->
+      notUnderLock("emit")
+      if (name == "activityStaged") onEmit()
+      emitted += name to (payload["routeId"] ?: payload["activityId"]) as String?
+    }
   }
 
   val listening: PhoneListening = PhoneListening(
@@ -161,10 +203,13 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
       link
     },
     loadIdentity = ::key,
-    announce = { address, port, onFailed ->
-      notUnderLock("announce")
-      onAnnounce()
-      Announcement(address, port, onFailed).also { announcements += it }
+    watchWifi = { tell ->
+      notUnderLock("watch Wi-Fi")
+      if (watchings.any { it.isOpen }) faults += "two watchings at once"
+      Watching(tell).also {
+        onWatch(it)
+        watchings += it
+      }
     },
     clock = clock,
     log = {
@@ -212,10 +257,22 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
     link.state.announce()
   }
 
+  /** The phone's address on Wi-Fi, null for none. The same one again is still the same network. */
+  fun addressIs(address: Inet4Address?) {
+    if (address != place?.address) place = address?.let(::Place)
+    watchings.lastOrNull { it.isOpen }?.tell()
+  }
+
+  /** The phone is on another network, where it has the same address, and [teller] says so. */
+  fun sameAddressElsewhere(teller: Watching = watchings.last { it.isOpen }) {
+    place = Place(place!!.address)
+    teller.tell()
+  }
+
   /** All that it takes, and waits until it listens. */
   fun listen() = apply {
     pair()
-    listening.addressIs(HOME)
+    addressIs(HOME)
     listening.cameToFront()
     settle()
     assertEquals("listeners", 1, open().size)
@@ -250,21 +307,35 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
     return go
   }
 
-  fun watch(stores: WatchStores = WatchStores(), identity: Identity = PairingKeys.watch): WatchEnd {
+  fun watch(
+    stores: WatchStores = WatchStores(),
+    identity: Identity = PairingKeys.watch,
+    vanishAt: Long = Long.MAX_VALUE,
+    stallAt: Long = Long.MAX_VALUE,
+  ): WatchEnd {
     val socket = LoopbackSocket().apply { connect(InetSocketAddress(LOOPBACK, open().single().localPort), 0) }
-    return WatchEnd(socket, stores, identity).also(opened::add)
+    return WatchEnd(socket, stores, identity, vanishAt, stallAt).also(opened::add)
   }
 
-  /** A watch in a session that has carried a walk, so it is ready on both ends. */
+  /** A watch in a session that has carried a walk, so it is ready on both ends and waits for no answer. */
   fun servedWatch(walk: String, stores: WatchStores = WatchStores(), identity: Identity = PairingKeys.watch): WatchEnd {
     stores.walks += ActivityOffer(walk, null, "1", "<gpx/>")
-    return watch(stores, identity).also { event("activityStaged", walk) }
+    return watch(stores, identity).also {
+      event("activityStaged", walk)
+      eventually("the walk confirmed") { stores.walks.none { it.activityId == walk } }
+    }
   }
 
   fun event(name: String, id: String) = eventually("$name of an item") { (name to id) in emitted }
 
-  fun queue(id: String) =
-    link.routes.queue(id, """{"routeId":"$id","name":"Route","createdAt":"2026-11-16T10:00:00Z","gpx":"<gpx/>"}""".toByteArray())
+  fun queue(id: String, gpx: String = "<gpx/>") =
+    link.routes.queue(id, """{"routeId":"$id","name":"Route","createdAt":"2026-11-16T10:00:00Z","gpx":"$gpx"}""".toByteArray())
+
+  /** Whether the route waits in the queue's folder. */
+  fun isQueued(id: String) = File(dir, "outbox/$id.bin").exists()
+
+  /** All that the store of walks has in its folder, a file that is half written too. */
+  fun staged() = File(dir, "staging").list().orEmpty().toList()
 
   override fun close() {
     // A test that failed must not leave a hook waiting.
@@ -277,6 +348,7 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
     assertEquals("faults", emptyList<String>(), faults.toList())
     assertEquals("open server sockets", 0, open().size)
     assertEquals("announcements left", 0, announcements.count { it.isOut })
+    assertEquals("watchings of Wi-Fi left", 0, watchings.count { it.isOpen })
     // Whatever else let the test pass, a hook that ran out of its time was not held as long as the test says.
     assertEquals("hooks that were let go by the time limit", 0, logged.count { "AssertionError" in it })
     assertClassesOnly("listening|listener", logged, LISTENING_LINES + CLOSED_LINES + "link session: ended with something unsent")

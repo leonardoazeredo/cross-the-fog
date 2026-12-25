@@ -9,6 +9,9 @@ const SCRIPT = new URL("../../scripts/check-apk.sh", import.meta.url).pathname;
 const APP = "codes.madera.crossfog";
 const INTERNET = "android.permission.INTERNET";
 const CAMERA = "android.permission.CAMERA";
+const NETWORK_STATE = "android.permission.ACCESS_NETWORK_STATE";
+const MULTICAST = "android.permission.CHANGE_WIFI_MULTICAST_STATE";
+const WANTED = [NETWORK_STATE, CAMERA, MULTICAST, INTERNET];
 const OWN = `${APP}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`;
 const NOT_REQUIRED = ["android.hardware.camera", "android.hardware.camera.autofocus"].map(
   (f) => `  uses-feature-not-required: name='${f}'`,
@@ -79,18 +82,18 @@ function check(
 
 const uses = (...names: string[]) => names.map((n) => `uses-permission: name='${n}'`);
 
-it("passes with the network, the camera and androidx.core's own permission, and names them", () => {
-  const { status, out } = check(uses(INTERNET, CAMERA, OWN));
-  expect(out).toContain(`OK permissions: ${CAMERA} ${INTERNET}\n`);
+it("passes with the four wanted ones and androidx.core's own, in any order, and names the four", () => {
+  const { status, out } = check(uses(INTERNET, MULTICAST, CAMERA, NETWORK_STATE, OWN));
+  expect(out).toContain(`OK permissions: ${WANTED.join(" ")}\n`);
   expect(out).toContain(
     "OK camera features not required: android.hardware.camera android.hardware.camera.autofocus\n",
   );
   expect(status).toBe(0);
-  expect(check(uses(INTERNET, CAMERA)).status).toBe(0);
+  expect(check(uses(...WANTED)).status).toBe(0);
 });
 
 it.each([
-  ["another permission of Android", "android.permission.ACCESS_NETWORK_STATE"],
+  ["another permission of Android", "android.permission.ACCESS_WIFI_STATE"],
   ["one whose name goes on after an allowed one", "android.permission.CAMERA_OPEN_CLOSE_LISTENER"],
   ["one from outside Android's own", "com.example.PERMISSION"],
   [
@@ -99,7 +102,7 @@ it.each([
   ],
   ["another one under the app's name", `${APP}.permission.C2D_MESSAGE`],
 ])("fails on %s", (_what, name) => {
-  const { status, out } = check(uses(INTERNET, CAMERA, OWN, name));
+  const { status, out } = check(uses(...WANTED, OWN, name));
   expect(status).toBe(1);
   expect(out).toMatch(/^FAIL permissions/);
   expect(out).toContain(name);
@@ -107,11 +110,11 @@ it.each([
 
 it("fails on one that only newer versions of Android ask for", () => {
   const other = "uses-permission-sdk-23: name='android.permission.RECORD_AUDIO'";
-  expect(check([...uses(INTERNET, CAMERA), other]).status).toBe(1);
+  expect(check([...uses(...WANTED), other]).status).toBe(1);
 });
 
-it.each([INTERNET, CAMERA])("fails without %s", (missing) => {
-  const { status, out } = check(uses(...[INTERNET, CAMERA].filter((n) => n !== missing)));
+it.each(WANTED)("fails without %s", (missing) => {
+  const { status, out } = check(uses(...WANTED.filter((n) => n !== missing)));
   expect(status).toBe(1);
   expect(out).toMatch(/^FAIL permissions/);
 });
@@ -124,13 +127,13 @@ it.each([
     [...NOT_REQUIRED, "  uses-implied-feature: name='android.hardware.camera.any' reason='x'"],
   ],
 ])("fails when %s", (_what, features) => {
-  const { status, out } = check(uses(INTERNET, CAMERA), features);
+  const { status, out } = check(uses(...WANTED), features);
   expect(status).toBe(1);
   expect(out).toContain("FAIL camera features");
 });
 
 it("passes when every segment of every 64-bit library is aligned to 16 KB or more, and counts them", () => {
-  const { status, out } = check(uses(INTERNET, CAMERA), NOT_REQUIRED, {
+  const { status, out } = check(uses(...WANTED), NOT_REQUIRED, {
     ...ALIGNED,
     "lib/x86_64/liba.so": segments("0x10000"),
     // Only 64-bit devices have 16 KB pages.
@@ -141,7 +144,7 @@ it("passes when every segment of every 64-bit library is aligned to 16 KB or mor
 });
 
 it("fails on libraries that are not aligned to 16 KB, and names each", () => {
-  const { status, out } = check(uses(INTERNET, CAMERA), NOT_REQUIRED, {
+  const { status, out } = check(uses(...WANTED), NOT_REQUIRED, {
     ...ALIGNED,
     "lib/arm64-v8a/libb.so": segments("0x4000", "0x1000", "0x4000"),
     "lib/x86_64/libc.so": segments("0x2000"),
@@ -170,7 +173,7 @@ it.each([
     "the libraries could not be unpacked",
   ],
 ])("fails when %s", (_what, libraries, why) => {
-  const { status, out } = check(uses(INTERNET, CAMERA), NOT_REQUIRED, libraries);
+  const { status, out } = check(uses(...WANTED), NOT_REQUIRED, libraries);
   expect(status).toBe(1);
   expect(out).toContain(`FAIL 16k-elf (${why})\n`);
 });

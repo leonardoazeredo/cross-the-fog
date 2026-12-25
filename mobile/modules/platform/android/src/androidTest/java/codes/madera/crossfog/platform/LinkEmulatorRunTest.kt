@@ -89,7 +89,7 @@ class LinkEmulatorRunTest {
     )
     val thrown = CopyOnWriteArrayList<String>()
     val said = CopyOnWriteArrayList<Any?>()
-    val phone = PhoneLink(staging, outbox, File(dir, "link"), ::fsyncDirectory, inKeystore, { thrown += it }) { name, payload ->
+    val phone = PhoneLink(staging, outbox, File(dir, "link"), ::fsyncDirectory, inKeystore, { thrown += it }, {}, {}) { name, payload ->
       if (name == "linkStatus") said += payload["paired"]
     }
 

@@ -2,15 +2,19 @@ package codes.madera.crossfog.platform
 
 import codes.madera.crossfog.link.ActivityOffer
 import codes.madera.crossfog.link.CloseReason
+import codes.madera.crossfog.link.Identity
 import codes.madera.crossfog.link.PhoneService
 import codes.madera.crossfog.link.spkiHash
 import java.io.File
 import java.io.IOException
 import java.net.BindException
 import java.security.KeyStoreException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
@@ -57,6 +61,13 @@ class PhoneListeningTest {
     assertEquals(lines.toList(), phone.said())
   }
 
+  /** The session of the first watch is over on the phone. What the watch hears of a cut is a matter of luck. */
+  private fun assertCut(watch: WatchEnd, phone: ListeningEnd = this.phone) {
+    eventually("the end of the phone's session") { phone.accepted.first().isClosed }
+    val reason = watch.reasonWithThePhoneGone()
+    assertTrue("$reason", reason in listOf(CloseReason.TLS_TRUNCATED, CloseReason.PEER_CLOSED, CloseReason.LOCAL))
+  }
+
   // The three conditions.
 
   @Test
@@ -64,7 +75,7 @@ class PhoneListeningTest {
     val conditions = mapOf<String, ListeningEnd.() -> Unit>(
       "in front" to { listening.cameToFront() },
       "paired" to { pair() },
-      "on Wi-Fi" to { listening.addressIs(HOME) },
+      "on Wi-Fi" to { addressIs(HOME) },
     )
     for (first in conditions.keys) for (second in conditions.keys - first) {
       val order = listOf(first, second) + (conditions.keys - first - second)
@@ -80,17 +91,18 @@ class PhoneListeningTest {
     }
   }
 
+  /** A Keystore that cannot be reached says the same on Android 10 and 11, so this is looked at again like a failure. */
   @Test
-  fun aPinWhoseKeyIsGoneIsNoPairingAndStays() {
+  fun aPinWhoseKeyReadsAsGoneStaysAndIsLookedAtAgainWithNoNewTrigger() {
     phone.hasKey = false
     phone.link.pins.put(PairingKeys.watch.spkiHash())
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     listening.cameToFront()
-    assertSaid("off, not paired")
+    assertSaid("UnrecoverableKeyException")
     assertTrue("only the status clears it", pinFile.exists())
     phone.hasKey = true
-    listening.pairingMayHaveChanged()
-    assertSaid("off, not paired", "on")
+    phone.advance(TEN_SECONDS)
+    assertSaid("UnrecoverableKeyException", "on")
   }
 
   /** Each line is said once, however often it is looked at. */
@@ -99,12 +111,12 @@ class PhoneListeningTest {
     listening.cameToFront()
     assertSaid("off, not paired")
     phone.link.state.announce()
-    listening.addressIs(HOME)
-    listening.addressIs(null)
+    phone.addressIs(HOME)
+    phone.addressIs(null)
     assertSaid("off, not paired")
     phone.pair()
     assertSaid("off, not paired", "off, no Wi-Fi")
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     assertSaid("off, not paired", "off, no Wi-Fi", "on")
     phone.link.state.unpair()
     assertSaid("off, not paired", "off, no Wi-Fi", "on", "off, not paired")
@@ -117,7 +129,7 @@ class PhoneListeningTest {
   @Test
   fun nothingIsDoneOrSaidBeforeTheAppComesToTheFront() {
     phone.pair()
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     listening.left()
     listening.wake()
     assertEquals(0, phone.workers.size)
@@ -187,7 +199,7 @@ class PhoneListeningTest {
   fun aChangeInTheSecondAfterTheAppHasLeftEndsTheListenerAndStartsNone() {
     phone.listen()
     listening.left()
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     assertSaid("on", "off, left")
     assertEquals(listOf(HOME), phone.opens.map { it.first })
     listening.cameToFront()
@@ -201,7 +213,7 @@ class PhoneListeningTest {
   fun aChangedAddressEndsTheListenerAndTheNextOneIsOnTheNewOne() {
     phone.listen()
     val watch = phone.servedWatch(WALK)
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     assertSaid("on", "on")
     assertEquals(listOf(HOME, WORK), phone.opens.map { it.first })
     assertEquals(CloseReason.PEER_CLOSED, watch.reason())
@@ -210,9 +222,19 @@ class PhoneListeningTest {
   }
 
   @Test
+  fun theSameAddressOnAnotherNetworkEndsTheListenerToo() {
+    phone.listen()
+    val watch = phone.servedWatch(WALK)
+    phone.sameAddressElsewhere()
+    assertSaid("on", "on")
+    assertEquals(listOf(HOME, HOME), phone.opens.map { it.first })
+    assertEquals(CloseReason.PEER_CLOSED, watch.reason())
+  }
+
+  @Test
   fun theSameAddressAgainIsNoNews() {
     phone.listen()
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     assertSaid("on")
     assertEquals(1, phone.servers.size)
   }
@@ -220,7 +242,7 @@ class PhoneListeningTest {
   @Test
   fun anAddressThatIsGoneEndsTheListener() {
     phone.listen()
-    listening.addressIs(null)
+    phone.addressIs(null)
     assertSaid("on", "off, no Wi-Fi")
     assertEquals(0, phone.open().size)
   }
@@ -229,11 +251,143 @@ class PhoneListeningTest {
   fun anAddressThatWasGoneBeforeTheWorkerLooksEndsTheListenerAsWell() {
     phone.listen()
     val go = phone.holdALook()
-    listening.addressIs(null)
-    listening.addressIs(HOME)
+    phone.addressIs(null)
+    phone.addressIs(HOME)
     go.countDown()
     assertSaid("on", "on")
     assertEquals(2, phone.servers.size)
+  }
+
+  // The watching of Wi-Fi. ListeningEnd looks that there are never two, and that each ends after the listener.
+
+  @Test
+  fun wiFiIsWatchedOnlyWhileAWatchIsPaired() {
+    phone.addressIs(HOME)
+    listening.cameToFront()
+    assertSaid("off, not paired")
+    assertEquals(0, phone.watchings.size)
+    phone.pair()
+    assertSaid("off, not paired", "on")
+    assertTrue(phone.watchings.single().isOpen)
+    phone.link.state.unpair()
+    assertSaid("off, not paired", "on", "off, not paired")
+    assertFalse(phone.watchings.single().isOpen)
+  }
+
+  @Test
+  fun anAddressThatComesAfterTheStartOfTheWatchingIsListenedOn() {
+    phone.onWatch = {}
+    phone.addressIs(HOME)
+    phone.pair()
+    listening.cameToFront()
+    assertSaid("off, no Wi-Fi")
+    phone.watchings.single().tell()
+    assertSaid("off, no Wi-Fi", "on")
+    assertEquals(1, phone.watchings.size)
+  }
+
+  @Test
+  fun leavingEndsTheWatchingOnceTheSecondIsOverAndNotForAnActivityThatIsMadeAgain() {
+    phone.listen()
+    listening.left()
+    phone.advance(SECOND - 1)
+    phone.settle()
+    listening.cameToFront()
+    phone.settle()
+    assertTrue(phone.watchings.single().isOpen)
+    listening.left()
+    phone.advance(SECOND)
+    phone.settle()
+    assertFalse(phone.watchings.single().isOpen)
+  }
+
+  /** With no listener there is nothing else that keeps the worker, and nobody but it ends the watching. */
+  @Test
+  fun leavingWithNoListenerEndsTheWatchingAndTheWorker() {
+    phone.pair()
+    listening.cameToFront()
+    assertSaid("off, no Wi-Fi")
+    listening.left()
+    phone.settle()
+    assertTrue("within the second", phone.watchings.single().isOpen)
+    phone.advance(SECOND)
+    eventually("the end of the worker") { phone.workers.none { it.isAlive } }
+    assertFalse(phone.watchings.single().isOpen)
+    assertSaid("off, no Wi-Fi", "off, left")
+  }
+
+  /** Both only end the listener, and look alike there. The network of a time away that was too long can be another one. */
+  @Test
+  fun aTimeAwayThatWasTooLongEndsTheWatchingAndAChangedAddressDoesNot() {
+    phone.listen()
+    phone.addressIs(WORK)
+    phone.addressIs(null)
+    phone.addressIs(HOME)
+    phone.settle()
+    assertEquals(1, phone.watchings.size)
+    assertEquals(HOME, phone.opens.last().first)
+    // The app is back before the worker looks, so only the note can tell it.
+    val go = phone.holdALook()
+    phone.onWatch = {}
+    listening.left()
+    phone.advance(SECOND)
+    listening.cameToFront()
+    go.countDown()
+    phone.settle()
+    assertEquals(listOf(false, true), phone.watchings.map { it.isOpen })
+    assertEquals("nothing listens before the new one has said where", 0, phone.open().size)
+    assertEquals("off, no Wi-Fi", phone.said().last())
+    phone.watchings.last().tell()
+    phone.settle()
+    assertEquals("on", phone.said().last())
+  }
+
+  @Test
+  fun whatAWatchingSaysAfterItsEndIsDropped() {
+    phone.listen()
+    val ended = phone.watchings.single()
+    listening.left()
+    phone.advance(SECOND)
+    assertSaid("on", "off, left")
+    phone.onWatch = {}
+    listening.cameToFront()
+    assertSaid("on", "off, left", "off, no Wi-Fi")
+    phone.sameAddressElsewhere(ended)
+    assertSaid("on", "off, left", "off, no Wi-Fi")
+    assertEquals(1, phone.opens.size)
+    phone.watchings.last().tell()
+    assertSaid("on", "off, left", "off, no Wi-Fi", "on")
+    // Nor does it end the listener that runs by now.
+    phone.sameAddressElsewhere(ended)
+    assertSaid("on", "off, left", "off, no Wi-Fi", "on")
+    assertEquals(2, phone.opens.size)
+  }
+
+  @Test
+  fun anUnpairWithALookThatThrowsEndsTheListenerAndNotTheWatching() {
+    phone.listen()
+    phone.onKeyLook = { throw KeyStoreException("busy") }
+    listening.unpairAsked()
+    assertSaid("on", "KeyStoreException")
+    assertEquals(0, phone.open().size)
+    assertTrue(phone.watchings.single().isOpen)
+    phone.onKeyLook = {}
+    phone.advance(TEN_SECONDS)
+    assertSaid("on", "KeyStoreException", "on")
+    assertEquals(1, phone.watchings.size)
+  }
+
+  @Test
+  fun anEndOfTheWatchingThatThrowsHoldsNothingUp() {
+    phone.listen()
+    phone.onWatchingEnds = {
+      phone.onWatchingEnds = {}
+      throw IllegalArgumentException("not registered")
+    }
+    phone.link.state.unpair()
+    assertSaid("on", "IllegalArgumentException", "off, not paired")
+    phone.pair()
+    assertSaid("on", "IllegalArgumentException", "off, not paired", "on")
   }
 
   // The port and the announcement.
@@ -252,7 +406,7 @@ class PhoneListeningTest {
   fun anAddressThatCannotBeBoundIsNoTakenPort() {
     phone.onOpen = { throw BindException("no 192.0.2.7 here") }
     phone.pair()
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     listening.cameToFront()
     assertSaid("BindException")
   }
@@ -264,7 +418,7 @@ class PhoneListeningTest {
     val first = phone.announcements.single()
     assertTrue(first.isOut)
     assertEquals(phone.open().single().localPort, first.port)
-    listening.addressIs(null)
+    phone.addressIs(null)
     phone.settle()
     assertFalse(first.isOut)
   }
@@ -278,7 +432,7 @@ class PhoneListeningTest {
     phone.listen()
     assertSaid("on", "SecurityException", "not announced")
     phone.servedWatch(WALK)
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     phone.settle()
     // The way Android tells it: later and on a thread of its own.
     phone.announcements.single().onFailed()
@@ -293,7 +447,7 @@ class PhoneListeningTest {
   fun theNextStartWaitsForTheOldOnesClose() {
     phone.listen()
     val (closing, go) = phone.holdNext("the close") { phone.onCloseServer = it }
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     closing.within("the close")
     // The worker is in that close, so it is nowhere else; that it closes itself is what the rig checks.
     assertEquals(1, phone.opens.size)
@@ -310,7 +464,7 @@ class PhoneListeningTest {
       phone.onCloseServer = {}
       throw IOException("cannot close 192.0.2.7")
     }
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     phone.settle()
     assertTrue(phone.servers.first().isGone)
     assertTrue("listener: IOException" in phone.logged)
@@ -326,7 +480,7 @@ class PhoneListeningTest {
     old.walks += ActivityOffer(WALK, null, "1", "<gpx/>")
     val first = phone.watch(old)
     storing.within("the walk")
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     phone.settle()
     val stores = WatchStores()
     phone.servedWatch(WALK_B, stores)
@@ -346,7 +500,7 @@ class PhoneListeningTest {
     val watch = phone.servedWatch(WALK)
     phone.link.state.unpair()
     assertSaid("on", "off, not paired")
-    assertEquals(CloseReason.PEER_CLOSED, watch.reason())
+    assertCut(watch)
   }
 
   @Test
@@ -355,7 +509,7 @@ class PhoneListeningTest {
     val old = phone.servedWatch(WALK)
     phone.pair(PairingKeys.other)
     assertSaid("on", "on")
-    assertEquals(CloseReason.PEER_CLOSED, old.reason())
+    assertCut(old)
     phone.servedWatch(WALK_B, identity = PairingKeys.other)
     assertEquals("the old one is not let in again", CloseReason.TLS_REFUSED, phone.watch().reason())
   }
@@ -380,7 +534,7 @@ class PhoneListeningTest {
     phone.pair(PairingKeys.other)
     go.countDown()
     assertSaid("on", "on")
-    assertEquals(CloseReason.PEER_CLOSED, old.reason())
+    assertCut(old)
     phone.servedWatch(WALK_B, identity = PairingKeys.other)
   }
 
@@ -394,8 +548,94 @@ class PhoneListeningTest {
     phone.pair()
     go.countDown()
     assertSaid("on", "on")
-    assertEquals(CloseReason.PEER_CLOSED, old.reason())
+    assertCut(old)
     phone.servedWatch(WALK_B)
+  }
+
+  /** The pin is looked at before the key. */
+  @Test
+  fun aNewPairingEndsTheRunningSessionBeforeTheKeyIsLookedAt() {
+    phone.listen()
+    val old = phone.servedWatch(WALK)
+    phone.link.pins.put(PairingKeys.other.spkiHash())
+    val go = phone.holdALook()
+    assertTrue(phone.accepted.single().isClosed)
+    assertEquals(0, phone.open().size)
+    go.countDown()
+    assertSaid("on", "on")
+    assertCut(old)
+    phone.servedWatch(WALK_B, identity = PairingKeys.other)
+  }
+
+  /** The watch's end of the pairing's own connection is held open here, and the pairing is announced only after that. */
+  @Test
+  fun aNewPairingEndsTheRunningSessionAsSoonAsItsPinIsStored() {
+    for ((what, sync) in mapOf<String, () -> Unit>("a store" to {}, "a store that throws" to { throw IOException("a path") })) {
+      ListeningEnd(tmp.newFolder()).use { phone ->
+        phone.listen()
+        val old = phone.servedWatch(WALK)
+        phone.emitted.clear()
+        PairingWatch(PairingKeys.other).use { watch ->
+          val (closing, go) = phone.holdNext("the end of the pairing's connection") { watch.beforeEnd = it }
+          val outcome = CompletableFuture<PairFailureKind?>()
+          phone.onSync = sync
+          phone.link.pairing.pair(watch.qr, outcome::complete)
+          closing.within("$what: the last of the pairing's messages")
+          eventually("$what: the end of the session") { phone.accepted.single().isClosed }
+          assertEquals("$what: announced", emptyList<Any>(), phone.emitted.toList())
+          phone.settle()
+          go.countDown()
+          assertEquals(what, if (what == "a store") null else PairFailureKind.FAILED, outcome.get(WAIT_S, TimeUnit.SECONDS))
+        }
+        phone.onSync = {}
+        assertCut(old, phone)
+        phone.settle()
+        assertEquals("$what: one start for both notes", 2, phone.servers.size)
+        phone.servedWatch(WALK_B, identity = PairingKeys.other)
+      }
+    }
+  }
+
+  /** The listener is told of it all the same, and finds the pin it was started with. */
+  @Test
+  fun aPairingWhoseStoreFailsWithTheOldPinStillThereChangesNothing() {
+    assumeFalse("root writes to any folder", System.getProperty("user.name") == "root")
+    phone.listen()
+    val stores = WatchStores()
+    phone.servedWatch(WALK, stores)
+    val folder = pinFile.parentFile!!
+    val outcome = CompletableFuture<PairFailureKind?>()
+    PairingWatch(PairingKeys.other).use { watch ->
+      check(folder.setWritable(false))
+      try {
+        phone.link.pairing.pair(watch.qr, outcome::complete)
+        assertEquals(PairFailureKind.FAILED, outcome.get(WAIT_S, TimeUnit.SECONDS))
+        assertNotNull("the pairing did not get as far as the store", watch.pin)
+      } finally {
+        folder.setWritable(true)
+      }
+    }
+    assertSaid("on")
+    assertEquals(1, phone.servers.size)
+    assertStillServed(stores)
+  }
+
+  /** The clock stands still, so it is not the next try that ends it. */
+  @Test
+  fun aNewPairingWhoseFirstLookThrowsEndsTheSessionWithItsSecondNote() {
+    phone.listen()
+    val old = phone.servedWatch(WALK)
+    phone.link.pins.put(PairingKeys.other.spkiHash())
+    phone.onLink = {
+      phone.onLink = {}
+      throw IllegalStateException("no link")
+    }
+    listening.pairingMayHaveChanged()
+    assertSaid("on", "IllegalStateException")
+    assertFalse(phone.accepted.single().isClosed)
+    phone.link.state.announce()
+    assertSaid("on", "IllegalStateException", "on")
+    assertCut(old)
   }
 
   /** The old watch's session has the pin of its handshake, and would go on for as long as the key cannot be looked at. */
@@ -407,17 +647,124 @@ class PhoneListeningTest {
     phone.pair(PairingKeys.other)
     assertSaid("on", "KeyStoreException")
     assertEquals(0, phone.open().size)
-    assertEquals(CloseReason.PEER_CLOSED, old.reason())
+    assertCut(old)
     phone.onKeyLook = {}
     phone.advance(TEN_SECONDS)
     assertSaid("on", "KeyStoreException", "on")
     phone.servedWatch(WALK_B, identity = PairingKeys.other)
   }
 
+  /**
+   * [end] comes while the watch has a route only in part, after [before]. No clock moves by itself here, so no time limit
+   * ends the session. The route goes to [next] then, if a watch is paired.
+   */
+  private fun assertARouteIsCut(
+    what: String,
+    before: ListeningEnd.() -> Unit = {},
+    next: Identity = PairingKeys.other,
+    end: ListeningEnd.() -> Unit,
+  ) =
+    ListeningEnd(tmp.newFolder()).use { phone ->
+      phone.queue(ROUTE, "g".repeat(2_000_000))
+      phone.listen()
+      val stores = WatchStores()
+      val old = phone.watch(stores, vanishAt = 300_000)
+      old.vanished.within("the middle of the route")
+      phone.before()
+      phone.settle()
+      assertFalse("$what: too early", phone.accepted.single().isClosed)
+      phone.end()
+      eventually("$what: the end of the session") { phone.accepted.first().isClosed }
+      assertTrue("$what: a reset", phone.accepted.first().wasReset)
+      old.goOn()
+      assertCut(old, phone)
+      assertEquals(what, emptyList<String>(), stores.saved.toList())
+      assertTrue(what, phone.isQueued(ROUTE))
+      if (phone.link.pins.get() == null) return@use
+      phone.listening.cameToFront()
+      phone.settle()
+      val others = WatchStores()
+      phone.watch(others, next)
+      phone.event("routeSaved", ROUTE)
+      assertEquals(what, listOf(ROUTE), others.saved.toList())
+      assertFalse(what, phone.isQueued(ROUTE))
+    }
+
+  @Test
+  fun anUnpairAndANewPairingEndARunningSessionAtOnce() {
+    assertARouteIsCut("an unpair") { link.state.unpair() }
+    assertARouteIsCut("a new pairing") { pair(PairingKeys.other) }
+    // The look after it finds nothing that has changed, or nothing at all.
+    assertARouteIsCut("an unpair, and the same watch again", next = PairingKeys.watch) {
+      val go = holdALook()
+      link.state.unpair()
+      pair()
+      go.countDown()
+    }
+    assertARouteIsCut("an unpair, and a look that throws") {
+      onLink = { throw IllegalStateException("no link") }
+      link.state.unpair()
+    }
+  }
+
+  @Test
+  fun anUnpairAndANewPairingEndAtOnceAlsoASessionThatWasToldToCloseBefore() {
+    val leaves: ListeningEnd.() -> Unit = {
+      listening.left()
+      advance(SECOND)
+      eventually("the end of the worker") { workers.none { it.isAlive } }
+    }
+    for ((why, before) in mapOf<String, ListeningEnd.() -> Unit>("another address" to { addressIs(WORK) }, "the app has left" to leaves)) {
+      assertARouteIsCut("$why, an unpair", before) { link.state.unpair() }
+      assertARouteIsCut("$why, a new pairing", before) { pair(PairingKeys.other) }
+    }
+    assertARouteIsCut("its accept loop has ended, and a new pairing in the same look") {
+      val go = holdALook()
+      open().single().breakDown()
+      eventually("the end of the accept thread") { Thread.getAllStackTraces().keys.none { it.name == "link-listener" } }
+      pair(PairingKeys.other)
+      go.countDown()
+      settle()
+      assertTrue("before the next try", accepted.single().isClosed)
+      advance(TEN_SECONDS)
+    }
+  }
+
+  /** Any other end closes as before. */
+  @Test
+  fun anotherAddressClosesARunningSessionAsBefore() {
+    phone.listen()
+    val old = phone.servedWatch(WALK)
+    phone.addressIs(WORK)
+    assertSaid("on", "on")
+    eventually("the end of the phone's session") { phone.accepted.single().isClosed }
+    assertFalse("a reset", phone.accepted.single().wasReset)
+    assertEquals(CloseReason.PEER_CLOSED, old.reason())
+  }
+
+  @Test
+  fun nothingOfAWalkIsStoredWhenAnUnpairOrANewPairingEndsItsSessionHalfway() {
+    for ((what, end) in mapOf<String, ListeningEnd.() -> Unit>("an unpair" to { link.state.unpair() }, "a new pairing" to { pair(PairingKeys.other) })) {
+      ListeningEnd(tmp.newFolder()).use { phone ->
+        phone.listen()
+        val stores = WatchStores()
+        stores.walks += ActivityOffer(WALK, null, "1", "g".repeat(2_000_000))
+        val old = phone.watch(stores, stallAt = 300_000)
+        old.vanished.within("the middle of the walk")
+        phone.end()
+        eventually("$what: the end of the session") { phone.accepted.single().isClosed }
+        old.goOn()
+        old.reasonWithThePhoneGone()
+        assertEquals(what, emptyList<String>(), phone.staged())
+        assertEquals(what, listOf(WALK), stores.walks.map { it.activityId })
+      }
+    }
+  }
+
   /** The look at the key is the announcement's own here, and it goes wrong with the pin already stored. */
   @Test
   fun aPairingWhoseAnnouncementThrowsIsListenedForAtOnce() {
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     listening.cameToFront()
     assertSaid("off, not paired")
     val here = Thread.currentThread()
@@ -439,7 +786,7 @@ class PhoneListeningTest {
       pinFile.parentFile!!.setWritable(true)
     }
     assertSaid("on", "on")
-    assertEquals(CloseReason.PEER_CLOSED, watch.reason())
+    assertCut(watch)
     phone.servedWatch(WALK_B)
   }
 
@@ -448,7 +795,7 @@ class PhoneListeningTest {
   fun newsThatComesDuringTheLookIsLookedAtBeforeAnythingIsOpened() {
     fun openedAfter(news: ListeningEnd.() -> Unit): List<Any> = ListeningEnd(tmp.newFolder()).use { phone ->
       phone.pair()
-      phone.listening.addressIs(HOME)
+      phone.addressIs(HOME)
       val (there, go) = phone.holdNext("the look") { phone.onKeyLook = it }
       phone.listening.cameToFront()
       there.within("the look")
@@ -459,8 +806,8 @@ class PhoneListeningTest {
     }
     assertEquals(emptyList<Any>(), openedAfter { listening.left() })
     assertEquals(emptyList<Any>(), openedAfter { link.state.unpair() })
-    assertEquals(emptyList<Any>(), openedAfter { listening.addressIs(null) })
-    assertEquals(listOf<Any>(WORK), openedAfter { listening.addressIs(WORK) })
+    assertEquals(emptyList<Any>(), openedAfter { addressIs(null) })
+    assertEquals(listOf<Any>(WORK), openedAfter { addressIs(WORK) })
   }
 
   /** Too late for the look before: what was started is ended by the next one. */
@@ -473,7 +820,7 @@ class PhoneListeningTest {
     )
     val ends = mapOf<String, ListeningEnd.() -> Unit>(
       "not paired" to { link.state.unpair() },
-      "no Wi-Fi" to { listening.addressIs(null) },
+      "no Wi-Fi" to { addressIs(null) },
       "left" to {
         listening.left()
         advance(SECOND)
@@ -482,7 +829,7 @@ class PhoneListeningTest {
     for ((step, hold) in steps) for ((why, end) in ends) ListeningEnd(tmp.newFolder()).use { phone ->
       val (there, go) = phone.holdNext(step) { hook -> phone.hold(hook) }
       phone.pair()
-      phone.listening.addressIs(HOME)
+      phone.addressIs(HOME)
       phone.listening.cameToFront()
       there.within(step)
       phone.end()
@@ -499,7 +846,7 @@ class PhoneListeningTest {
   private fun assertTriedAgain(line: String, breakIt: ListeningEnd.() -> (() -> Unit)) = ListeningEnd(tmp.newFolder()).use { phone ->
     phone.link.pins.put(PairingKeys.watch.spkiHash())
     val mend = phone.breakIt()
-    phone.listening.addressIs(HOME)
+    phone.addressIs(HOME)
     phone.listening.cameToFront()
     phone.settle()
     assertEquals(listOf(line), phone.said())
@@ -524,6 +871,10 @@ class PhoneListeningTest {
     assertTriedAgain("KeyStoreException") {
       onKeyLook = { throw KeyStoreException("busy") }
       ({ onKeyLook = {} })
+    }
+    assertTriedAgain("SecurityException") {
+      onWatch = { throw SecurityException("not allowed on wlan0") }
+      ({ onWatch = { it.tell() } })
     }
     assertTriedAgain("IOException") {
       onOpen = { throw IOException("no socket on 192.0.2.7") }
@@ -557,7 +908,7 @@ class PhoneListeningTest {
       },
       "another address" to { breakTheLook ->
         breakTheLook()
-        listening.addressIs(WORK)
+        addressIs(WORK)
       },
       "a time away that was too long" to { breakTheLook ->
         // The look that is held has got past what breaks, so it is the next one that throws.
@@ -575,7 +926,7 @@ class PhoneListeningTest {
       phone.end { phone.onLink = { throw IllegalStateException("no link") } }
       phone.settle()
       assertEquals(what, 0, phone.open().size)
-      assertEquals(what, CloseReason.PEER_CLOSED, watch.reason())
+      if (what == "an unpair") assertCut(watch, phone) else assertEquals(what, CloseReason.PEER_CLOSED, watch.reason())
       assertEquals(what, "IllegalStateException", phone.said().last())
       // The unpair has removed it. This leaves no note, so that only the second try can find it.
       phone.link.pins.put(PairingKeys.watch.spkiHash())
@@ -613,7 +964,7 @@ class PhoneListeningTest {
     val go = phone.holdALook()
     phone.open().single().breakDown()
     eventually("the end of the accept thread") { Thread.getAllStackTraces().keys.none { it.name == "link-listener" } }
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     go.countDown()
     assertSaid("on", "on")
     phone.servedWatch(WALK)
@@ -624,7 +975,7 @@ class PhoneListeningTest {
   fun theEndOfAnOldAcceptThreadIsNoNewsOfTheNextListener() {
     phone.listen()
     val (ending, go) = phone.holdNext("the last accept") { phone.onLastAccept = it }
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     ending.within("the last accept")
     phone.settle()
     assertEquals(2, phone.servers.size)
@@ -640,6 +991,8 @@ class PhoneListeningTest {
     phone.listen()
     listening.left()
     phone.open().single().breakDown()
+    eventually("the end of the listener") { phone.open().isEmpty() }
+    phone.advance(SECOND)
     eventually("the end of the worker") { phone.workers.none { it.isAlive } }
     assertSaid("on", "off, left")
     assertEquals(0, phone.open().size)
@@ -648,7 +1001,7 @@ class PhoneListeningTest {
   @Test
   fun aPinThatCannotBeReadIsTriedAgainAndIsNotReadAsUnpaired() {
     pinFile.mkdirs()
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     listening.cameToFront()
     phone.settle()
     val line = phone.said().single()
@@ -670,10 +1023,10 @@ class PhoneListeningTest {
     assertSaid("on", "KeyStoreException")
     assertStillServed(stores)
     phone.onKeyLook = {}
-    phone.hasKey = false
+    // With no note, so that only the second look can find it.
+    pinFile.delete()
     phone.advance(TEN_SECONDS)
     assertSaid("on", "KeyStoreException", "off, not paired")
-    phone.hasKey = true
   }
 
   /** A pin that was not read is not another one. */
@@ -695,7 +1048,7 @@ class PhoneListeningTest {
   fun nothingIsTriedAgainOnceTheAppHasLeft() {
     phone.onOpen = { throw IOException("no socket") }
     phone.pair()
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     listening.cameToFront()
     assertSaid("IOException")
     listening.left()
@@ -711,10 +1064,10 @@ class PhoneListeningTest {
       throw IOException("no socket")
     }
     phone.pair()
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     listening.cameToFront()
     assertSaid("IOException")
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     assertSaid("IOException", "on")
   }
 
@@ -725,7 +1078,7 @@ class PhoneListeningTest {
       phone.onWithdraw = {}
       throw IllegalArgumentException("not registered")
     }
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     assertSaid("on", "IllegalArgumentException", "on")
   }
 
@@ -736,9 +1089,10 @@ class PhoneListeningTest {
       throw OutOfMemoryError("unable to create native thread")
     }
     phone.pair()
+    phone.addressIs(HOME)
     listening.cameToFront()
     assertSaid("OutOfMemoryError")
-    listening.addressIs(HOME)
+    listening.pairingMayHaveChanged()
     assertSaid("OutOfMemoryError", "on")
   }
 
@@ -750,13 +1104,13 @@ class PhoneListeningTest {
       throw IOException("no socket")
     }
     phone.pair()
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     listening.cameToFront()
     phone.settle()
     phone.advance(TEN_SECONDS)
     phone.settle()
     phone.servedWatch(WALK)
-    listening.addressIs(null)
+    phone.addressIs(null)
     assertSaid("IOException", "on", "off, no Wi-Fi")
   }
 
@@ -764,7 +1118,7 @@ class PhoneListeningTest {
   fun anInterruptOfTheWorkerIsOnlyOneMoreLook() {
     phone.listen()
     phone.workers.single().interrupt()
-    listening.addressIs(WORK)
+    phone.addressIs(WORK)
     assertSaid("on", "on")
     assertEquals(1, phone.workers.size)
   }
@@ -778,7 +1132,7 @@ class PhoneListeningTest {
     val go = phone.holdALook()
     listening.left()
     listening.cameToFront()
-    listening.addressIs(HOME)
+    phone.addressIs(HOME)
     listening.pairingMayHaveChanged()
     assertStillServed(stores)
     listening.unpairAsked()
