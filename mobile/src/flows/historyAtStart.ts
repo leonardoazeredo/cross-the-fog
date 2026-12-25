@@ -5,9 +5,11 @@ import type { HistoryDatabase } from "../db/openHistory.js";
 interface HistoryAtStartDeps {
   open(): Promise<HistoryDatabase>;
   result(text: string): void;
-  /** Shows a text that must not be missed; `read` is called when the owner has closed it. */
-  notice(text: string, read: () => void): void;
+  /** Shows a text that must not be missed, for as long as it is `due`; `read` is called when the owner has closed it. */
+  notice(text: string, read: () => void, due: () => boolean): void;
   noticeRead(): Promise<void>;
+  /** Whether the history that is open now still has this to say. */
+  noticeDue(notice: RestoreNotice): boolean;
 }
 
 const NOTICES: Record<RestoreNotice, string> = {
@@ -31,6 +33,11 @@ export async function openHistoryAtStart(deps: HistoryAtStartDeps): Promise<void
   }
   if (history.kind === "keyLost") deps.result(COPY.historyKeyLost);
   else if (history.restoreNotice) {
-    deps.notice(NOTICES[history.restoreNotice], () => void deps.noticeRead());
+    const notice = history.restoreNotice;
+    deps.notice(
+      NOTICES[notice],
+      () => void deps.noticeRead(),
+      () => deps.noticeDue(notice),
+    );
   }
 }

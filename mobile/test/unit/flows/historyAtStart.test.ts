@@ -17,17 +17,21 @@ const db = {} as SqlDriver;
 async function start(open: () => Promise<HistoryDatabase>) {
   const told: string[] = [];
   const reads: Array<() => void> = [];
+  const dues: Array<() => boolean> = [];
   const noticeRead = vi.fn(async () => {});
+  const noticeDue = vi.fn((notice: string) => notice === "damagedFileKept");
   await openHistoryAtStart({
     open,
     result: (text) => told.push(text),
-    notice: (text, read) => {
+    notice: (text, read, due) => {
       told.push(text);
       reads.push(read);
+      dues.push(due);
     },
     noticeRead,
+    noticeDue,
   });
-  return { told, reads, noticeRead };
+  return { told, reads, dues, noticeRead, noticeDue };
 }
 
 it.each([
@@ -37,12 +41,12 @@ it.each([
   ],
   [
     "damagedFileKept",
-    "The restored history is damaged. Some walks may be missing. Restore your backup again.",
+    "The restored history is damaged. Some or all walks may be missing. Restore your backup again.",
   ],
 ] as const)(
   "tells of %s in the owner's words, and that it was read only then",
   async (notice, text) => {
-    const { told, reads, noticeRead } = await start(async () => ({
+    const { told, reads, dues, noticeRead, noticeDue } = await start(async () => ({
       kind: "ready",
       db,
       provisional: true,
@@ -52,6 +56,10 @@ it.each([
     expect(noticeRead).not.toHaveBeenCalled();
     reads[0]?.();
     expect(noticeRead).toHaveBeenCalledTimes(1);
+    // Asked anew at each showing, about this very notice.
+    expect(noticeDue).not.toHaveBeenCalled();
+    expect(dues[0]?.()).toBe(notice === "damagedFileKept");
+    expect(noticeDue.mock.calls).toEqual([[notice]]);
   },
 );
 
