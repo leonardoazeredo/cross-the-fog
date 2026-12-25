@@ -18,7 +18,10 @@ export interface DatabaseFiles {
   exists(name: string): boolean;
   /** Nothing to do when the file is not there; throws when it still is. */
   remove(name: string): void;
-  /** Moves the whole file, or throws and changes nothing: also when `to` is there and when `from` is not. */
+  /**
+   * Moves the whole file, or throws and changes nothing: also when `from` is not there, and when `to` is. That last look
+   * is the platform's own (Java's `Files.move`), and a file that it misses would be replaced.
+   */
   move(from: string, to: string): void;
 }
 
@@ -93,9 +96,9 @@ export function discardReplacedCopy(files: DatabaseFiles): void {
 }
 
 /**
- * Which file a swap deletes, since only one older file can be kept beside the new one. "live" is for a live file that does
- * not open beside a copy that was judged and is a history. "copy" is for every other copy that was seen, and does not
- * say that anything has judged it. "nothing" when no copy was seen.
+ * Which file a swap deletes, since only one older file can be kept beside the new one. "live" when the copy may be the
+ * only history and the live file is not (`prepareRestore` in `database.ts`). "copy" is for every other copy that was seen,
+ * and does not say that anything has judged it. "nothing" when no copy was seen.
  */
 export type MakesRoom = "live" | "copy" | "nothing";
 
@@ -166,13 +169,12 @@ async function count(db: { all<T>(sql: string): Promise<T[]> }, table: string): 
  * when the new file does not open or is damaged, leaves the phone as it was (except once a lost or unreadable key is
  * replaced, below). What this run did is undone by what it did: an old file it set aside is live again; with none set
  * aside, a file it moved in is removed, since the next start must not take the file of a restore that was reported as
- * failed for the history; and a live file it did not move is not touched. Where an earlier restore left a live file that
- * does not open beside a copy that does, the old file is that copy, and the live one goes when the new one comes in.
+ * failed for the history; and a live file it did not move is not touched. Where an earlier restore was left unfinished,
+ * the old file can be the copy beside the live one, and then the live one goes when the new one comes in (`MakesRoom`).
  *
  * It begins as a start does: with no live file the old one is moved back first, and a restore that cannot do that ends
  * there. The new file is marked as restored (`restoredMark.ts`) from its build until it is checked and the old file is
- * gone, so the next open can finish what a killed process or a failed step left. Only that mark lets a copy be deleted
- * later.
+ * gone, so the next open can finish what a killed process or a failed step left.
  *
  * The error thrown is always the one that ended the restore. A clean-up that fails after it is logged, and the files stay
  * as they are for the next open. A restored file that is sound is not reported as failed when the old one cannot be
@@ -276,7 +278,8 @@ export function createDatabaseReplacer(
   async function reopenOrForget(): Promise<void> {
     try {
       await deps.reopen();
-    } catch {
+    } catch (e) {
+      warnClass("restore", "reopen", e);
       // An open that answered "key lost" is kept and handed to every later caller until it is closed.
       await deps.closeLive().catch(() => undefined);
     }

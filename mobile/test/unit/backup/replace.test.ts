@@ -642,11 +642,14 @@ describe("database replacer", () => {
     const replace = createDatabaseReplacer({
       ...deps,
       reopen: async () => {
-        if (broken) throw new Error("does not open");
+        if (broken) throw new TypeError("does not open");
         await deps.reopen();
       },
     });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await expect(replace(await openedBackup())).rejects.toThrow("does not open");
+    expect(warn.mock.calls).toEqual([["crossfog: restore reopen", "TypeError"]]);
+    warn.mockRestore();
     expect(target.files.exists(LIVE_DB)).toBe(true);
     expect(target.files.exists(REPLACED_DB)).toBe(false);
     broken = false;
