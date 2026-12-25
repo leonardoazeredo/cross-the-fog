@@ -210,6 +210,7 @@ internal class PairingRig(
     val clock: Clock = ManualClock(),
     config: LinkConfig = ENDLESS,
     acceptMs: Int = 20,
+    keys: LinkIdentity? = null,
 ) : AutoCloseable {
     val steps = CopyOnWriteArrayList<String>()
     val at = ConcurrentHashMap<String, () -> Unit>()
@@ -235,6 +236,7 @@ internal class PairingRig(
 
     /** What is stored, read past the steps. */
     val stored = FilePinStore(linkDir, {})
+    private val begun = AtomicInteger()
     private val faults = CopyOnWriteArrayList<String>()
     private val threads = CopyOnWriteArrayList<Thread>()
     private val gates = CopyOnWriteArrayList<Gate>()
@@ -289,6 +291,7 @@ internal class PairingRig(
                     override fun close() {
                         noted("close")
                         super.close()
+                        at["socket closed"]?.invoke()
                     }
                 }
             implAccept(socket)
@@ -321,16 +324,20 @@ internal class PairingRig(
                 step("clear")
                 return stored.clearIfStale(keyIsGone)
             }
+
+            override fun clear() {
+                step("remove")
+                stored.clear()
+                step("removed")
+            }
         }
 
-    private fun key(how: String): Identity {
-        step(how)
-        return HandOffKeys.watch
-    }
+    private val keys = keys ?: HandOffKeys.watch.let { key -> LinkIdentity({ hasKey }, { key }, { key }, { key }) }
 
     val pairing: WatchPairing =
         WatchPairing(
             pins = {
+                begun.incrementAndGet()
                 step("pins")
                 hookedPins
             },
@@ -338,11 +345,20 @@ internal class PairingRig(
                 LinkIdentity(
                     isPresent = {
                         step("key?")
-                        hasKey
+                        this.keys.isPresent()
                     },
-                    load = { key("load") },
-                    make = { key("make").also { hasKey = true } },
-                    replace = { key("replace").also { hasKey = true } },
+                    load = {
+                        step("load")
+                        this.keys.load()
+                    },
+                    make = {
+                        step("make")
+                        this.keys.make().also { hasKey = true }
+                    },
+                    replace = {
+                        step("replace")
+                        this.keys.replace().also { hasKey = true }
+                    },
                 ),
             requestWifi = { limit, onLost ->
                 assertEquals(90_000, limit)
@@ -354,6 +370,7 @@ internal class PairingRig(
             log = {
                 noted("log")
                 logged += it
+                at["log"]?.invoke()
             },
             config = config,
             acceptMs = acceptMs,
@@ -409,6 +426,11 @@ internal class PairingRig(
             pairing.state.collect {
                 states += it
                 onState(it)
+            }
+        }
+        scope.launch {
+            pairing.attemptsOver.collect {
+                if (requests.any { it.released.get() == 0 }) faults += "an attempt counted as over with Wi-Fi held"
             }
         }
     }
@@ -524,6 +546,7 @@ internal class PairingRig(
         eventually("the end of every thread") { Thread.getAllStackTraces().keys.none { it.name.startsWith("link-") } }
         scope.cancel()
         assertEquals("shown after the leave", PairingState.Idle, states.last())
+        assertEquals("attempts that are over", begun.get(), pairing.attemptsOver.value)
         assertEquals("requests not given back once", 0, requests.count { it.released.get() != 1 })
         assertEquals("open server sockets", 0, servers.count { !it.isClosed })
         assertEquals("open sockets", 0, servers.sumOf { server -> server.accepted.count { !it.isClosed } })
@@ -531,10 +554,14 @@ internal class PairingRig(
         // Whatever else let the test pass, a hook that ran out of its time was not held as long as the test says.
         assertEquals("hooks that were let go by the time limit", 0, logged.count { "AssertionError" in it })
         val classOnly = Regex("(pairing( key not usable)?|link (session|reader|writer)): [A-Z][A-Za-z]+")
-        val fixed = Regex("pairing (ended: [A-Za-z]+|never ready: [A-Z_]+)|link session: ended with something unsent")
+        val ends = "ended: [A-Za-z]+(\\(again=[a-z]+\\))?"
+        val fixed = Regex("pairing ($ends|(never ready|ready, then): [A-Z_]+|$CLEARED)|$UNSENT")
         assertEquals("log lines that say more", 0, logged.count { !classOnly.matches(it) && !fixed.matches(it) })
         assertFalse("a state that prints its code", states.any { "crossfog" in it.toString() })
     }
 }
+
+private const val CLEARED = "cleared: its key is gone"
+private const val UNSENT = "link session: ended with something unsent"
 
 internal fun busy(): Nothing = throw IOException("busy")

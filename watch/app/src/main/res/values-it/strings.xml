@@ -2006,4 +2006,21 @@
     <string name="settings_link_paired">"Associato"</string>
     <string name="settings_link_walks_not_sent">"Percorsi non inviati: %1$d"</string>
     <string name="settings_link_walks_not_ready">"Percorsi non pronti per il telefono: %1$s"</string>
+    <string name="pairing_connecting">"Connessione al Wi-Fi…"</string>
+    <string name="pairing_scan_with_phone">"Usa il telefono"</string>
+    <string name="pairing_qr_description">"Codice QR per associare"</string>
+    <string name="pairing_running">"Associazione…"</string>
+    <string name="pairing_paired">"Associato. Controlla che lo dica anche il telefono."</string>
+    <string name="pairing_wrong_code">"Codice errato"</string>
+    <string name="pairing_connection_lost">"Disconnesso"</string>
+    <string name="pairing_scan_again">"Riscansiona"</string>
+    <string name="pairing_too_many_tries">"Troppi tentativi. Questo codice non è più valido."</string>
+    <string name="pairing_expired">"Questo codice è scaduto. Telefono e orologio devono essere sullo stesso Wi-Fi."</string>
+    <string name="pairing_no_wifi">"Nessun Wi-Fi. Indossa l'orologio, attiva il suo Wi-Fi e resta vicino a una rete salvata."</string>
+    <string name="pairing_failed">"Associazione non riuscita."</string>
+    <string name="pairing_new_qr">"Mostra un nuovo QR"</string>
+    <string name="pairing_key_unusable">"Associazione non riuscita. La chiave di sicurezza di questo orologio non funziona."</string>
+    <string name="pairing_start_over">"Ricomincia"</string>
+    <string name="pairing_remove_question">"Rimuovi la vecchia associazione? I tuoi percorsi restano sull'orologio."</string>
+    <string name="pairing_remove">"Rimuovi"</string>
 </resources>

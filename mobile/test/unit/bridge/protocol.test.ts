@@ -119,6 +119,7 @@ const webSamples = [
   },
   { v: 1 as const, type: "openExternal" as const, url: "https://example.com/" },
   { v: 1 as const, type: "openAbout" as const },
+  { v: 1 as const, type: "openPairing" as const },
   { v: 1 as const, type: "back:result" as const, handled: true },
   { v: 1 as const, type: "sendRoute" as const, route },
   { v: 1 as const, type: "sendRoute" as const, route: bareRoute },
