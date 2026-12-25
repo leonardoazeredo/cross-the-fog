@@ -40,6 +40,24 @@ class GpxInspectionColumnFitTest {
     }
 
     @Test
+    fun aRemainderOfTwoPixelsIsSpreadOnePixelAColumnAsRowSpreadsIt() {
+        // Quarters of 102 round up to 2 px too many, fifths of it down to 2 px too few.
+        val expected = mapOf(4 to listOf(25f, 25f, 26f, 26f), 5 to listOf(21f, 21f, 20f, 20f, 20f))
+        for ((columns, widths) in expected) {
+            val fit =
+                fitColumns(
+                    available = 102f,
+                    weights = List(columns) { 1f },
+                    gap = 6f,
+                    columnWidths = { List(columns) { 10f } },
+                    spanWidth = { 20f },
+                )
+
+            assertEquals(ColumnFit(1f, widths), fit)
+        }
+    }
+
+    @Test
     fun oneWideColumnTakesSpaceFromTheOthersWithoutShrinkingText() {
         val fit =
             fitColumns(
@@ -68,6 +86,24 @@ class GpxInspectionColumnFitTest {
         assertEquals(0.9f, fit.textScale, 0.001f)
         assertTrue(fit.widths.all { it >= 99f })
         assertTrue(fit.widths.sum() <= 300f)
+    }
+
+    @Test
+    fun textShrinksInStepsOfOneTwentiethOfItsSize() {
+        // Three such texts fit 300 px from scales of 0.962 and 0.932 down.
+        val expected = mapOf(104f to 0.95f, 107.3f to 0.9f)
+        for ((width, textScale) in expected) {
+            val fit =
+                fitColumns(
+                    available = 300f,
+                    weights = weights,
+                    gap = 0f,
+                    columnWidths = { scale -> List(3) { width * scale } },
+                    spanWidth = { 0f },
+                )
+
+            assertEquals(textScale, fit.textScale, 0.001f)
+        }
     }
 
     @Test
