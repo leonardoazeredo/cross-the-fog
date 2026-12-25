@@ -58,6 +58,8 @@ internal class ScanSession(
   @Volatile
   private var hasImage = false
 
+  private var hasLoggedImages = false
+
   /** What gives back each thing that the view took. */
   private val undo = mutableListOf<() -> Unit>()
 
@@ -158,8 +160,13 @@ internal class ScanSession(
     wait = mine
     hasImage = false
     later(OPEN_WITHIN_MS) {
-      if (wait !== mine) return@later
-      if (hasImage) waitForOpen(mine.error) else cameraFailed("not open in time" + (mine.error?.let { ", error $it" } ?: ""))
+      // Another wait after the end would hold the view for as long again.
+      if (isOver || wait !== mine) return@later
+      val error = mine.error?.let { ", error $it" } ?: ""
+      if (!hasImage) return@later cameraFailed("not open in time$error")
+      if (!hasLoggedImages) log("camera: images but no open$error")
+      hasLoggedImages = true
+      waitForOpen(mine.error)
     }
   }
 

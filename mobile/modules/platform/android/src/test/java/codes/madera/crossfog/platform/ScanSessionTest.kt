@@ -404,15 +404,16 @@ class ScanSessionTest {
   @Test
   fun aCameraThatGivesImagesHasNotFailedThoughNoOpenIsTold() {
     val retried = arrayOf(Step(10, OPENING), Step(120, CLOSING, ERROR_CAMERA_FATAL_ERROR))
-    assertEquals(emptyList<String>(), told(*retried, *pictures(3_000, 12_000, 29_000, 39_000, 41_000, 55_000)))
+    val goesOn = "camera: images but no open, error 6"
+    assertEquals(listOf(goesOn), told(*retried, *pictures(3_000, 12_000, 29_000, 39_000, 41_000, 55_000)))
     // The images stop: the wait from 20 s on has none. The error is the one of the first wait.
     assertEquals(
-      listOf("camera: not open in time, error 6", "failed at 30000"),
+      listOf(goesOn, "camera: not open in time, error 6", "failed at 30000"),
       told(*retried, *pictures(3_000, 9_000, 19_999)),
     )
     // An error of a later wait takes its place.
     assertEquals(
-      listOf("camera: not open in time, error 3", "failed at 30000"),
+      listOf(goesOn, "camera: not open in time, error 3", "failed at 30000"),
       told(*retried, picture(9_000), Step(15_000, PENDING_OPEN, ERROR_OTHER_RECOVERABLE_ERROR), picture(16_000)),
     )
   }
@@ -436,18 +437,30 @@ class ScanSessionTest {
     val closed = arrayOf(Step(400, OPEN), picture(4_999), Step(5_000, CLOSED))
     assertEquals(listOf("camera: not open in time", "failed at 15000"), told(*closed))
     // One that was still on its way does not end the wait, only the next one does without any.
-    assertEquals(listOf("camera: not open in time", "failed at 25000"), told(*closed, picture(5_010)))
+    assertEquals(
+      listOf("camera: images but no open", "camera: not open in time", "failed at 25000"),
+      told(*closed, picture(5_010)),
+    )
   }
 
   @Test
   fun imagesBeginNoTimeInTheBackgroundNorAfterTheStop() {
     assertEquals(emptyList<String>(), told(picture(1_000), away(2_000), picture(2_010)))
-    assertEquals(emptyList<String>(), told(picture(1_000), act(2_000) { stop() }))
     // The error was told before the app was away.
     assertEquals(
-      listOf("camera: not open in time", "failed at 26000"),
+      listOf("camera: images but no open", "camera: not open in time", "failed at 26000"),
       told(Step(500, PENDING_OPEN, ERROR_CAMERA_IN_USE), picture(1_000), away(4_000), back(6_000), picture(7_000)),
     )
+    // Whatever still waits holds the view.
+    now = 0
+    waiting.clear()
+    val rig = Rig(null)
+    rig.session.inFront(true)
+    rig.session.image(image(1, listOf(byteArrayOf(1)), 1))
+    rig.session.stop()
+    passTo(10_000)
+    assertEquals(0, waiting.size)
+    assertEquals(listOf("released"), rig.events)
   }
 
   /** An error of an earlier scan, or an OPEN of a camera that has not been told yet to close. */

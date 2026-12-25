@@ -98,14 +98,14 @@ internal class QrScanView(context: Context, appContext: AppContext) : ExpoView(c
 
     val analysisThread = Executors.newSingleThreadExecutor()
     session.willTake(analysisThread::shutdown)
+    // CameraX keeps the last session after its end, and through its preview this view and its activity, even a destroyed one.
+    session.willTake { preview.surfaceProvider = null }
     preview.surfaceProvider = picture.surfaceProvider
     analysis.setAnalyzer(analysisThread, session::image)
 
     session.willTake {
       analysis.clearAnalyzer()
       provider.unbind(preview, analysis)
-      // CameraX keeps the last session after its end, and through its preview this view and its activity, even a destroyed one.
-      preview.surfaceProvider = null
     }
     val states = provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis).cameraInfo.cameraState
     session.hearStates { hear ->
