@@ -679,6 +679,16 @@ describe("the pointer that a Clear cut short has left", () => {
     expect(await afterRestart(p)).toBe("a");
   });
 
+  it("has no say once it is gone: an import that a second clean-up in the same run drops is told of", async () => {
+    const p = await afterCutClear();
+    await p.store.recover();
+    expect(names(p)).toEqual([]);
+    await stage(p, "b");
+    expect(await p.store.recover()).toEqual({ discardedPending: true });
+    expect(names(p)).toEqual([]);
+    expect(lines()).toEqual([]);
+  });
+
   it("stays no saved copy during a second clean-up in the same run, and after one that failed", async () => {
     locked.add(orphan);
     for (const failure of ["an empty list", "a list that throws", "an unread pointer"]) {
