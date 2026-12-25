@@ -308,6 +308,37 @@ class WatchOutboxTest {
     }
 
     @Test
+    fun aWalkThatFirstFailedToReadIsStillLoggedWhenFoundDamaged() {
+        cutOldestWalk()
+        var fails = true
+        val lines = mutableListOf<String>()
+        val box =
+            outbox(
+                log = { lines += it },
+                readFile = { if (fails && it.name == "$ID_A.json") throw IOException() else it.readBytes() },
+            )
+        box.next()
+        fails = false
+        repeat(2) { box.next() }
+        assertEquals(
+            listOf("a queued walk was not read: IOException", "a queued walk is damaged: ProtocolException"),
+            lines,
+        )
+        assertEquals(1, box.asideCount())
+    }
+
+    @Test
+    fun aNewCopyUnderTheIdOfAWalkThatFailedToReadIsLoggedAgain() {
+        val lines = mutableListOf<String>()
+        val box = outbox(log = { lines += it }, readFile = { throw IOException() })
+        box.add(gpx(1), "v", newId = ids(ID_A))
+        box.next()
+        box.add(gpx(2), "v", newId = ids(ID_A))
+        box.next()
+        assertEquals(2, lines.size)
+    }
+
+    @Test
     fun countingReadsNoWalk() {
         cutOldestWalk()
         var reads = 0

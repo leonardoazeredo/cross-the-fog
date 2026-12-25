@@ -57,8 +57,8 @@ internal class WatchOutbox(
     /** Walks whose file was read and does not hold their offer. */
     private val damaged = mutableSetOf<String>()
 
-    /** Walks already logged as not read or damaged. */
-    private val logged = mutableSetOf<String>()
+    /** Walks logged as not read. Apart from [damaged], so one found damaged later is logged for that too. */
+    private val unread = mutableSetOf<String>()
 
     /**
      * Queues a recording under the id [newId] gives and returns it. A new id per save is what keeps a
@@ -81,7 +81,7 @@ internal class WatchOutbox(
             undeleted -= id
             unmoved -= id
             damaged -= id
-            logged -= id
+            unread -= id
         }
         return id
     }
@@ -191,24 +191,24 @@ internal class WatchOutbox(
         val line =
             try {
                 val bytes = readFile(file)
-                try {
-                    val offer = Messages.parse(bytes) as? ActivityOffer
-                    if (offer?.activityId == id) return offer
-                    damaged += id
-                    "a queued walk is damaged: not its own offer"
-                } catch (e: Exception) {
-                    damaged += id
-                    "a queued walk is damaged: ${e.javaClass.simpleName}"
-                }
+                val why =
+                    try {
+                        val offer = Messages.parse(bytes) as? ActivityOffer
+                        if (offer?.activityId == id) return offer
+                        "not its own offer"
+                    } catch (e: Exception) {
+                        e.javaClass.simpleName
+                    }
+                "a queued walk is damaged: $why".takeIf { damaged.add(id) }
             } catch (e: Exception) {
                 // A read that failed says nothing about what the file holds.
-                "a queued walk was not read: ${e.javaClass.simpleName}"
+                "a queued walk was not read: ${e.javaClass.simpleName}".takeIf { unread.add(id) }
             } catch (e: OutOfMemoryError) {
                 // Lack of memory can pass, so the walk stays queued as it is;
                 // thrown, it would be first again every session.
-                "a queued walk was not read: ${e.javaClass.simpleName}"
+                "a queued walk was not read: ${e.javaClass.simpleName}".takeIf { unread.add(id) }
             }
-        if (logged.add(id)) log(line)
+        line?.let(log)
         return null
     }
 
