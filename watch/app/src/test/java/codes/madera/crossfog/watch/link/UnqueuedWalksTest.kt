@@ -14,6 +14,11 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
+
+// Long enough for a thread that has deleted its file to reach the lock it then waits for.
+private const val SETTLE_MS = 500L
 
 class UnqueuedWalksTest {
     @get:Rule
@@ -288,6 +293,216 @@ class UnqueuedWalksTest {
             walks.deleting(file) { file.delete() }
             assertEquals(WaitingWalks(0), walks.waiting { outbox() })
         }
+
+    @Test
+    fun aNewRecordingUnderADeletedFilesNameKeepsItsEntry() {
+        val walks = walks()
+        walks.put(walk("a.gpx", save("a.gpx", "a"), ID_A))
+        val file = File(gpxDir, "a.gpx")
+        val deleted = CountDownLatch(1)
+        val delete =
+            thread(start = false) {
+                runBlocking {
+                    walks.deleting(file) {
+                        file.delete()
+                        deleted.countDown()
+                    }
+                }
+            }
+        // Holding the entries stops the delete at whatever it does under their lock.
+        synchronized(walks) {
+            delete.start()
+            deleted.await()
+            Thread.sleep(SETTLE_MS)
+            walks.put(walk("a.gpx", save("a.gpx", "a new recording"), ID_B))
+        }
+        delete.join()
+        val box = outbox()
+        walks.retry { box }
+        assertEquals(ID_B, box.next()?.activityId)
+    }
+
+    @Test
+    fun aRetryThatCannotListTheWalksThrowsNothing() {
+        var lines = 0
+        // The line about the folder is the one thing inside the load that nothing catches.
+        val walks =
+            UnqueuedWalks({ throw IOException("no folder") }, {}, ::gpxBytes) {
+                if (lines++ == 0) throw OutOfMemoryError("no line")
+            }
+        walks.retry { outbox() }
+        assertEquals(2, lines)
+    }
+
+    private enum class Kill { BEFORE_THE_WRITE, AFTER_THE_WRITE, BEFORE_THE_DELETE }
+
+    /**
+     * Renames the waiting walk "a.gpx" and gives the folders as a kill at [at] would leave them: the
+     * entries of the app's next start over that copy.
+     */
+    private fun killed(
+        newName: String,
+        at: Kill,
+        walks: UnqueuedWalks = walks(),
+        meanwhile: (File) -> Unit = {},
+    ): UnqueuedWalks {
+        val image = tmp.newFolder()
+
+        fun kill(point: Kill) {
+            if (point != at) return
+            linkDir.copyRecursively(File(image, "link"))
+            gpxDir.copyRecursively(File(image, "gpx"))
+        }
+        runBlocking {
+            walks.renaming(
+                fileName = "a.gpx",
+                newFileName = newName,
+                gpx = "new title".toByteArray(),
+                write = {
+                    kill(Kill.BEFORE_THE_WRITE)
+                    save(newName, "new title")
+                    kill(Kill.AFTER_THE_WRITE)
+                },
+            ) { kill(Kill.BEFORE_THE_DELETE) }
+        }
+        meanwhile(File(image, "gpx"))
+        return UnqueuedWalks({ File(image, "link") }, {}, { bytesIfPresent(File(image, "gpx/$it")) }) { logs += it }
+    }
+
+    private fun waitingWalk() = walks().also { it.put(walk("a.gpx", save("a.gpx", "old title"), ID_A)) }
+
+    private fun assertSends(
+        walks: UnqueuedWalks,
+        text: String?,
+    ) {
+        val box = WatchOutbox(tmp.newFolder(), ItemLedger(MemoryLedger(), ItemKind.ACTIVITY), {})
+        walks.retry { box }
+        assertEquals(text, box.queuedGpx())
+        assertEquals(if (text == null) 0 else 1, box.queuedCount())
+        if (text != null) assertEquals(ID_A, box.next()!!.activityId)
+    }
+
+    @Test
+    fun aRenameInPlaceKilledBeforeItsWriteSendsTheOldFile() {
+        waitingWalk()
+        assertSends(killed("a.gpx", Kill.BEFORE_THE_WRITE), "old title")
+    }
+
+    @Test
+    fun aRenameInPlaceKilledAfterItsWriteSendsTheNewFile() {
+        waitingWalk()
+        assertSends(killed("a.gpx", Kill.AFTER_THE_WRITE), "new title")
+    }
+
+    @Test
+    fun aRenameToANewNameKilledBeforeItsWriteSendsTheOldFile() {
+        waitingWalk()
+        assertSends(killed("b.gpx", Kill.BEFORE_THE_WRITE), "old title")
+    }
+
+    @Test
+    fun aRenameToANewNameKilledAfterItsWriteSendsTheNewFile() {
+        waitingWalk()
+        assertSends(killed("b.gpx", Kill.AFTER_THE_WRITE), "new title")
+    }
+
+    @Test
+    fun aRenameToANewNameKilledBeforeTheDeleteSendsTheNewFile() {
+        waitingWalk()
+        assertSends(killed("b.gpx", Kill.BEFORE_THE_DELETE), "new title")
+    }
+
+    @Test
+    fun anotherFileUnderTheNewNameIsNotSentInTheWalksPlace() {
+        waitingWalk()
+        val walks = killed("b.gpx", Kill.BEFORE_THE_WRITE) { File(it, "b.gpx").writeText("another file") }
+        assertSends(walks, "old title")
+    }
+
+    @Test
+    fun anotherFileUnderTheKeptNameIsNotSentUnderTheWalksId() {
+        waitingWalk()
+        val walks = killed("a.gpx", Kill.AFTER_THE_WRITE) { File(it, "a.gpx").writeText("another file") }
+        assertSends(walks, null)
+    }
+
+    @Test
+    fun aSecondRenameInPlaceStartsFromWhatTheFirstOneWrote() {
+        // As after a kill behind the first write, with no retry since: the file is ahead of its entry.
+        val walks = waitingWalk()
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                walks.renaming("a.gpx", "a.gpx", "first title".toByteArray(), write = {
+                    save("a.gpx", "first title")
+                    error("killed")
+                }) {}
+            }
+        }
+        assertSends(killed("a.gpx", Kill.BEFORE_THE_WRITE, walks = walks()), "first title")
+    }
+
+    @Test
+    fun deletingTheOldFileOfAKilledRenameLeavesTheWalkWithTheNewOne() {
+        waitingWalk()
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                walks().renaming("a.gpx", "b.gpx", "new title".toByteArray(), write = {
+                    save("b.gpx", "new title")
+                    error("killed")
+                }) {}
+            }
+        }
+        val walks = walks()
+        val old = File(gpxDir, "a.gpx")
+        runBlocking { walks.deleting(old) { old.delete() } }
+        assertSends(walks, "new title")
+    }
+
+    @Test
+    fun deletingAFileNeverReplacesTheWalkThatHasTheNotedName() {
+        val walks = waitingWalk()
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { walks.renaming("a.gpx", "b.gpx", "new title".toByteArray(), write = { error("no room") }) {} }
+        }
+        walks.put(walk("b.gpx", save("b.gpx", "a later walk"), ID_B))
+        val old = File(gpxDir, "a.gpx")
+        runBlocking { walks.deleting(old) { old.delete() } }
+        val box = outbox()
+        walks.retry { box }
+        assertEquals(ID_B, box.next()?.activityId)
+        assertEquals(1, box.queuedCount())
+    }
+
+    @Test
+    fun aNotedNameThatIsAPathReadsAsEmptyWithOneLine() {
+        aDamagedFile(
+            entryText(sha256 = sha256Hex(byteArrayOf()), id = ID_A).replace("}", ""","nextFile":"../b","nextSha256":"${sha256Hex(byteArrayOf())}"}"""),
+            "IllegalArgumentException",
+        )
+    }
+
+    @Test
+    fun anEntryWrittenWithoutANotedRenameIsStillRead() {
+        linkDir.mkdirs()
+        entriesFile.writeText(entryText(sha256 = sha256Hex(save("a.gpx", "old title")), id = ID_A))
+        assertSends(walks(), "old title")
+    }
+
+    @Test
+    fun severalChangesMadeWhileUnloadedAreAppliedInTheirOrder() {
+        val walks = unloadedOver(walk("a.gpx", save("a.gpx", "old title"), ID_A))
+        assertTrue(entriesFile.setReadable(false))
+        walks.renamed("a.gpx", "b.gpx", save("b.gpx", "new title"))
+        File(gpxDir, "a.gpx").delete()
+        walks.put(walk("a.gpx", save("a.gpx", "a later walk"), ID_B))
+        walks.renamed("a.gpx", "c.gpx", save("c.gpx", "a later walk, renamed"))
+        File(gpxDir, "a.gpx").delete()
+        assertTrue(entriesFile.setReadable(true))
+        walks.put(walk("d.gpx", save("d.gpx", "d"), ID_C))
+        val box = outbox()
+        walks().retry { box }
+        assertEquals(setOf(ID_A, ID_B, ID_C), outboxDir.list().orEmpty().map { it.removeSuffix(".json") }.toSet())
+    }
 
     @Test
     fun anUnreadFileIsNotCountedAsNoWalks() {

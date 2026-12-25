@@ -18,6 +18,13 @@ internal data class UnqueuedWalk(
     val sha256: String,
     val activityId: String,
     val encoderVersion: String,
+    val noted: NotedRename? = null,
+)
+
+/** The file a rename set out to write. Until the rename is done the walk may be in it or still in its old one. */
+internal data class NotedRename(
+    val fileName: String,
+    val sha256: String,
 )
 
 /** How many walks wait. [allRead] is false while the entries file cannot be read, so there may be more. */
@@ -82,9 +89,17 @@ internal class UnqueuedWalks(
     @Synchronized
     fun remove(walk: UnqueuedWalk) = change { it.remove(walk.fileName, walk) }
 
-    /** The user deleted the file. */
+    /** The user deleted the file. A walk whose rename was cut short may be in the file noted for it, so it moves there. */
     @Synchronized
-    fun forget(fileName: String) = change { it.remove(fileName) != null }
+    fun forget(fileName: String) =
+        change { walks ->
+            val walk = walks.remove(fileName) ?: return@change false
+            val noted = walk.noted
+            if (noted != null && noted.fileName != fileName) {
+                walks.putIfAbsent(noted.fileName, walk.copy(fileName = noted.fileName, sha256 = noted.sha256, noted = null))
+            }
+            true
+        }
 
     /** The walk follows its file to the new name and content. */
     @Synchronized
@@ -96,15 +111,14 @@ internal class UnqueuedWalks(
         val sha256 = sha256Hex(gpx)
         change { walks ->
             val walk = walks.remove(fileName)
-            if (walk != null) walks[newFileName] = walk.copy(fileName = newFileName, sha256 = sha256)
+            if (walk != null) walks[newFileName] = walk.copy(fileName = newFileName, sha256 = sha256, noted = null)
             walk != null
         }
     }
 
     /**
-     * Runs a rename of [fileName] with its walk left alone by [retry]: after a rename that keeps the name
-     * the file has a new hash before the walk does, and [retry] would give the walk up. No lock is held
-     * while [block] runs.
+     * Runs a rename of [fileName] with its walk left alone by [retry], which could otherwise queue the walk
+     * with the title the rename is replacing. No lock is held while [block] runs.
      */
     inline fun <T> whileRenaming(
         fileName: String,
@@ -130,7 +144,8 @@ internal class UnqueuedWalks(
 
     /**
      * Renames the file of a walk: [write] puts [gpx] under [newFileName], then [finish] removes the old file
-     * unless the name is kept. A [write] that fails leaves the walk with its old file.
+     * unless the name is kept. The walk notes what is to be written before [write] runs, so a kill at any step
+     * leaves it with a file it can be sent from, and a [write] that fails leaves it with its old one.
      */
     suspend fun <T> renaming(
         fileName: String,
@@ -140,6 +155,7 @@ internal class UnqueuedWalks(
         finish: suspend () -> T,
     ): T =
         whileRenaming(fileName) {
+            note(fileName, NotedRename(newFileName, sha256Hex(gpx)))
             write()
             renamed(fileName, newFileName, gpx)
             finish()
@@ -152,10 +168,38 @@ internal class UnqueuedWalks(
     ) {
         delete()
         // Off the main thread: a retry may hold the entries while it reads a walk.
-        withContext(Dispatchers.IO) {
-            if (Files.notExists(file.toPath())) forget(file.name)
-        }
+        withContext(Dispatchers.IO) { forgetIfGone(file) }
     }
+
+    /** Looked and forgotten under one lock: a new recording that takes the name keeps its entry. */
+    @Synchronized
+    private fun forgetIfGone(file: File) {
+        if (Files.notExists(file.toPath())) forget(file.name)
+    }
+
+    @Synchronized
+    private fun note(
+        fileName: String,
+        rename: NotedRename,
+    ) = change { walks ->
+        val walk = walks[fileName] ?: return@change false
+        // A rename in place that was cut short after its write left the file ahead of the entry.
+        val ahead = walk.noted?.takeIf { it.fileName == fileName && bytesOf(it) != null }
+        walks[fileName] = walk.copy(sha256 = ahead?.sha256 ?: walk.sha256, noted = rename)
+        true
+    }
+
+    /** The noted file's bytes if it is there with that hash. A failure to look is logged and reads as not. */
+    private fun bytesOf(noted: NotedRename): ByteArray? {
+        var bytes: ByteArray? = null
+        guarded { bytes = bytesOf(noted.fileName, noted.sha256) }
+        return bytes
+    }
+
+    private fun bytesOf(
+        fileName: String,
+        sha256: String,
+    ): ByteArray? = read(fileName)?.takeIf { sha256Hex(it) == sha256 }
 
     /** How many walks are neither queued nor set aside. One counts when the link cannot be asked. */
     fun waiting(outbox: () -> WatchOutbox): WaitingWalks {
@@ -172,7 +216,7 @@ internal class UnqueuedWalks(
     }
 
     /** Tries each walk once. The lock is taken per walk, so a save or a delete waits for one at most. */
-    fun retry(outbox: () -> WatchOutbox) = snapshot().first.forEach { walk -> guarded { retryOne(walk, outbox) } }
+    fun retry(outbox: () -> WatchOutbox) = guarded { snapshot().first.forEach { walk -> guarded { retryOne(walk, outbox) } } }
 
     @Synchronized
     private fun retryOne(
@@ -182,9 +226,9 @@ internal class UnqueuedWalks(
         if (entries[walk.fileName] != walk || walk.fileName in renaming) return
         val box = outbox()
         if (!box.holds(walk.activityId)) {
-            val gpx = read(walk.fileName)
-            // Another file may have the name by now; it is never sent under this walk's id.
-            if (gpx != null && sha256Hex(gpx) == walk.sha256) {
+            // Another file may have either name by now; it is never sent under this walk's id.
+            val gpx = walk.noted?.let { bytesOf(it.fileName, it.sha256) } ?: bytesOf(walk.fileName, walk.sha256)
+            if (gpx != null) {
                 box.add(gpx, walk.encoderVersion, newId = { walk.activityId })
             } else {
                 log("its file is gone or changed, so it is given up")
@@ -256,12 +300,19 @@ internal class UnqueuedWalks(
         }
 
     private fun parse(json: JSONObject): UnqueuedWalk {
-        val walk = UnqueuedWalk(json.getString(FILE), json.getString(SHA256), json.getString(ID), json.getString(ENCODER))
-        require(walk.fileName.isNotEmpty() && walk.fileName == File(walk.fileName).name)
-        require(SHA_PATTERN.matches(walk.sha256) && WatchOutbox.ID_PATTERN.matches(walk.activityId))
+        val noted = if (json.has(NEXT_FILE)) NotedRename(json.getString(NEXT_FILE), json.getString(NEXT_SHA256)) else null
+        val walk = UnqueuedWalk(json.getString(FILE), json.getString(SHA256), json.getString(ID), json.getString(ENCODER), noted)
+        requireFile(walk.fileName, walk.sha256)
+        noted?.let { requireFile(it.fileName, it.sha256) }
+        require(WatchOutbox.ID_PATTERN.matches(walk.activityId))
         require(walk.encoderVersion.length in 1..MAX_VERSION)
         return walk
     }
+
+    private fun requireFile(
+        fileName: String,
+        sha256: String,
+    ) = require(fileName.isNotEmpty() && fileName == File(fileName).name && SHA_PATTERN.matches(sha256))
 
     private fun save() =
         guarded {
@@ -272,6 +323,10 @@ internal class UnqueuedWalks(
                 json.put(SHA256, it.sha256)
                 json.put(ID, it.activityId)
                 json.put(ENCODER, it.encoderVersion)
+                it.noted?.let { noted ->
+                    json.put(NEXT_FILE, noted.fileName)
+                    json.put(NEXT_SHA256, noted.sha256)
+                }
                 array.put(json)
             }
             writeFileAtomically(dir(), WatchLinkNames.UNQUEUED_FILE, array.toString().toByteArray(Charsets.UTF_8), syncDir)
@@ -283,6 +338,8 @@ internal class UnqueuedWalks(
         private const val SHA256 = "sha256"
         private const val ID = "id"
         private const val ENCODER = "encoder"
+        private const val NEXT_FILE = "nextFile"
+        private const val NEXT_SHA256 = "nextSha256"
         private val SHA_PATTERN = Regex("[0-9a-f]{64}")
     }
 }

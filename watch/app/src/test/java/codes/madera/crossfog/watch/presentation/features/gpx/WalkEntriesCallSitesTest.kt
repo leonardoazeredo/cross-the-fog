@@ -19,23 +19,50 @@ class WalkEntriesCallSitesTest {
     fun everyFileWriteAndDeleteGoesThroughTheWaitingWalks() {
         sources.forEach { assertTrue("run from the app module: ${it.absolutePath}", it.isFile) }
         val text = sources.joinToString("\n") { it.readText() }
-        val held = calls(text, "unqueuedWalks.renaming(") + calls(text, "unqueuedWalks.deleting(")
-        listOf("gpxRepository.saveGpx", "gpxRepository.deleteGpxFile(").forEach { call ->
-            val found = Regex(Regex.escape(call)).findAll(text).map { it.range.first }.toList()
-            assertTrue("no $call was found", found.isNotEmpty())
-            assertEquals("$call outside the waiting walks", emptyList<Int>(), found.filterNot { at -> held.any { at in it } })
+        CALLS.forEach { call ->
+            assertTrue("no $call was found", call.findAll(text).any())
+            assertEquals("$call outside the waiting walks", emptyList<Int>(), outside(text, call))
         }
+    }
+
+    @Test
+    fun aCallSplitOverTwoLinesIsFound() {
+        val split = "gpxRepository\n    .saveGpx(name, gpx)\ngpxRepository\n    .deleteGpxFile(path)"
+        CALLS.forEach { assertEquals(1, outside(split, it).size) }
+        CALLS.forEach { assertEquals(emptyList<Int>(), outside("unqueuedWalks.deleting(file) {\n$split\n}", it)) }
+    }
+
+    @Test
+    fun theRetryIsStartedAtTheAppsStartAndAfterASave() {
+        val app = File("src/main/java/codes/madera/crossfog/watch/GlanceMapWearApp.kt").readText()
+        assertTrue(Regex("""applicationScope\.launch\s*\{\s*container\.retryUnqueuedWalks\(\)""").containsMatchIn(app))
+        val container = File("src/main/java/codes/madera/crossfog/watch/AppContainer.kt").readText()
+        val saved = calls(container, "onRecordingSaved = {", '{')
+        assertEquals(1, saved.size)
+        assertTrue(
+            Regex("""coroutineScope\.launch\s*\{\s*retryUnqueuedWalks\(\)""").containsMatchIn(container.substring(saved.single())),
+        )
+    }
+
+    /** Where [call] starts outside every `renaming` and `deleting`. */
+    private fun outside(
+        text: String,
+        call: Regex,
+    ): List<Int> {
+        val held = calls(text, "unqueuedWalks.renaming(") + calls(text, "unqueuedWalks.deleting(")
+        return call.findAll(text).map { it.range.first }.filterNot { at -> held.any { at in it } }.toList()
     }
 
     /** Where each call that starts with [opening] begins and ends, its trailing lambda included. */
     private fun calls(
         text: String,
         opening: String,
+        bracket: Char = '(',
     ): List<IntRange> =
         Regex(Regex.escape(opening))
             .findAll(text)
             .map { match ->
-                var end = closing(text, match.range.last)
+                var end = closing(text, match.range.first + opening.lastIndexOf(bracket))
                 val next = (end + 1 until text.length).firstOrNull { !text[it].isWhitespace() }
                 if (next != null && text[next] == '{') end = closing(text, next)
                 match.range.first..end
@@ -52,5 +79,9 @@ class WalkEntriesCallSitesTest {
             if (text[at] == close && --depth == 0) return at
         }
         error("unbalanced source")
+    }
+
+    private companion object {
+        val CALLS = listOf(Regex("""gpxRepository\s*\.\s*saveGpx"""), Regex("""gpxRepository\s*\.\s*deleteGpxFile\s*\("""))
     }
 }
