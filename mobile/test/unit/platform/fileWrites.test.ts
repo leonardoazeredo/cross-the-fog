@@ -47,9 +47,12 @@ vi.mock("expo-file-system", () => {
       this.uri = join(...parts);
     }
     get exists() {
-      return true;
+      return missed-- <= 0;
     }
-    create() {}
+    // As on Android: it looks too, and throws for a folder that is there unless it is told that this is fine.
+    create({ idempotent = false } = {}) {
+      if (!idempotent) throw new Error("it already exists");
+    }
     list() {
       return [...disk.keys()].filter((k) => k.startsWith(`${this.uri}/`)).map((uri) => ({ uri }));
     }
@@ -85,6 +88,15 @@ it("createText renames the temp file only after its content is written", async (
   expect(await fs.exists("pending.json.tmp")).toBe(false);
 });
 
+it("opens a folder that the first look missed", async () => {
+  const { Directory } = await import("expo-file-system");
+  const { createExpoFileStore } = await import("../../../src/platform/expoFileStore.js");
+  missed = 1;
+  const fs = createExpoFileStore(new Directory("files", "fog"));
+  disk.set("files/fog/a.zip", "a");
+  expect(await fs.list()).toEqual(["a.zip"]);
+});
+
 it("remove deletes a file that a look missed too, has nothing to do for one that is not there, and throws when it is refused", async () => {
   const { Directory } = await import("expo-file-system");
   const { createExpoFileStore } = await import("../../../src/platform/expoFileStore.js");
@@ -105,6 +117,13 @@ it("remove deletes a file that a look missed too, has nothing to do for one that
 
 it("shareExport hands the share sheet a file that already holds the export", async () => {
   const { shareExport } = await import("../../../src/platform/nativeHandlers.js");
+  await shareExport({ filename: "route.gpx", mime: "application/gpx+xml", text: "<gpx/>" });
+  expect(shared).toEqual([{ uri: "cache/exports/route.gpx", content: "<gpx/>" }]);
+});
+
+it("shareExport shares when the look missed its folder", async () => {
+  const { shareExport } = await import("../../../src/platform/nativeHandlers.js");
+  missed = 1;
   await shareExport({ filename: "route.gpx", mime: "application/gpx+xml", text: "<gpx/>" });
   expect(shared).toEqual([{ uri: "cache/exports/route.gpx", content: "<gpx/>" }]);
 });

@@ -22,6 +22,41 @@ interface HandOffResult {
   stuck?: number;
 }
 
+/** Held for as long as a restore runs, by whichever screen: until then no offer starts and no staged copy is released. */
+export interface RestoreHold {
+  held(): boolean;
+  /** `alone` is called when this was the last hold and no screen is there to hear of its end. */
+  during<R>(fn: () => Promise<R>, alone?: () => void): Promise<R>;
+  /** Tells a screen each time the last hold ends; returns what stops that. */
+  onEnd(listener: () => void): () => void;
+}
+
+export function createRestoreHold(): RestoreHold {
+  let holders = 0;
+  const listeners = new Set<() => void>();
+  return {
+    held: () => holders > 0,
+    async during(fn, alone) {
+      holders++;
+      try {
+        return await fn();
+      } finally {
+        holders--;
+        if (holders === 0) {
+          if (listeners.size === 0) alone?.();
+          for (const listener of listeners) listener();
+        }
+      }
+    },
+    onEnd(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
 export interface HandOffDeps {
   link: Pick<WatchLink, "pendingActivities" | "unreadableActivities" | "readActivity" | "release">;
   activities: Pick<ActivityStore, "add">;
@@ -29,6 +64,8 @@ export interface HandOffDeps {
   now(): number;
   /** Where failed releases are counted; without it a release that keeps failing is retried unseen. */
   releaseFailures?: ReleaseFailures;
+  /** The one that the flows of all screens share; without it a restore holds this flow alone. */
+  hold?: RestoreHold;
 }
 
 export interface HandOffFlow {
@@ -36,16 +73,15 @@ export interface HandOffFlow {
   run(): Promise<HandOffResult>;
   /**
    * Runs `fn` with the hand-off held: no offer starts, and an activity committed meanwhile keeps its
-   * staged copy. The caller runs the hand-off again once `fn` settles.
+   * staged copy. Whoever hears of the hold's end runs the hand-off again.
    */
-  hold<R>(fn: () => Promise<R>): Promise<R>;
+  hold: RestoreHold["during"];
 }
 
 const warn = (what: string, e: unknown) => warnClass("hand-off", what, e);
 
 export function createHandOffFlow(deps: HandOffDeps): HandOffFlow {
-  const { link, activities } = deps;
-  let held = 0;
+  const { link, activities, hold = createRestoreHold() } = deps;
 
   // The count is bookkeeping for a line on the page; its failure must not undo or stop the hand-off.
   let countsOk = true;
@@ -103,7 +139,7 @@ export function createHandOffFlow(deps: HandOffDeps): HandOffFlow {
 
     // A restore may have replaced the database this commit went to, or a start still can when a restore was left
     // unfinished; the staged copy stays, so a later run stores the activity wherever it is missing and releases it.
-    if (held > 0 || provisional) return { stored, released: false };
+    if (hold.held() || provisional) return { stored, released: false };
     // Only after the commit: a crash from here on leaves the copy staged, and the next run finds the
     // activity known, stores nothing and releases.
     try {
@@ -136,7 +172,7 @@ export function createHandOffFlow(deps: HandOffDeps): HandOffFlow {
     }
     for (const { activityId } of pending) {
       // A pass stopped early has no whole count, so `result.unreadable` stays null.
-      if (held > 0) return result;
+      if (hold.held()) return result;
       const outcome = await handle(activityId);
       if (outcome === "unreadable") {
         if (unreadable !== null) unreadable++;
@@ -180,14 +216,5 @@ export function createHandOffFlow(deps: HandOffDeps): HandOffFlow {
     return waiting;
   }
 
-  async function hold<R>(fn: () => Promise<R>): Promise<R> {
-    held++;
-    try {
-      return await fn();
-    } finally {
-      held--;
-    }
-  }
-
-  return { run, hold };
+  return { run, hold: hold.during };
 }

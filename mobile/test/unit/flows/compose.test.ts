@@ -373,6 +373,36 @@ describe("composed flows", () => {
     });
   });
 
+  it("leaves the page with the count of the last pass when an earlier one waits longer for its list", async () => {
+    const { link, activities, routes } = setup();
+    const unread = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const sent: NativeToWeb[] = [];
+    let listed = () => {};
+    const slow = new Promise<void>((resolve) => {
+      listed = resolve;
+    });
+    const flows = createFlows({
+      revisionOf,
+      link,
+      activities: { ...activities, listReadable: () => slow.then(activities.listReadable) },
+      routes,
+      send: (m) => sent.push(m),
+      now: () => 0,
+    });
+    link.stage({ activityId: A, encoderVersion: "e", gpx: GPX });
+    link.stageUnreadable(unread);
+    const earlier = flows.handOffNow();
+    await settle();
+    await link.release(unread);
+    await flows.handOffNow();
+    listed();
+    await earlier;
+
+    expect(sent.flatMap((m) => (m.type === "unreadableActivities" ? [m.count] : []))).toEqual([
+      1, 0,
+    ]);
+  });
+
   it("repeats a count above zero when the page is ready, since a new page shows none", async () => {
     const { link, sent, flows } = setup();
     link.stageUnreadable(A);

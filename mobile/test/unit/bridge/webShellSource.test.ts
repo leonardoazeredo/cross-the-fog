@@ -29,6 +29,39 @@ it("WebShell names the page in each message and each death", () => {
   expect(src.match(/controller\.(onWebMessage|onProcessGone)/g)).toHaveLength(3);
 });
 
+// Android can make the screen again while the flows of the old one go on, so what a second set of would harm is the shell's.
+it("WebShell takes the store, the guard and the restore's hold from the one shell, and clears the cache through it", () => {
+  const src = readFileSync(new URL("../../../src/WebShell.tsx", import.meta.url), "utf-8");
+  expect(src).toMatch(/const \{ fs, store, guard, hold, cleanOnce \} = openShell\(\);/);
+  expect(src).toMatch(/createFlows\(\{[^}]*\n\s+hold,/);
+  expect(src).toMatch(/cleanOnce\(\[scratch\.clear, exportFlow\.clear, clearShareCopies\]\);/);
+  expect(src).not.toMatch(
+    /createFogStore|createReloadGuard|createRestoreHold|\.clear\(|clearShareCopies\(/,
+  );
+  const native = readFileSync(
+    new URL("../../../src/flows/nativeShell.ts", import.meta.url),
+    "utf-8",
+  );
+  expect(native).toMatch(/^export const openShell = createShell\(\{/m);
+});
+
+// What a gone screen has asked is never answered, and a restore that waits for it would hold back every screen's walks.
+it("WebShell ends its passphrase request and the wait for a restore's file from the cleanup of a once-per-mount effect", () => {
+  const src = readFileSync(new URL("../../../src/WebShell.tsx", import.meta.url), "utf-8");
+  expect(src).toMatch(/useEffect\(\(\) => \(\) => passphrases\.end\(\), \[passphrases\]\);/);
+  for (const mode of ["backup", "restore"])
+    expect(src).toContain(`askPassphrase: () => passphrases.ask("${mode}")`);
+  expect(src).toContain("pickFile: () => passphrases.untilEnd(pickRestoreFile()),");
+  // Flows that went on would hear the end of the restore for a page that is gone, and no screen would seem to be missing.
+  expect(src).toContain("useEffect(() => flows.start(), [flows]);");
+});
+
+// Under another name the app would start without the fog that is saved on the phone.
+it("the shell opens the saved fog in the document folder, under the name it has on every phone", () => {
+  const src = readFileSync(new URL("../../../src/flows/nativeShell.ts", import.meta.url), "utf-8");
+  expect(src).toContain('createExpoFileStore(new Directory(Paths.document, "fog"))');
+});
+
 // The fog folder's listing is read as the saved fog's files, so a counts file there would be read as one.
 it("WebShell keeps the release failure counts in the hand-off directory, not the fog one", () => {
   const src = readFileSync(new URL("../../../src/WebShell.tsx", import.meta.url), "utf-8");
