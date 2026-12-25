@@ -58,6 +58,7 @@ const CROSSFOG_PAGE_FIELDS: Record<LeafPaths<CrossfogPageApi>, FieldKind> &
   "history.setUnreadable": "function",
   "history.setStuck": "function",
   "history.setState": "function",
+  "history.unpairFailed": "function",
   routeStatus: "function",
   linkStatus: "function",
   exportStatus: "function",

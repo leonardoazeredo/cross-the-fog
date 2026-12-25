@@ -40,6 +40,12 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
   val logged = CopyOnWriteArrayList<String>()
   val emitted = CopyOnWriteArrayList<Pair<String, String?>>()
 
+  /** Each "paired" the page was told. */
+  val pairedSaid = CopyOnWriteArrayList<Boolean>()
+
+  /** Before the page is told the status. */
+  @Volatile var onSayStatus: () -> Unit = {}
+
   /** Each opening that was asked for. */
   val opens = CopyOnWriteArrayList<Pair<Inet4Address, Int>>()
   val servers = CopyOnWriteArrayList<Server>()
@@ -192,6 +198,10 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
     phoneLinkFor(LinkStores({ dir }, { sealKey }, StagingStores(), syncDir = { onSync() }), identity, listening, { logged += it }) { name, payload ->
       notUnderLock("emit")
       if (name == "activityStaged") onEmit()
+      if (name == "linkStatus") {
+        onSayStatus()
+        pairedSaid += payload["paired"] as Boolean
+      }
       emitted += name to (payload["routeId"] ?: payload["activityId"]) as String?
     }
   }

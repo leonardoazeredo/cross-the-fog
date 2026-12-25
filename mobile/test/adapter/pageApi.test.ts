@@ -70,6 +70,7 @@ it("installs window.crossfog", () => {
     "restore",
     "retryHistory",
     "sendRoute",
+    "unpair",
   ]);
 });
 
@@ -82,6 +83,7 @@ it("posts each call as exactly one message", () => {
   crossfog.backup();
   crossfog.restore();
   crossfog.openPairing();
+  crossfog.unpair();
   expect(sent).toEqual([
     { v: 1, type: "sendRoute", route },
     { v: 1, type: "needTrack", activityId },
@@ -90,6 +92,7 @@ it("posts each call as exactly one message", () => {
     { v: 1, type: "backup" },
     { v: 1, type: "restore" },
     { v: 1, type: "openPairing" },
+    { v: 1, type: "unpair" },
   ]);
 });
 

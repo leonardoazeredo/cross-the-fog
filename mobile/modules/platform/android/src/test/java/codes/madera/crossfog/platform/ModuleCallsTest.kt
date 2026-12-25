@@ -53,10 +53,11 @@ class ModuleCallsTest {
     assertEquals(name, listOf(line), logged)
   }
 
-  /** The two calls that build the link, for a link whose making throws [e]. */
+  /** The calls that build the link, for a link whose making throws [e]. */
   private fun linkCalls(e: Exception) = mapOf<String, () -> Unit>(
     "status" to { statusCall(log) { throw e } },
     "pair" to { runBlocking { pairWatchCall(log, { throw e }, qr) } },
+    "unpair" to { unpairCall(log) { throw e } },
   )
 
   @Test
@@ -123,6 +124,28 @@ class ModuleCallsTest {
     }
     assertEquals(mapOf("paired" to true, "reachable" to false), statusCall(log) { LinkState(pinned) })
     assertEquals(emptyList<String>(), logged)
+  }
+
+  /** The call goes through the link, so that who listens is told. */
+  @Test
+  fun anUnpairClearsThePinAndTellsWhoListens() {
+    var unpairs = 0
+    val stores = StagingStores()
+    val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+    val link = PhoneLink(
+      staging = stores.forDir(File(tmp.root, "staging"), StoreKind.STAGING, { key }, {}),
+      outbox = stores.forDir(File(tmp.root, "outbox"), StoreKind.OUTBOX, { key }, {}),
+      linkDir = File(tmp.root, "link"),
+      syncDir = {},
+      identity = noIdentity { true },
+      log = log,
+      onPairing = {},
+      onUnpair = { unpairs++ },
+    ) { _, _ -> }
+    link.pins.put(ByteArray(32) { 1 })
+    unpairCall(log) { link }
+    assertNull(link.pins.get())
+    assertEquals(1, unpairs)
   }
 
   @Test

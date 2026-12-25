@@ -159,6 +159,7 @@ async function phone(saved: "a" | null, files?: Map<string, Uint8Array>): Promis
       needTrack: done,
       deleteActivity: done,
       retryHistory: done,
+      unpair: done,
       ...flows,
     },
   });

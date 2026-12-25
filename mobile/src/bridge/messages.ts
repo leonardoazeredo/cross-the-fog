@@ -150,6 +150,7 @@ export const WEB_TO_NATIVE_MESSAGES = {
   ],
   openAbout: [z.object({ v: z.literal(1), type: z.literal("openAbout") })],
   openPairing: [z.object({ v: z.literal(1), type: z.literal("openPairing") })],
+  unpair: [z.object({ v: z.literal(1), type: z.literal("unpair") })],
   "back:result": [
     z.object({ v: z.literal(1), type: z.literal("back:result"), handled: z.boolean() }),
   ],
@@ -242,6 +243,8 @@ export const PAGE_MESSAGES = {
       revision: routeRevision.optional(),
     }),
   ],
+  // The answer to an `unpair` the phone could not do; one that worked is told by `linkStatus`.
+  unpairFailed: [z.object({ v: z.literal(1), type: z.literal("unpairFailed") })],
   linkStatus: [
     z.object({
       v: z.literal(1),

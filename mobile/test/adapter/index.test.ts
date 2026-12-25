@@ -24,6 +24,7 @@ const page = {
     setUnreadable: vi.fn(),
     setStuck: vi.fn(),
     setState: vi.fn(),
+    unpairFailed: vi.fn(),
   },
   routeStatus: vi.fn(),
   linkStatus: vi.fn(),
@@ -91,6 +92,11 @@ describe("web-adapter/index boot", () => {
   it("forwards routeStatus to the page", () => {
     fromNative({ v: 1, type: "routeStatus", routeId: ACTIVITY, state: "waiting" });
     expect(page.routeStatus).toHaveBeenCalledWith({ routeId: ACTIVITY, state: "waiting" });
+  });
+
+  it("forwards unpairFailed to the History tab", () => {
+    fromNative({ v: 1, type: "unpairFailed" });
+    expect(page.history.unpairFailed).toHaveBeenCalledOnce();
   });
 
   it("forwards linkStatus to the page", () => {

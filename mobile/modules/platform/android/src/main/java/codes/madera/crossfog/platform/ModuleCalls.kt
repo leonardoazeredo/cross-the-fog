@@ -6,13 +6,16 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// The module's link status, pairing and listing calls, and the wrappers that give a failure its code. They are outside
+// The module's link status, pairing, unpairing and listing calls, and the wrappers that give a failure its code. They are outside
 // PlatformModule, and take the log as an argument, so that a JVM test sees which code a failure gets.
 
 internal fun statusCall(log: (String) -> Unit, state: () -> LinkState): Map<String, Any?> = coded(log) {
   val status = state().status()
   mapOf("paired" to status.paired, "reachable" to status.reachable)
 }
+
+/** Through [LinkState], so that who listens for the watch is told. */
+internal fun unpairCall(log: (String) -> Unit, link: () -> PhoneLink) = coded(log) { link().state.unpair() }
 
 /** [PhonePairing.pair]. */
 internal typealias StartPairing = (qr: String, onOutcome: (PairFailureKind?) -> Unit) -> Unit

@@ -134,6 +134,7 @@ export function createFlows(deps: ComposeDeps): ComposedFlows {
       runHandOff();
     },
     sendRoute: sendFlow.sendRoute,
+    unpair: sendFlow.unpair,
     needTrack: history.needTrack,
     deleteActivity: history.deleteActivity,
     ...(deps.exportFlow && { exportBinary: deps.exportFlow.onChunk }),

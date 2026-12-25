@@ -632,3 +632,12 @@ describe("composed flows", () => {
     expect(sent.map((m) => m.type)).toEqual(["activities"]);
   });
 });
+
+it("unpairs through the flows the page's message reaches", async () => {
+  const { link, sent, flows } = setup();
+  await link.pair("payload");
+  flows.start();
+  await flows.unpair();
+  expect((await link.status()).paired).toBe(false);
+  expect(sent.filter((m) => m.type === "linkStatus")).toHaveLength(1);
+});

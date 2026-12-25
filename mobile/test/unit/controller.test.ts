@@ -102,6 +102,7 @@ function createHarness(
     needTrack: vi.fn(done),
     deleteActivity: vi.fn(done),
     retryHistory: vi.fn(done),
+    unpair: vi.fn(done),
     exportBinary: vi.fn(done),
     backup: vi.fn(done),
     restore: vi.fn(() => Promise.resolve(false)),
@@ -145,6 +146,7 @@ function createHarness(
           needTrack: flows.needTrack,
           deleteActivity: flows.deleteActivity,
           retryHistory: flows.retryHistory,
+          unpair: flows.unpair,
         }
       : flows,
     ...(opts.devHandler === false ? {} : { devAddActivity }),
@@ -826,6 +828,13 @@ it.each(["openAbout", "openPairing"] as const)("%s delegates to the dep", async 
   expect([h.openAbout, h.openPairing].map((fn) => fn.mock.calls.length)).toEqual(
     type === "openAbout" ? [1, 0] : [0, 1],
   );
+});
+
+it("unpair goes to the flow", async () => {
+  const h = createHarness();
+  await h.c.start();
+  await h.c.onWebMessage({ v: 1, type: "unpair" });
+  expect(h.flows.unpair).toHaveBeenCalledOnce();
 });
 
 it("back:result with handled=true does not exit or notify", async () => {

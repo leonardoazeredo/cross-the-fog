@@ -117,7 +117,7 @@ class PlatformModule : Module() {
     // Makes no link: without one no pairing runs.
     AsyncFunction("cancelPair") { processPhoneLink.ifMade()?.pairing?.cancel() }
 
-    AsyncFunction("unpair") { coded(log) { link.state.unpair() } }
+    AsyncFunction("unpair") { unpairCall(log) { link } }
 
     AsyncFunction("pendingActivities") { pendingActivitiesCall(log, stores.stagingDir) { stores.staging } }
 

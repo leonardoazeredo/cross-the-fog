@@ -84,6 +84,7 @@ const WEB_TO_NATIVE: Record<string, Row> = {
   openExternal: { valid: { url: "https://example.com/" }, bad: { url: "ftp://example.com/" } },
   openAbout: { valid: {} },
   openPairing: { valid: {} },
+  unpair: { valid: {} },
   "back:result": { valid: { handled: true }, bad: { handled: "yes" } },
   sendRoute: { valid: { route }, bad: { route: { ...route, waypoints: [] } } },
   needTrack: { valid: { activityId: uuid }, bad: { activityId: "x" } },
@@ -117,6 +118,7 @@ const NATIVE_TO_WEB: Record<string, Row> = {
     valid: { routeId: uuid, state: "waiting" },
     bad: { routeId: uuid, state: "lost" },
   },
+  unpairFailed: { valid: {} },
   linkStatus: {
     valid: { paired: true, reachable: false },
     bad: { paired: "yes", reachable: false },
@@ -146,12 +148,12 @@ const msg = (type: string, fields: Record<string, unknown>, v = 1) =>
 
 it("lists every page-to-app type of the schema, and no other", () => {
   expect(Object.keys(WEB_TO_NATIVE).sort()).toEqual([...WEB_TO_NATIVE_TYPES].sort());
-  expect(WEB_TO_NATIVE_TYPES).toHaveLength(21);
+  expect(WEB_TO_NATIVE_TYPES).toHaveLength(22);
 });
 
 it("lists every app-to-page type of the schema, and no other", () => {
   expect(Object.keys(NATIVE_TO_WEB).sort()).toEqual([...NATIVE_TO_WEB_TYPES].sort());
-  expect(NATIVE_TO_WEB_TYPES).toHaveLength(17);
+  expect(NATIVE_TO_WEB_TYPES).toHaveLength(18);
 });
 
 it("has no type in both directions", () => {

@@ -667,3 +667,130 @@ describe("send", () => {
 async function flush(): Promise<void> {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 }
+
+describe("unpair", () => {
+  it("asks the link, and leaves the row to its status", async () => {
+    const { link, sent, flow } = setup();
+    await link.pair("payload");
+    sent.length = 0;
+    await flow.unpair();
+    expect(sent).toEqual([{ v: 1, type: "linkStatus", paired: false, reachable: false }]);
+  });
+
+  it("answers unpairFailed when the link refuses, and logs the class only", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { link, sent } = setup(false);
+      const flow = createSendFlow({
+        revisionOf,
+        link: {
+          ...link,
+          unpair: async () => {
+            throw new RangeError("link/pin.v1");
+          },
+        },
+        routes: createMemoryRouteStore(),
+        send: (m) => sent.push(m),
+      });
+      await expect(flow.unpair()).resolves.toBeUndefined();
+      expect(sent).toEqual([{ v: 1, type: "unpairFailed" }]);
+      valid(sent);
+      expect(warn.mock.calls).toEqual([[expect.any(String), "RangeError"]]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("a status after an unpair that failed", () => {
+  it("still reaches the page", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { link, sent } = setup(false);
+    const flow = createSendFlow({
+      revisionOf,
+      link: {
+        ...link,
+        unpair: async () => {
+          throw new Error("module unavailable");
+        },
+      },
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+    });
+    flow.start();
+    await flow.unpair();
+    link.setStatus({ paired: true, reachable: false });
+    expect(sent).toEqual([
+      { v: 1, type: "unpairFailed" },
+      { v: 1, type: "linkStatus", paired: true, reachable: false },
+    ]);
+    warn.mockRestore();
+  });
+});
+
+describe("a status that changes while the current one is read", () => {
+  it("is the one the page is told last", async () => {
+    const { link, sent } = setup(false);
+    let read = () => {};
+    const flow = createSendFlow({
+      revisionOf,
+      link: {
+        ...link,
+        discardUnreadableRoutes: () =>
+          new Promise<number>((done) => {
+            read = () => done(1);
+          }),
+      },
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+    });
+    flow.start();
+    const asked = flow.sendStatus();
+    await flush();
+    link.setStatus({ paired: true, reachable: false });
+    read();
+    await asked;
+    expect(sent).toEqual([
+      { v: 1, type: "linkStatus", paired: true, reachable: false },
+      { v: 1, type: "linkStatus", paired: true, reachable: false, unsentRoutes: 1 },
+    ]);
+  });
+
+  it("is the one the page is told last, also when the answer then says otherwise", async () => {
+    const { link, sent } = setup(false);
+    let answer = () => {};
+    const flow = createSendFlow({
+      revisionOf,
+      link: {
+        ...link,
+        status: () =>
+          new Promise((done) => {
+            answer = () => done({ paired: false, reachable: false });
+          }),
+      },
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+    });
+    flow.start();
+    const asked = flow.sendStatus();
+    link.setStatus({ paired: true, reachable: false });
+    answer();
+    await asked;
+    expect(sent.at(-1)).toEqual({ v: 1, type: "linkStatus", paired: true, reachable: false });
+  });
+
+  it("is not one from before it was asked", async () => {
+    const { link, sent } = setup(false);
+    const flow = createSendFlow({
+      revisionOf,
+      link: { ...link, status: async () => ({ paired: true, reachable: false }) },
+      routes: createMemoryRouteStore(),
+      send: (m) => sent.push(m),
+    });
+    flow.start();
+    link.setStatus({ paired: false, reachable: false });
+    sent.length = 0;
+    await flow.sendStatus();
+    expect(sent).toEqual([{ v: 1, type: "linkStatus", paired: true, reachable: false }]);
+  });
+});
