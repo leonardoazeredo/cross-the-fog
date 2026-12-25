@@ -197,7 +197,7 @@ export function createFogStore(
   // change that can end with no pointer deletes a zip before the file that names it: cut short, it leaves a name without a
   // zip, which the next start clears. With nothing saved, a zip can still stay until the start after the next import
   // that is kept: when the app is killed in beginImport, whose zip comes before pending.json, and when an import is dropped
-  // while the folder cannot be listed.
+  // while the folder cannot be listed or its zip cannot be deleted.
   let lastChange: Promise<unknown> = Promise.resolve();
   function inTurn<T>(change: () => Promise<T>): Promise<T> {
     const done = lastChange.then(change);
