@@ -4,12 +4,14 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.system.ErrnoException
 import java.security.InvalidKeyException
 import java.security.KeyStoreException
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ModuleFailuresTest {
@@ -28,7 +30,20 @@ class ModuleFailuresTest {
 
   @Test
   fun aMalformedKeyIsInvalidArgument() {
-    assertEquals("ERR_INVALID_ARGUMENT", keyCallFailure(IllegalArgumentException("bad")).code)
+    val refused = assertThrows(IllegalArgumentException::class.java) { databaseKeyFromHex("zz") }
+    assertEquals("ERR_INVALID_ARGUMENT", keyCallFailure(refused).code)
+  }
+
+  @Test
+  fun anArgumentRefusedElsewhereIsNotAMalformedKey() {
+    val failure = keyCallFailure(IllegalArgumentException("bad"))
+    assertEquals("ERR_KEY_UNAVAILABLE", failure.code)
+    assertEquals("cannot reach the database key", failure.message)
+  }
+
+  @Test
+  fun aFailedFolderSyncIsAStorageFailure() {
+    assertEquals("ERR_STORAGE", stagingCallFailure(ErrnoException("fsync", 5))?.code)
   }
 
   @Test
