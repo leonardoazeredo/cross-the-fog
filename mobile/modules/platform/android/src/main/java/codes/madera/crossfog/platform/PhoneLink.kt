@@ -7,7 +7,7 @@ import java.io.File
 
 /**
  * The phone's half of the link over its stores, built once per process: what the page asks of it
- * ([state]), the route queue and the activity sink a transport session will use ([routes], [sink]),
+ * ([state]), the route queue and the activity sink a session uses ([routes], [sink]),
  * the session's close and refusal handler ([events]), pairing ([pairing]), and the pin store ([pins]). Sessions must use
  * that one: [state] clears a pin whose key is gone under its monitor, which another instance would not share.
  * [identity] is asked whether it is there under that monitor, so it must not touch the pairing, whose lock is taken first.
@@ -16,8 +16,9 @@ import java.io.File
  * page queues it again: it was moved aside, or could not be and stays in the outbox.
  *
  * Who listens for the watch hears two things apart, each on the thread that caused it: [onPairing], the pairing may have
- * changed, before each announcement of the status and whatever becomes of that; and [onUnpair], an unpair was asked for,
- * once the clear has worked or failed. Both must return at once and not throw.
+ * changed, once a pairing's store of its pin or the clear of a stale one has worked or failed, and before each announcement
+ * of the status and whatever becomes of that; and [onUnpair], an unpair was asked for, once the clear has worked or failed.
+ * Both must return at once and not throw, and [onPairing] must wait for nothing: the pairing's lock is held after the store.
  */
 internal class PhoneLink(
   staging: StagingStore,
@@ -26,15 +27,26 @@ internal class PhoneLink(
   syncDir: (File) -> Unit,
   identity: LinkIdentity,
   log: (String) -> Unit,
-  onPairing: () -> Unit = {},
-  onUnpair: () -> Unit = {},
+  onPairing: () -> Unit,
+  onUnpair: () -> Unit,
   emit: (name: String, payload: Map<String, Any?>) -> Unit,
 ) {
   private val ledger = ItemLedger(FileLedgerStore(linkDir, syncDir), ItemKind.ROUTE)
 
   val pins: PinStore = FilePinStore(linkDir, syncDir)
 
-  val pairing = PhonePairing(pins, identity, ::announceStatus, log)
+  // Who listens hears of the pin here, before the pairing's own connection is over. Also after a throw, which can come
+  // with the new pin in its place.
+  private val pairingPins = object : PinStore by pins {
+    override fun put(pin: ByteArray) =
+      try {
+        pins.put(pin)
+      } finally {
+        onPairing()
+      }
+  }
+
+  val pairing = PhonePairing(pairingPins, identity, ::announceStatus, log)
 
   val state = LinkState(
     pins,

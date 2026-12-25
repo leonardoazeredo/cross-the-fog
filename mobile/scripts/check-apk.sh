@@ -15,9 +15,9 @@ fail() { echo "FAIL $1"; exit 1; }
 
 BADGING="$("$AAPT2" dump badging "$APK")"
 
-# 1. Permissions: exactly these two. androidx.core adds the one other name, the app's own receiver permission.
+# 1. Permissions: exactly these four. androidx.core adds the one other name, the app's own receiver permission.
 APP_ID="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<<"$BADGING")"
-WANT="android.permission.CAMERA android.permission.INTERNET"
+WANT="android.permission.ACCESS_NETWORK_STATE android.permission.CAMERA android.permission.CHANGE_WIFI_MULTICAST_STATE android.permission.INTERNET"
 PERMS="$("$AAPT2" dump permissions "$APK" | sed -n "s/^uses-permission[^:]*: name='\([^']*\)'.*/\1/p" |
   { grep -vxF "$APP_ID.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" || true; } | LC_ALL=C sort -u | paste -sd ' ' -)"
 [[ "$PERMS" == "$WANT" ]] || fail "permissions (want: $WANT; found: $PERMS)"

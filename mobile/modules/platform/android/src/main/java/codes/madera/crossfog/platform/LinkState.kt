@@ -1,6 +1,7 @@
 package codes.madera.crossfog.platform
 
 import codes.madera.crossfog.link.PinStore
+import java.security.UnrecoverableKeyException
 
 internal data class LinkStatus(val paired: Boolean, val reachable: Boolean)
 
@@ -11,13 +12,13 @@ internal sealed interface PairedLook {
 
   data object NotPaired : PairedLook
 
-  /** The pin or the key could not be looked up, which is no proof of either. With the pin if that much was read. */
-  class CannotTell(val why: Throwable, val pin: ByteArray?) : PairedLook
+  /** The pin or the key could not be looked up, or a pin is there and no key. */
+  class CannotTell(val why: Throwable) : PairedLook
 }
 
 /**
- * What the page can ask of the link today, and the listener with [look]. Nothing looks for the watch yet, so [status]
- * reports nothing reachable. "Paired" is a pin together with the Keystore key it was paired for. [clearPin] is what
+ * What the page can ask of the link today, and the listener with [look]. Whether a watch is connected is not looked at, so
+ * [status] reports nothing reachable. "Paired" is a pin together with the Keystore key it was paired for. [clearPin] is what
  * [unpair] clears the pin with: the pairing's, which also ends a pairing that runs.
  */
 internal class LinkState(
@@ -37,17 +38,20 @@ internal class LinkState(
 
   /**
    * Whether the phone is paired, for a caller to whom a failure must not read as "not paired", as it does in [status].
-   * Unlike that, it leaves a pin whose key is gone where it is. It may block in the Keystore.
+   * Unlike that, it leaves a pin whose key is gone where it is, and cannot tell. It may block in the Keystore.
    */
-  fun look(): PairedLook {
-    var pin: ByteArray? = null
-    return try {
-      pin = pins.get()
-      if (pin != null && identityPresent()) PairedLook.Paired(pin) else PairedLook.NotPaired
+  fun look(): PairedLook =
+    try {
+      val pin = pins.get()
+      when {
+        pin == null -> PairedLook.NotPaired
+        identityPresent() -> PairedLook.Paired(pin)
+        // On Android 10 and 11 a Keystore that cannot be reached answers like one without the key.
+        else -> PairedLook.CannotTell(UnrecoverableKeyException("the key of the pairing is not there"))
+      }
     } catch (t: Throwable) {
-      PairedLook.CannotTell(t, pin)
+      PairedLook.CannotTell(t)
     }
-  }
 
   /**
    * Tells the page the status as it is stored now, and returns what it said last. It looks again after each event,
@@ -55,13 +59,15 @@ internal class LinkState(
    * event must be the true one. A status that cannot be read is not said, and the page keeps what it had: "not paired"
    * would be wrong with the pin still there. Null when nothing was said. Never call it with a lock held.
    *
-   * [onPairing] comes first: what was stored has to reach who listens for the watch, also when the look here throws.
+   * [onPairing] comes first: what was stored has to reach who listens for the watch, also when the look here throws. It
+   * comes again when that look clears the pin or tries to, since who listens may have looked before that.
    */
   fun announce(): LinkStatus? {
     onPairing()
     var said: LinkStatus? = null
     while (true) {
-      val now = read().first
+      val (now, cleared) = read()
+      if (cleared) onPairing()
       if (now == null || now == said) return said
       onChange(now)
       said = now
@@ -87,7 +93,8 @@ internal class LinkState(
       }
     } catch (e: Exception) {
       // A pin store that cannot be read is no proof of a pairing or of none, and a Keystore that cannot answer
-      // says nothing about the key. The next status asks again.
+      // says nothing about the key. The next status asks again. A clear that threw may have removed the pin before that.
+      if (paired == false) onPairing()
     }
     return paired?.let { LinkStatus(it, reachable = false) } to cleared
   }

@@ -97,11 +97,11 @@ class PhoneLinkPairingTest {
     assertEquals(listOf(false, "the pairing's own event", true), said.toList())
   }
 
-  /** Whether it is the same watch is not for the link to say. */
+  /** Of each twice: once its pin is stored, and before it is announced. Whether it is the same watch is not for the link to say. */
   @Test
   fun theListenerHearsOfEachPairingAlsoOfTheSameWatch() {
     repeat(2) { PairingWatch().use { assertNull(pair(it.qr)) } }
-    assertEquals(listOf("pairing", "pairing"), heard.toList())
+    assertEquals(List(2 * 2) { "pairing" }, heard.toList())
   }
 
   @Test

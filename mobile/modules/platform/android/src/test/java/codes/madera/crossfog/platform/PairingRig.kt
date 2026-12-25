@@ -143,6 +143,9 @@ internal class PairingWatch(private val identity: Identity = PairingKeys.watch) 
 
   /** Runs on the watch's session thread before it stores the phone's key, and so before it says done. */
   @Volatile var beforeStore: () -> Unit = {}
+
+  /** Once all is said, before this end of the connection is closed. */
+  @Volatile var beforeEnd: () -> Unit = {}
   private val pins = object : PinStore {
     override fun get() = pin
 
@@ -158,7 +161,7 @@ internal class PairingWatch(private val identity: Identity = PairingKeys.watch) 
   private val listener = Listener { socket ->
     val ended = CountDownLatch(1)
     SessionDriver(
-      socket.getInputStream(), socket.getOutputStream(), socket::shutdownOutput, socket::close,
+      socket.getInputStream(), socket.getOutputStream(), { beforeEnd().also { socket.shutdownOutput() } }, socket::close,
       clock, PATIENT.session, {}, ended::countDown,
     ) { raw -> Sessions.pairingWatch(raw, identity, offer, pins, clock, PATIENT.session, Quiet) }.start()
     ended.await(WAIT_S, TimeUnit.SECONDS)

@@ -63,6 +63,15 @@ internal fun discardUnreadableRoutesCall(log: (String) -> Unit, store: () -> Sta
   return removed
 }
 
+/** Wakes [listening] after the store, or an open session could look at the queue too early. */
+internal fun queueRouteCall(log: (String) -> Unit, link: () -> PhoneLink, listening: PhoneListening, routeJson: String) {
+  coded(log) {
+    val bytes = routeJson.toByteArray(Charsets.UTF_8)
+    link().routes.queue(Frames.parseRouteOffer(bytes).routeId, bytes)
+  }
+  listening.wake()
+}
+
 internal inline fun <T> coded(log: (String) -> Unit, block: () -> T): T =
   try {
     block()

@@ -75,6 +75,8 @@ class PhoneLinkOutboxTest {
     syncDir = { if (linkSyncFails) throw IOException("sync") },
     identity = noIdentity(),
     log = { logged += it },
+    onPairing = {},
+    onUnpair = {},
   ) { name, payload -> emitted += name to payload }
 
   private fun restart() {

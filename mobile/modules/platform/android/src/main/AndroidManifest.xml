@@ -1,4 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- For listening for the paired watch while the app is open: the phone's address on Wi-Fi, and to be found by it there. -->
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
   <!-- For the screen that scans the watch's pairing QR. -->
   <uses-permission android:name="android.permission.CAMERA" />
   <!-- The permission implies both as required, and the Play Store would then hide the app from a device without them. -->

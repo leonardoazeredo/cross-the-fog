@@ -33,6 +33,8 @@ class PhoneLinkTest {
     syncDir = {},
     identity = noIdentity(identityPresent),
     log = {},
+    onPairing = {},
+    onUnpair = {},
   ) { name, payload ->
     emitted += name to payload
     onEmit()

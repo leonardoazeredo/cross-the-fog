@@ -9,15 +9,30 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
- * Announces the phone's service on the network that has the address, with the port, and returns what takes that back. The
- * last argument is for a failure that comes later, from any thread. A throw has announced nothing.
+ * The phone's place on one Wi-Fi network. It is one object for as long as that network has the address, so another object
+ * is another network or another address, also when the address reads the same.
  */
-internal typealias Announce = (address: Inet4Address, port: Int, onFailed: () -> Unit) -> AutoCloseable
+internal interface WifiPlace {
+  val address: Inet4Address
+
+  /**
+   * Announces the phone's service with [port] on this network only, and returns what takes that back. [onFailed] is for a
+   * failure that comes later, from any thread. A throw has announced nothing.
+   */
+  fun announce(port: Int, onFailed: () -> Unit): AutoCloseable
+}
+
+/**
+ * Tells the phone's place on Wi-Fi, now and at each change, from any thread and until what it returns is closed. Null is
+ * for none; it need not say so when there was none before. A throw has started nothing.
+ */
+internal typealias WatchWifi = (tell: (WifiPlace?) -> Unit) -> AutoCloseable
 
 /**
  * Decides when the phone listens for its watch, and keeps the [PhoneListener] of the moment: one runs while the app is in
@@ -25,27 +40,32 @@ internal typealias Announce = (address: Inet4Address, port: Int, onFailed: () ->
  * the network some seconds after it has left the front.
  *
  * - **The app has left** once it had no started activity for [LEFT_MS], so that one that is only made again cuts no session.
- * - **An unpair and a change of the address always end the listener,** also when all is as before by the time the worker
- *   looks: the sessions of a watch that was unpaired must end, and the same address can come back on another network.
- *   So does a time away that was too long. **A pairing** ends it only if the stored pin is another one than it was
- *   started with.
+ * - **An unpair and a change of the place always end the listener,** also when all is as before by the time the worker
+ *   looks: the sessions of a watch that was unpaired must end. So does a time away that was too long. **A pairing** ends it
+ *   only if the stored pin is another one than it was started with.
+ * - **A new pairing ends a running session at once,** and so does an unpair, also one that was told to close before. For
+ *   that the pin is looked at before the key. All else closes a session politely.
+ * - **Wi-Fi is watched** only while the app is in front and a watch is paired. The watching outlives an unpair that leaves a
+ *   pin and a change of the place, but not a time away that was too long, and ends after the listener. What it has told goes
+ *   with it, and what it still tells is dropped: by the next one the phone can be on another network.
  * - **Each start** has a server socket and a [PhoneListener] of its own, and begins when the old one's `stop` has
  *   returned, so two never accept at once. The old one's sessions may still be ending beside it.
- * - **A look that throws proves nothing:** the listener that runs goes on, and none is started. Only a pin that was read
- *   before the throw, and is another one, ends it.
+ * - **A look that throws, or finds a pin and no key, proves nothing:** what runs goes on, and nothing is started. Only a pin
+ *   that was read, and is another one, ends the listener.
  * - **What fails is tried again** after [RETRY_MS] while the app is in front, or with the next note: such a look,
- *   a start, and a listener that stopped accepting by itself, which is ended with its sessions first. Not so a failed
- *   announcement: that is only logged.
+ *   a start of the listener or of the watching, and a listener that stopped accepting by itself, which is ended with its
+ *   sessions first. Not so a failed announcement: that is only logged.
  *
- * [cameToFront], [left], [addressIs], [pairingMayHaveChanged], [unpairAsked] and [wake] may be called from any thread,
- * the main one too. They wait for nothing and never throw. [wake] goes to the listener; each of the others only leaves a
- * note, and none when it brings no news, so when the app was in front already or the address is the same.
+ * [cameToFront], [left], [pairingMayHaveChanged], [unpairAsked] and [wake] may be called from any thread, the main one too.
+ * They wait for nothing and never throw. [wake] goes to the listener; each of the others only leaves a note, and none when
+ * it brings no news, so when the app was in front already. What [watchWifi] tells is such a note too.
  *
  * All else is done by one daemon thread, the worker, which may block: in the Keystore, on the disk, in the close of a
  * server socket. A stop comes after the step it is in, so a Keystore that hangs holds that up too. The worker starts as
- * the app comes to the front and ends once the app has left and nothing listens, so a stop never has to start a thread.
- * One that cannot start is tried again with the next note while in front and not after [RETRY_MS]: no thread is there to
- * wait for that.
+ * the app comes to the front and ends once the app has left, nothing listens and Wi-Fi is not watched, so neither end has
+ * to start a thread. After that a note starts one only while a session has not come to its end. One that cannot
+ * start is tried again with the next such note or while in front, and not after [RETRY_MS]: no thread is there to wait
+ * for that.
  *
  * Lock order: [lock] comes last. It guards the notes and is held to leave, wait for or take them, never across a call into
  * a part, a store, a socket or [log], since each of them can block or come back here.
@@ -53,8 +73,9 @@ internal typealias Announce = (address: Inet4Address, port: Int, onFailed: () ->
  * @param link the process's one [PhoneLink]; making it may throw. It is to call [pairingMayHaveChanged] and [unpairAsked].
  *   What it says of the pairing, the key included, is asked for before each start, since it may change at any time.
  * @param loadIdentity this phone's key. It must never make one: the watch trusts the one it was paired with.
- * @param announce called on the worker, like the close of what it returns. Both must return at once: a stop waits for them.
- * @param clock also that of the sessions. It must not jump when the time is set.
+ * @param watchWifi called on the worker, as is the close of what it returns, and so is [WifiPlace.announce]. All must return
+ *   at once: a stop waits for them.
+ * @param clock also that of the sessions. It must not jump when the time is set, and goes on while the phone sleeps.
  * @param log gets fixed words, or the class of what was thrown, nothing else: a bind error's text can hold the address.
  *   Called on any thread.
  * @param openSocket opens the listening socket on that address only; port 0 is any free one. It throws a [BindException]
@@ -63,7 +84,7 @@ internal typealias Announce = (address: Inet4Address, port: Int, onFailed: () ->
 internal class PhoneListening(
   private val link: () -> PhoneLink,
   private val loadIdentity: () -> Identity,
-  private val announce: Announce,
+  private val watchWifi: WatchWifi,
   private val clock: Clock,
   private val log: (String) -> Unit,
   private val openSocket: (address: Inet4Address, port: Int) -> ServerSocket = { address, port -> openServerSocket(address, port) },
@@ -78,10 +99,28 @@ internal class PhoneListening(
 
     /** A note like the others, and under the lock like them. */
     var acceptEnded = false
+
+    /** Its sessions were ended at once. Only the worker uses it. */
+    var isCut = false
+  }
+
+  /** One watching of Wi-Fi. */
+  private class Watching {
+    /** Only the worker uses it. */
+    var end: AutoCloseable? = null
+
+    /** What it told last. A note, and under the lock. */
+    var place: WifiPlace? = null
   }
 
   /** What the notes come to when the worker takes them. */
-  private class Now(val inFront: Boolean, val mayRunOn: Boolean, val acceptEnded: Boolean, val address: Inet4Address?)
+  private class Now(
+    val inFront: Boolean,
+    val awayTooLong: Boolean,
+    val endAsked: Boolean,
+    val unpaired: Boolean,
+    val acceptEnded: Boolean,
+  )
 
   /** With [changed], visible so that a test can see who holds it, and wake the worker when it has moved the clock. */
   internal val lock = ReentrantLock()
@@ -90,15 +129,20 @@ internal class PhoneListening(
   // The notes. These are read and written under the lock.
   private var inFront = false
   private var leftAt = 0L
-  private var address: Inet4Address? = null
+  private var awayTooLong = false
   private var endAsked = false
+  private var unpaired = false
   private var news = false
 
   /** Whether there is a worker, under the lock too: a note finds either one that will take it, or none. */
   private var working = false
 
-  /** Written by the worker, under the lock, and read there or by the worker. */
+  // Both are written by the worker, under the lock, and read there or by the worker.
   private var running: Running? = null
+  private var watching: Watching? = null
+
+  /** All that have not come to their end, [running] too: a session that was told to close may take a while. */
+  private val live = CopyOnWriteArrayList<Running>()
 
   /** Visible so that a test can see where it listens. */
   internal val server get() = lock.withLock { running }?.server
@@ -113,7 +157,7 @@ internal class PhoneListening(
     leaveNote {
       if (inFront) return
       // The worker may not have got to it, and it must not matter whether it has.
-      if (!mayRunOn()) endAsked = true
+      if (isAwayTooLong()) awayTooLong = true
       inFront = true
     }
   }
@@ -127,24 +171,27 @@ internal class PhoneListening(
     }
   }
 
-  /** The phone's own address on Wi-Fi, null when it has none. On another network it may be the same: then null comes first. */
-  fun addressIs(address: Inet4Address?) {
-    leaveNote {
-      if (address == this.address) return
-      this.address = address
-      endAsked = true
-    }
-  }
-
   /** Something was paired or unpaired, or may have been. */
   fun pairingMayHaveChanged() = leaveNote {}
 
   /** An unpair was asked for, and its clear of the pin has worked or failed. */
-  fun unpairAsked() = leaveNote { endAsked = true }
+  fun unpairAsked() = leaveNote {
+    endAsked = true
+    unpaired = true
+  }
 
   /** A route was queued: a session that is open takes it. Without one the next session finds it. */
   fun wake() {
     lock.withLock { running }?.listener?.wake()
+  }
+
+  /** From any thread. One that has ended has nothing to say any more. */
+  private fun placeIs(place: WifiPlace?, from: Watching) {
+    leaveNote {
+      if (watching !== from || from.place === place) return
+      from.place = place
+      endAsked = true
+    }
   }
 
   /** On the accept thread. After a stop it is no news: by then another listener runs, or none. */
@@ -160,8 +207,8 @@ internal class PhoneListening(
       note()
       news = true
       changed.signalAll()
-      // With the app away and no worker, nothing listens and nothing is to be done.
-      (inFront && !working).also { if (it) working = true }
+      // With the app away, no worker and no session, nothing is to be done.
+      ((inFront || live.isNotEmpty()) && !working).also { if (it) working = true }
     }
     if (start) startWorker()
   }
@@ -190,10 +237,10 @@ internal class PhoneListening(
     }
   }
 
-  /** Waits until there is news or something is due. Null when the app has left and nothing listens, and then the worker is over. */
+  /** Waits until there is news or something is due. Null when the app has left and nothing is open, and then the worker is over. */
   private fun next(): Now? = lock.withLock {
     while (!news) {
-      if (!inFront && running == null) {
+      if (!inFront && running == null && watching == null) {
         working = false
         return null
       }
@@ -202,14 +249,16 @@ internal class PhoneListening(
       if (left != null && left <= 0) break
       await(left)
     }
-    Now(inFront, !endAsked && mayRunOn(), running?.acceptEnded == true, address).also {
+    Now(inFront, awayTooLong || isAwayTooLong(), endAsked, unpaired, running?.acceptEnded == true).also {
       news = false
+      awayTooLong = false
       endAsked = false
+      unpaired = false
     }
   }
 
   /** Under the lock. */
-  private fun mayRunOn() = inFront || clock.nowMillis() - leftAt < LEFT_MS
+  private fun isAwayTooLong() = !inFront && clock.nowMillis() - leftAt >= LEFT_MS
 
   private fun await(ms: Long?) {
     try {
@@ -222,57 +271,88 @@ internal class PhoneListening(
   private fun act(now: Now) {
     failed = false
     // First, since all that follows can block or throw.
-    if (!now.mayRunOn || now.acceptEnded) stop()
+    if (now.unpaired) endUnlessFor(null)
+    val mustEnd = now.awayTooLong || now.endAsked
+    if (mustEnd || now.acceptEnded) stop()
+    if (now.awayTooLong) endWatching()
+    // The pin before the key, and with the app away the pin alone. A throw is handled like one of the look below.
+    if (live.isNotEmpty()) endUnlessFor(link().pins.get())
     if (!now.inFront) {
       if (running == null) isOff(Off.LEFT)
       return
     }
     // What closed its server socket may do so again at once, so this waits like a start that failed.
-    if (now.mayRunOn && now.acceptEnded) throw IOException("nothing accepts any more")
+    if (now.acceptEnded && !mustEnd) throw IOException("nothing accepts any more")
     val link = link()
     val pin = when (val look = link.state.look()) {
       is PairedLook.Paired -> look.pin
       PairedLook.NotPaired -> null
-      is PairedLook.CannotTell -> {
-        // The old watch's session must not wait for a Keystore that answers.
-        look.pin?.let(::endUnlessFor)
-        throw look.why
-      }
+      is PairedLook.CannotTell -> throw look.why
     }
     endUnlessFor(pin)
+    if (pin == null) {
+      endWatching()
+      return isOff(Off.NOT_PAIRED)
+    }
+    if (watching == null) startWatching()
     if (running != null) return
-    if (pin == null) return isOff(Off.NOT_PAIRED)
-    val address = now.address ?: return isOff(Off.NO_WIFI)
     // The look can take long, and none of what has come meanwhile may meet a listener that starts on what was before.
-    if (lock.withLock { news }) return
-    start(link, address, pin)
+    val place = lock.withLock { if (news) return else watching?.place }
+    if (place == null) isOff(Off.NO_WIFI) else start(link, place, pin)
   }
 
+  private fun startWatching() {
+    val started = Watching()
+    // Before the start, since it may tell at once.
+    lock.withLock { watching = started }
+    try {
+      started.end = watchWifi { placeIs(it, started) }
+    } catch (t: Throwable) {
+      lock.withLock { watching = null }
+      throw t
+    }
+  }
+
+  /** Only when nothing listens any more. It never throws. */
+  private fun endWatching() {
+    val old = watching ?: return
+    lock.withLock { watching = null }
+    guarded { old.end?.close() }
+  }
+
+  /** Ends at once what serves another watch than the one with [pin], and all when that is null. It never throws. */
   private fun endUnlessFor(pin: ByteArray?) {
-    if (running?.pin?.contentEquals(pin) == false) stop()
+    for (old in live) {
+      if (old.isCut || old.pin.contentEquals(pin)) continue
+      old.isCut = true
+      if (old === running) stop(atOnce = true) else guarded { old.listener.stop(atOnce = true) }
+    }
   }
 
-  private fun start(link: PhoneLink, address: Inet4Address, pin: ByteArray) {
-    val server = open(address)
-    val started = try {
+  private fun start(link: PhoneLink, place: WifiPlace, pin: ByteArray) {
+    val server = open(place.address)
+    lateinit var started: Running
+    try {
       val listener = PhoneListener(
-        server, loadIdentity, link.pins, link.routes, link.sink, link.events, log, onEnd = {}, clock = clock,
+        server, loadIdentity, link.pins, link.routes, link.sink, link.events, log, onEnd = { live -= started }, clock = clock,
         onAcceptEnd = { acceptEnded(server) },
       )
-      Running(server, listener, pin).also {
-        lock.withLock { running = it }
-        startListener(listener)
-      }
+      started = Running(server, listener, pin)
+      live += started
+      lock.withLock { running = started }
+      startListener(listener)
     } catch (t: Throwable) {
       stop()
       // It may not have come to a listener whose stop closes it.
       guarded(server::close)
+      // One that did not start tells no end.
+      live.removeIf { it.server === server }
       throw t
     }
     said = null
     say { "listening: on" }
     try {
-      started.announcement = announce(address, server.localPort) { say { NOT_ANNOUNCED } }
+      started.announcement = place.announce(server.localPort) { say { NOT_ANNOUNCED } }
     } catch (t: Throwable) {
       // A watch that has stored the address still finds the phone, though only on the fixed port.
       say { "listening: ${t.javaClass.simpleName}" }
@@ -288,11 +368,11 @@ internal class PhoneListening(
       openSocket(address, 0).also { say { "listening: port taken" } }
     }
 
-  /** Ends the listener, if any, and returns when nothing accepts any more. It never throws. */
-  private fun stop() {
+  /** Ends the listener, if any, and returns when nothing accepts any more. It never throws. [atOnce] is for its sessions. */
+  private fun stop(atOnce: Boolean = false) {
     val old = running ?: return
     lock.withLock { running = null }
-    guarded(old.listener::stop)
+    guarded { old.listener.stop(atOnce) }
     // Again, in case that did not come to its close, or the close threw: the next one must not start beside it.
     guarded(old.server::close)
     guarded { old.announcement?.close() }

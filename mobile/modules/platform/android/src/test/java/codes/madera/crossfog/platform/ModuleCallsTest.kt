@@ -7,7 +7,12 @@ import expo.modules.kotlin.exception.CodedException
 import java.io.File
 import java.io.IOException
 import java.security.UnrecoverableKeyException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import javax.crypto.spec.SecretKeySpec
+import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,6 +66,46 @@ class ModuleCallsTest {
         assertCode(name, "ERR_STAGING_KEY_UNUSABLE", "staging key cannot be used: ${e.javaClass.simpleName}", call)
       }
     }
+  }
+
+  private fun queueRoute(phone: ListeningEnd) =
+    queueRouteCall(log, { phone.link }, phone.listening, """{"routeId":"$a","name":"Route","createdAt":"2026-11-16T10:00:00Z","gpx":"<gpx/>"}""")
+
+  /**
+   * An open session looks at the queue when it is woken, so the route has to be there by then. A wake waits for the lock that
+   * is held here.
+   */
+  @Test
+  fun aSessionIsWokenOnceTheRouteIsStoredAndNotForOneThatIsNot() = ListeningEnd(tmp.root).use { phone ->
+    val lock = phone.listening.lock
+    fun queueing() = FutureTask { queueRoute(phone) }.also { thread(block = it::run) }
+    val stored = lock.withLock {
+      queueing().also {
+        eventually("the wake") { lock.hasQueuedThreads() }
+        assertTrue("woken before the store", phone.isQueued(a))
+      }
+    }
+    stored.get(WAIT_S, TimeUnit.SECONDS)
+    phone.onSync = { throw IOException(a) }
+    lock.withLock {
+      assertCode("queueRoute", "ERR_STORAGE", "staging store failed: IOException") {
+        try {
+          queueing().get(WAIT_S, TimeUnit.SECONDS)
+        } catch (e: ExecutionException) {
+          throw e.cause!!
+        }
+      }
+    }
+  }
+
+  @Test
+  fun aRouteThatIsQueuedGoesOutInTheSessionThatIsOpen() = ListeningEnd(tmp.root).use { phone ->
+    phone.listen()
+    val stores = WatchStores()
+    phone.servedWatch("0b6b7a6e-4a53-4d6e-9a53-1f3f1d3a0003", stores)
+    queueRoute(phone)
+    phone.event("routeSaved", a)
+    assertEquals(listOf(a), stores.saved.toList())
   }
 
   @Test

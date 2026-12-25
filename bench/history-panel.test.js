@@ -83,16 +83,16 @@ const { formatDuration, formatDistance, paceSecondsPerKm, formatPace, statLines,
   const fire = () => timers.splice(0).forEach((t) => { if (t.live) t.fn(); });
   function control(send) {
     let onClick = null;
-    const btn = { disabled: true, addEventListener: (_, fn) => { onClick = fn; } }, chip = { textContent: "" };
+    const btn = { disabled: true, addEventListener: (_, fn) => { onClick = fn; } }, chip = { textContent: "" }, hint = { textContent: "" };
     const route = { has: true, revision: 1, gpx: "<gpx/>" };
     const sentRecords = [];
     const ctl = createSendControl({
-      button: btn, chip, getRecord: () => ({ id: "r1", gpx: route.gpx }), hasRoute: () => route.has, revision: () => route.revision, canSend: () => true,
+      button: btn, chip, hint, getRecord: () => ({ id: "r1", gpx: route.gpx }), hasRoute: () => route.has, revision: () => route.revision, canSend: () => true,
       // stands in for Sha256.hex: any pure function of the text shows the chip comparing contents
       contentHash: (text) => "hash:" + text,
       send: (rec) => { sentRecords.push(rec); send(rec); }
     });
-    return { ctl, chip, btn, route, sentRecords, tap: () => onClick() };
+    return { ctl, chip, hint, btn, route, sentRecords, tap: () => onClick() };
   }
   try {
     const errors = [];
@@ -114,6 +114,10 @@ const { formatDuration, formatDistance, paceSecondsPerKm, formatPace, statLines,
     answered.ctl.routeStatus({ routeId: "r1", state: "waiting" });
     fire();
     assert.equal(answered.chip.textContent, "Queued for the watch", "an answered send is never timed out");
+    assert.equal(answered.hint.textContent, "Walks and routes move while this app and the watch app are both open, on the same Wi-Fi.", "a route that waits says when it moves");
+    answered.route.revision++;
+    answered.ctl.update();
+    assert.equal(answered.hint.textContent, "", "an edit takes the hint away with the chip");
 
     // routes the phone had to drop: the line shows when no route state does, outranks "Not paired" and is
     // outranked by the status of a route that was sent; sending again clears it
@@ -201,9 +205,9 @@ const { formatDuration, formatDistance, paceSecondsPerKm, formatPace, statLines,
     // A hash that cannot be computed reads as a failed send, logs only the class and never throws from the tap.
     const brokenCtl = (() => {
       let onClick = null;
-      const btn = { disabled: true, addEventListener: (_, fn) => { onClick = fn; } }, chip = { textContent: "" };
+      const btn = { disabled: true, addEventListener: (_, fn) => { onClick = fn; } }, chip = { textContent: "" }, hint = { textContent: "" };
       createSendControl({
-        button: btn, chip, getRecord: () => ({ id: "r1", gpx: "<gpx/>" }), hasRoute: () => true, revision: () => 1, canSend: () => true,
+        button: btn, chip, hint, getRecord: () => ({ id: "r1", gpx: "<gpx/>" }), hasRoute: () => true, revision: () => 1, canSend: () => true,
         contentHash: () => { throw new TypeError("no digest"); }, send: () => { throw new Error("send must not run"); }
       });
       return { chip, tap: () => onClick() };
@@ -211,10 +215,10 @@ const { formatDuration, formatDistance, paceSecondsPerKm, formatPace, statLines,
     // a hash that fails on a later tap does not leave the earlier send as the one the chip speaks for
     const later = (() => {
       let onClick = null, fail = false;
-      const btn = { disabled: true, addEventListener: (_, fn) => { onClick = fn; } }, chip = { textContent: "" };
+      const btn = { disabled: true, addEventListener: (_, fn) => { onClick = fn; } }, chip = { textContent: "" }, hint = { textContent: "" };
       const route = { revision: 1 };
       const ctl = createSendControl({
-        button: btn, chip, getRecord: () => ({ id: "r1", gpx: "<gpx v" + route.revision + "/>" }), hasRoute: () => true, revision: () => route.revision, canSend: () => true,
+        button: btn, chip, hint, getRecord: () => ({ id: "r1", gpx: "<gpx v" + route.revision + "/>" }), hasRoute: () => true, revision: () => route.revision, canSend: () => true,
         contentHash: (text) => { if (fail) throw new TypeError("no digest"); return "hash:" + text; }, send: () => {}
       });
       return { ctl, chip, route, tap: () => onClick(), failNext: () => { fail = true; } };

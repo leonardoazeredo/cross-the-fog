@@ -86,7 +86,7 @@ internal typealias NewPairingSession = (ByteStream, Identity, QrPayload, PinStor
  * ([PinStore.clearIfStale]), so [LinkIdentity.isPresent] must not come back here. Nothing is emitted, connected or waited
  * for under [lock], but a store that waits for its monitor makes a [cancel] wait too.
  *
- * @param pins the process's one pin store.
+ * @param pins the process's one pin store, or one that hands everything on to it.
  * @param identity this phone's key. One is made only after it was said to be absent, or with no pin stored.
  * @param announce tells the page the link status as it is stored now.
  * @param log gets a role and the class of what was thrown, nothing else: a connect error's text holds the watch's address.
