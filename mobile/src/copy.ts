@@ -69,4 +69,27 @@ export const COPY = {
   noEncryption: "No encryption",
   save: "Save",
   restore: "Restore",
+  pairTitle: "Pair watch",
+  pairScan: "Open the pairing QR on your watch, then point the camera at it.",
+  pairReplaces: "A new pairing replaces the old one.",
+  pairCameraLabel: "Camera view",
+  pairOtherQr: "This QR does not work here. Scan the pairing QR on your watch.",
+  pairCameraDenied:
+    "The app needs the camera to scan the QR. It uses the camera only on this screen.",
+  pairAllowCamera: "Allow camera",
+  pairCameraBlocked: "The app needs the camera to scan the QR. Allow it in the phone's settings.",
+  pairOpenSettings: "Open settings",
+  pairCameraFailed:
+    "The camera could not be opened. If another app is using it, close that app and try again.",
+  pairTryAgain: "Try again",
+  pairing: "Pairing…",
+  paired: "Your watch is paired.",
+  pairDone: "Done",
+  pairUnreachable:
+    "Could not reach your watch. Connect the phone and the watch to the same Wi-Fi. Then show a new QR on your watch and scan it.",
+  pairRefused: "Your watch did not accept this QR. Show a new QR on your watch and scan it.",
+  pairWrongWatch: "A different device answered. Show a new QR on your watch and scan it.",
+  pairTimeout: "Your watch stopped answering. Show a new QR on your watch and scan it.",
+  pairFailed: "Could not pair. Show a new QR on your watch and try again.",
+  pairScanAgain: "Scan again",
 } as const;

@@ -1,7 +1,7 @@
 import Constants from "expo-constants";
 import { Directory, Paths } from "expo-file-system";
 import * as Linking from "expo-linking";
-import { router, useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, BackHandler, Platform, StyleSheet, Text, ToastAndroid, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -82,6 +82,7 @@ function buildController(
   initialLoadDone: React.RefObject<boolean>,
   setBusy: (on: boolean) => void,
   askPassphrase: (mode: PassphraseRequest["mode"]) => Promise<PassphraseAnswer | null>,
+  router: ReturnType<typeof useRouter>,
 ): {
   controller: Controller;
   flows: ComposedFlows;
@@ -183,7 +184,10 @@ function buildController(
       await Linking.openURL(url);
     },
     openAbout() {
-      router.push("/about");
+      router.navigate("/about");
+    },
+    openPairing() {
+      router.navigate("/pair");
     },
     exitApp: BackHandler.exitApp,
     releaseSource,
@@ -202,6 +206,8 @@ export function WebShell(): React.JSX.Element {
   const [passphraseRequest, setPassphraseRequest] = useState<PassphraseRequest | null>(null);
   const webViewRef = useRef<ShellWebView | null>(null);
   const initialLoadDone = useRef(false);
+  // Not expo-router's shared `router`: when Android rebuilds the activity, the old root's end takes it from the new one.
+  const router = useRouter();
 
   // Build the controller and flows once; never rebuild them across re-renders.
   const builtRef = useRef<ReturnType<typeof buildController> | null>(null);
@@ -221,6 +227,7 @@ export function WebShell(): React.JSX.Element {
             },
           });
         }),
+      router,
     );
   }
   const { controller, flows, exportFlow, send, alerts } = builtRef.current;

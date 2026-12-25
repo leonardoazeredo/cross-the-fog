@@ -256,6 +256,7 @@ describe("reportDropped", () => {
     "export",
     "openExternal",
     "openAbout",
+    "openPairing",
     "back:result",
     "sendRoute",
     "needTrack",

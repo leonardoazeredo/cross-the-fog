@@ -59,8 +59,10 @@ export default function AboutScreen() {
         <LicenseBlock text={licenses.brouter} />
       </Section>
 
-      <Section title="ZXing">
+      <Section title="CameraX and ZXing">
+        <Text style={styles.body}>The pairing QR is read with CameraX and ZXing.</Text>
         <LicenseBlock text={licenses.zxing} />
+        <LicenseBlock text={licenses.libyuv} />
       </Section>
 
       <Section title="Open-source dependencies">

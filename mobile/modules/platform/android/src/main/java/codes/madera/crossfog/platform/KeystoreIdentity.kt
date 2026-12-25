@@ -22,6 +22,14 @@ internal class LinkIdentity(
   val replace: () -> Identity,
 )
 
+/** The four over the Android Keystore. Here and not in the module, whose wiring no test on the JVM reaches. */
+internal val keystoreLinkIdentity = LinkIdentity(
+  isPresent = KeystoreIdentity::exists,
+  load = KeystoreIdentity::load,
+  make = KeystoreIdentity::loadOrCreate,
+  replace = KeystoreIdentity::replace,
+)
+
 /**
  * This phone's TLS identity: an EC P-256 key generated inside the Android Keystore, with the self-signed
  * certificate the Keystore makes for it. The private key never leaves the Keystore (it signs there), so

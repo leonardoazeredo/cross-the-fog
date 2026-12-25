@@ -1951,4 +1951,21 @@
     <string name="settings_link_paired">"Gekoppelt"</string>
     <string name="settings_link_walks_not_sent">"Nicht gesendete Touren: %1$d"</string>
     <string name="settings_link_walks_not_ready">"Touren nicht bereit fürs Telefon: %1$s"</string>
+    <string name="pairing_connecting">"WLAN wird verbunden…"</string>
+    <string name="pairing_scan_with_phone">"Scan mit Telefon"</string>
+    <string name="pairing_qr_description">"QR-Code zum Koppeln"</string>
+    <string name="pairing_running">"Wird gekoppelt…"</string>
+    <string name="pairing_paired">"Gekoppelt. Sagt das Telefon es auch?"</string>
+    <string name="pairing_wrong_code">"Falscher Code"</string>
+    <string name="pairing_connection_lost">"Verbindung weg"</string>
+    <string name="pairing_scan_again">"Erneut scannen"</string>
+    <string name="pairing_too_many_tries">"Zu viele Versuche. Dieser Code gilt nicht mehr."</string>
+    <string name="pairing_expired">"Dieser Code ist abgelaufen. Telefon und Uhr müssen im selben WLAN sein."</string>
+    <string name="pairing_no_wifi">"Kein WLAN. Trage die Uhr, schalte ihr WLAN ein und bleib nahe an einem gespeicherten Netzwerk."</string>
+    <string name="pairing_failed">"Koppeln fehlgeschlagen."</string>
+    <string name="pairing_new_qr">"Neuen QR zeigen"</string>
+    <string name="pairing_key_unusable">"Koppeln fehlgeschlagen. Der Sicherheitsschlüssel dieser Uhr funktioniert nicht."</string>
+    <string name="pairing_start_over">"Neu beginnen"</string>
+    <string name="pairing_remove_question">"Alte Kopplung entfernen? Deine Touren bleiben auf der Uhr."</string>
+    <string name="pairing_remove">"Entfernen"</string>
 </resources>

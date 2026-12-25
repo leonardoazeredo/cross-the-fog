@@ -36,13 +36,7 @@ class PlatformModule : Module() {
   // failure to make it is answered like any other staging failure.
   private val link: PhoneLink
     get() = processPhoneLink.link { emit ->
-      val identity = LinkIdentity(
-        isPresent = KeystoreIdentity::exists,
-        load = KeystoreIdentity::load,
-        make = KeystoreIdentity::loadOrCreate,
-        replace = KeystoreIdentity::replace,
-      )
-      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, identity, log, emit)
+      PhoneLink(staging, outbox, File(context.noBackupFilesDir, StoredNames.LINK_DIR), ::fsyncDirectory, keystoreLinkIdentity, log, emit)
     }
 
   private val saveAs by lazy { SaveAs(context.contentResolver, context.cacheDir) }
@@ -158,6 +152,12 @@ class PlatformModule : Module() {
       }
     }
 
+    View(QrScanView::class) {
+      Events("onScanned", "onOtherQr", "onCameraFailed")
+
+      OnViewDestroys { view: QrScanView -> view.destroyed() }
+    }
+
     debugFunctions { bytes -> coded(log) { stageActivity(bytes) } }
   }
 
@@ -180,8 +180,8 @@ class PlatformModule : Module() {
       throw CodedException(failure.code, failure.message, null)
     }
 
-  private companion object {
-    const val TAG = "Platform"
+  internal companion object {
+    private const val TAG = "Platform"
 
     // Here and not in the instance: the process's PhoneLink keeps it, and must not keep a module alive.
     val log: (String) -> Unit = { Log.w(TAG, it) }

@@ -58,7 +58,7 @@ _A2–A6 were checked on Android._
 
 | # | Step | Result |
 |---|------|--------|
-| B1 | **Permissions:** `check-apk.sh` prints `OK permissions` (only `INTERNET`) | ✓ |
+| B1 | **Permissions:** `check-apk.sh` prints `OK permissions: android.permission.CAMERA android.permission.INTERNET` and `OK camera features not required: android.hardware.camera android.hardware.camera.autofocus`; it fails on any other name | ✓ |
 | B2 | **Target SDK:** `check-apk.sh` prints `OK targetSdk` (36) | ✓ |
 | B3 | **Zip alignment:** `check-apk.sh` prints `OK zipalign` | ✓ |
 | B4 | **16 KB ELF pages:** `check-apk.sh` prints `OK 16k-elf` (a static check of the APK, so it needs no device) | ✓ |

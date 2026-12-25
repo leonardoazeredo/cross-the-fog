@@ -23,6 +23,7 @@ import java.net.Inet4Address
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.security.Signature
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -53,18 +54,18 @@ internal interface PairingWifi {
  * counted for the code and not for a host. The end of the window is looked at only between two connections, so it
  * cannot cut a pairing whose code was accepted.
  *
- * [open], [again] and [leave] may be called from any thread. They wait for nothing and never throw: the main thread
- * calls them, [leave] at every start of the app. So neither they nor making this class touch the link, the Keystore or
- * the network; [pins] is called on the attempt's thread.
+ * [open], [again], [startOver], [leave] and [leaveUnlessEnded] may be called from any thread. They wait for nothing and
+ * never throw: the main thread calls them, [leave] at every start of the app. So neither they nor making this class
+ * touch the link, the Keystore or the network; [pins] is called on the attempt's thread.
  *
  * Whoever calls them, the session's thread and the attempt's thread meet in [current], which only changes under [lock]:
  *
  * - only the current attempt changes [state], looked at and written in one step;
- * - an attempt that is no longer current stores no pin, unless its store was asked before.
+ * - an attempt that is no longer current stores no pin and removes none, unless its store was asked before.
  *
- * What an attempt that was left had already begun to store stays, and [phoneReplaced] still hears of it. The
- * [PairingOffer] is not thread-safe: the session's thread uses it during a connection, and the attempt's thread only
- * before the first one and after a driver's end.
+ * What an attempt that was left had already begun to store or remove is done, and [phoneReplaced] still hears of it.
+ * The [PairingOffer] is not thread-safe: the session's thread uses it during a connection, and the attempt's thread
+ * only before the first one and after a driver's end.
  *
  * Lock order: [lock] comes last. It is held to look at the fields and to decide, never across a call into a part, a
  * socket, a driver, a store or [log], since each of them can block or come back here.
@@ -73,8 +74,8 @@ internal interface PairingWifi {
  * @param identity this watch's key. One is made only after it was said to be absent, or with no pin stored.
  * @param requestWifi asks for Wi-Fi for so many milliseconds and returns at once; a throw has taken nothing. What it is
  *   given is to be called, on any thread, when the address that [PairingWifi.await] gave is no longer this watch's.
- * @param phoneReplaced the stored pin is, or after a failed write may be, another phone's than before. Called on the
- *   session's thread, so it must return at once.
+ * @param phoneReplaced the stored pin was removed by [startOver], or is, or after a failed write may be, another
+ *   phone's than before. Called on the attempt's or the session's thread, so it must return at once.
  * @param clock must go on while the watch sleeps.
  * @param log gets a role and the class of what was thrown, or a fixed line, nothing else: an error's text can hold an
  *   address. Called on any thread.
@@ -82,7 +83,7 @@ internal interface PairingWifi {
  * @param listen opens the server socket. Never on all addresses: the link goes over a local transport only.
  * @param hint how the phone reaches that socket, as [codes.madera.crossfog.link.QrPayload] takes it.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 internal class WatchPairing(
     private val pins: () -> PinStore,
     private val identity: LinkIdentity,
@@ -115,16 +116,37 @@ internal class WatchPairing(
     private val published = MutableStateFlow<PairingState>(PairingState.Idle)
     val state: StateFlow<PairingState> = published.asStateFlow()
 
+    // Written by the attempt's thread alone, of which there is one at a time.
+    private val ends = MutableStateFlow(0)
+
+    /**
+     * How many attempts have ended or were left, and have done all they will do. The stored pin can change until then,
+     * also when [state] says nothing of it: a leave waits for nothing, and an attempt that fails may have cleared one.
+     */
+    val attemptsOver: StateFlow<Int> = ends.asStateFlow()
+
     /** Starts an attempt, from [PairingState.Idle] only. */
     fun open() = begin { it == PairingState.Idle }
 
     /** Starts another attempt, with another code, once one has ended. */
     fun again() = begin { it is PairingState.Ended }
 
+    /**
+     * Gives up the stored pairing for a key that was not usable twice in a row, and pairs as a watch with no pin does,
+     * which makes a new key. Only from the state that says so.
+     */
+    fun startOver() = begin(removePin = true) { it == PairingState.KeyUnusable(again = true) }
+
     /** Ends everything. A pairing whose store was already asked to write still gets its last message out. */
-    fun leave() {
+    fun leave() = leaveFrom { true }
+
+    /** [leave], but how an attempt has ended stays, for a user who comes back to it. */
+    fun leaveUnlessEnded() = leaveFrom { it !is PairingState.Ended }
+
+    private inline fun leaveFrom(from: (PairingState) -> Boolean) {
         val left =
             lock.withLock {
+                if (!from(published.value)) return
                 current.also {
                     // First: who hears of the state may open again from there, and that attempt is not the one left.
                     current = null
@@ -134,11 +156,15 @@ internal class WatchPairing(
         left?.end()
     }
 
-    private inline fun begin(from: (PairingState) -> Boolean) {
+    private inline fun begin(
+        removePin: Boolean = false,
+        from: (PairingState) -> Boolean,
+    ) {
         val idle =
             lock.withLock {
-                if (!from(published.value)) return
-                current = Attempt()
+                val last = published.value
+                if (!from(last)) return
+                current = Attempt(removePin, keyWasUnusable = last is PairingState.KeyUnusable)
                 published.value = PairingState.Starting
                 !running.also { running = true }
             }
@@ -185,7 +211,10 @@ internal class WatchPairing(
         val until: Long,
     )
 
-    private inner class Attempt {
+    private inner class Attempt(
+        private val removePin: Boolean,
+        private val keyWasUnusable: Boolean,
+    ) {
         // These four are read and written under the lock.
         var begun = false
         private var lost = false
@@ -213,6 +242,7 @@ internal class WatchPairing(
                 outcome?.let(::publish)
             } finally {
                 giveBack()
+                ends.value++
             }
             say { "pairing ended: ${outcome ?: "left"}" }
         }
@@ -230,17 +260,23 @@ internal class WatchPairing(
             guarded { lock.withLock { wifi }?.release() }
         }
 
+        @Suppress("ReturnCount")
         private fun pair(): PairingState.Ended {
             val pins = pins()
             goOn()
+            if (removePin) {
+                pins.clear()
+                // Before another look: the old phone's address must not outlive its pin.
+                guarded(phoneReplaced)
+                goOn()
+            }
             // Outside anything that catches: a pin that cannot be read is not one that is not there.
-            val key =
-                if (pins.get() == null) {
-                    identity.withoutAPin { say { "pairing key not usable: ${it.javaClass.simpleName}" } }
-                } else {
-                    identity.besideAPin(pins)
-                }
+            val isPaired = pins.get() != null
+            // An attempt that was left meanwhile must not clear the pin or make a key.
             goOn()
+            val key = if (isPaired) keyBesideAPin(pins) else identity.withoutAPin(::keyNotUsable)
+            goOn()
+            if (key == null) return PairingState.KeyUnusable(again = keyWasUnusable)
             val wifi =
                 requestWifi(NETWORK_MS) {
                     lock.withLock {
@@ -259,9 +295,18 @@ internal class WatchPairing(
             } catch (e: IOException) {
                 note(e)
                 // An address that has gone takes the socket on it along.
-                if (isLostSoon()) PairingState.NoWifi else PairingState.Failed
+                val isGone = isLostSoon()
+                goOn()
+                if (isGone) PairingState.NoWifi else PairingState.Failed
             }
         }
+
+        private fun keyBesideAPin(pins: PinStore): Identity? =
+            identity.besideAPin(
+                pins,
+                cleared = { say { "pairing cleared: its key is gone" } },
+                notUsable = ::keyNotUsable,
+            )
 
         /** The socket can fail before Android says that the address is gone, so this waits as long as one accept. */
         private fun isLostSoon(): Boolean =
@@ -434,10 +479,10 @@ internal class WatchPairing(
                 val (served, last) = lock.withLock { ready to (write == Write.DONE || isLeft) }
                 // The driver alone would wait for the end of a silent host's stream, and with it the phone in the
                 // backlog. One that was ready may be the phone, which still needs the last message.
-                if (!served) {
-                    guarded(socket::close)
-                    // All that the session tells of what it caught. Without one the driver has said the class.
-                    lock.withLock { reason }?.let { say { "pairing never ready: $it" } }
+                if (!served) guarded(socket::close)
+                // All that the session tells of what it caught. Without one the driver has said the class.
+                lock.withLock { reason }?.takeIf { it != CloseReason.PAIRING_COMPLETE }?.let {
+                    say { if (served) "pairing ready, then: $it" else "pairing never ready: $it" }
                 }
                 if (last) guarded(server::close)
                 // Its last bytes may still be on their way.
@@ -486,6 +531,8 @@ internal class WatchPairing(
 
     private fun note(t: Throwable) = say { "pairing: ${t.javaClass.simpleName}" }
 
+    private fun keyNotUsable(e: Exception) = say { "pairing key not usable: ${e.javaClass.simpleName}" }
+
     private inline fun say(line: () -> String) {
         try {
             log(line())
@@ -496,8 +543,9 @@ internal class WatchPairing(
 
     internal companion object {
         /**
-         * Shorter than a normal session's: a host that says nothing holds the one connection for 7 s, less than the
-         * 10 s that the phone behind it waits for its handshake. Guesses until a real watch has run them.
+         * Shorter than a normal session's: a host that says nothing is cut after 4 s, and one that finishes the
+         * handshake and then says no hello after 7 s, less than the 10 s that the phone behind it waits for its own
+         * handshake. Guesses until a real watch has run them.
          */
         val LIMITS =
             LinkConfig(
@@ -515,16 +563,29 @@ internal class WatchPairing(
 }
 
 /**
- * The key when no pin is stored: one that is there but does not load is replaced, since a process killed while the
- * first key was made (Android 10 and 11) leaves a key without a certificate, which would fail every pairing from then
- * on. Nothing on this watch relies on a key with no pin beside it, and no pin can come meanwhile: only the one running
- * attempt stores one. A Keystore that is down fails at the making too. An [Error] says nothing of the key, so it makes
- * none.
+ * The key, once it has signed. From Android 12 on a load reads only what is stored about a key and does not open it, so
+ * a broken one would be found out by each phone's handshake alone, with the code still up. Also with no pin stored, or
+ * starting over would end with the same key.
+ */
+internal fun LinkIdentity.loadAndTry(): Identity =
+    load().also {
+        Signature.getInstance("SHA256withECDSA").run {
+            initSign(it.key)
+            sign()
+        }
+    }
+
+/**
+ * The key when no pin is stored: one that is there but does not load or sign is replaced, since a process killed while
+ * the first key was made (Android 10 and 11) leaves a key without a certificate, which would fail every pairing from
+ * then on. Nothing on this watch relies on a key with no pin beside it, and no pin can come meanwhile: only the one
+ * running attempt stores one. A Keystore that is down fails at the making too. An [Error] says nothing of the key, so
+ * it makes none.
  */
 private inline fun LinkIdentity.withoutAPin(notUsable: (Exception) -> Unit): Identity {
     val found =
         try {
-            if (isPresent()) load() else null
+            if (isPresent()) loadAndTry() else null
         } catch (e: Exception) {
             notUsable(e)
             return replace()
@@ -533,14 +594,41 @@ private inline fun LinkIdentity.withoutAPin(notUsable: (Exception) -> Unit): Ide
 }
 
 /**
- * The key when a pin is stored. Only an "absent" may lead to a new key here. A load that finds none after a "present"
- * is a Keystore that failed, and a new key would replace a good one and leave the old pin reading as paired.
+ * The key when a pin is stored, or null when the look for it, its load or its first use throws. From Android 12 on the
+ * look throws for a key that is there and broken, as it does for a Keystore that is down, so the two cannot be told
+ * apart. Only an "absent" may lead to a new key here. A load that finds none after a "present" is a Keystore that
+ * failed, and a new key would replace a good one and leave the old pin reading as paired. An [Error] says nothing of
+ * the key.
  *
  * An old pin whose key is absent is cleared: without the key it is a pairing in name only, and the key made next would
- * make it read as a working one. Throws, and so ends the attempt before a key is made, when the Keystore cannot say or
- * the clear fails.
+ * make it read as a working one. Throws, and so ends the attempt before a key is made, when the clear fails. On Android
+ * 10 and 11 a Keystore that cannot be reached does not throw but reads as one without the key, and the pin goes.
  */
-private fun LinkIdentity.besideAPin(pins: PinStore): Identity {
-    val isAbsent = pins.clearIfStale { !isPresent() }
-    return if (isAbsent) make() else load()
+private inline fun LinkIdentity.besideAPin(
+    pins: PinStore,
+    cleared: () -> Unit,
+    notUsable: (Exception) -> Unit,
+): Identity? {
+    // Kept apart from what the clear throws, which says nothing of the key.
+    var lookFailed: Exception? = null
+    val isAbsent =
+        pins.clearIfStale {
+            try {
+                !isPresent()
+            } catch (e: Exception) {
+                lookFailed = e
+                false
+            }
+        }
+    if (isAbsent) {
+        cleared()
+        return make()
+    }
+    return try {
+        lookFailed?.let { throw it }
+        loadAndTry()
+    } catch (e: Exception) {
+        notUsable(e)
+        null
+    }
 }
