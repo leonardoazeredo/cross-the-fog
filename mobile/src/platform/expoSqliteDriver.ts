@@ -7,6 +7,7 @@ import {
   type SqlValue,
 } from "../db/driver.js";
 import type { DatabaseKeyHex } from "../db/keyHex.js";
+import { warnClass } from "../flows/warn.js";
 
 /** The slice of expo-sqlite's `SQLiteDatabase` the driver uses; a transaction connection has the same one. */
 export interface ExpoDb {
@@ -46,11 +47,18 @@ async function copyOut(db: ExpoDb, from: string, to: string, path: string, key: 
   try {
     // sqlcipher_export copies the tables but the user version is set by hand, so a restore can tell the schema.
     const [row] = await db.getAllAsync<{ user_version: number }>(`PRAGMA ${from}.user_version`, []);
+    // A backup marked 0 is refused at restore as no backup.
+    if (typeof row?.user_version !== "number") throw new Error("no user_version");
     await db.getAllAsync(`SELECT sqlcipher_export('${to}', '${from}')`, []);
-    await db.execAsync(`PRAGMA ${to}.user_version = ${Number(row?.user_version ?? 0)}`);
-  } finally {
-    await db.execAsync(`DETACH DATABASE ${to}`);
+    await db.execAsync(`PRAGMA ${to}.user_version = ${row.user_version}`);
+  } catch (e) {
+    // Not in a `finally`: a detach that throws there would take the place of the export's own error.
+    await db
+      .execAsync(`DETACH DATABASE ${to}`)
+      .catch((detachError: unknown) => warnClass("database", "detach failed", detachError));
+    throw e;
   }
+  await db.execAsync(`DETACH DATABASE ${to}`);
 }
 
 /** Opens a backup on a throwaway in-memory connection with the file attached as `backup`. */
@@ -70,7 +78,9 @@ export function createOpenBackup(
       // The first read fails with "file is not a database" when the key is wrong or the file is no database.
       await db.getAllAsync("SELECT count(*) FROM backup.sqlite_master", []);
     } catch (e) {
-      await db.closeAsync().catch(() => undefined);
+      await db
+        .closeAsync()
+        .catch((closeError: unknown) => warnClass("database", "close failed", closeError));
       if (e instanceof Error && /not a database/i.test(e.message)) {
         throw new NotADatabaseError("file is not a database", { cause: e });
       }
@@ -151,12 +161,9 @@ export async function checkFileIntegrity(opts: {
     const only = rows.length === 1 ? Object.values(rows[0] ?? {}) : [];
     return only.length === 1 && only[0] === "ok" ? "intact" : "damaged";
   } finally {
-    await db.closeAsync().catch((closeError: unknown) => {
-      console.warn(
-        "crossfog: database close failed",
-        closeError instanceof Error ? closeError.name : "unknown",
-      );
-    });
+    await db
+      .closeAsync()
+      .catch((closeError: unknown) => warnClass("database", "close failed", closeError));
   }
 }
 
@@ -175,12 +182,9 @@ export async function createExpoSqliteDriver(opts: ExpoSqliteDriverOptions): Pro
     await db.getAllAsync("SELECT count(*) FROM sqlite_master", []);
     await db.execAsync("PRAGMA journal_mode = WAL");
   } catch (e) {
-    await db.closeAsync().catch((closeError: unknown) => {
-      console.warn(
-        "crossfog: database close failed",
-        closeError instanceof Error ? closeError.name : "unknown",
-      );
-    });
+    await db
+      .closeAsync()
+      .catch((closeError: unknown) => warnClass("database", "close failed", closeError));
     if (e instanceof Error && /not a database/i.test(e.message)) {
       throw new NotADatabaseError("file is not a database", { cause: e });
     }
