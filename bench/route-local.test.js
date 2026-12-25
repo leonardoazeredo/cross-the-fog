@@ -161,6 +161,7 @@ function tool(routeWaypoints) {
     assert.equal(calls[0].stale(), true);
     assert.equal(calls[1].stale(), false);
     first.resolve();
+    await tick(); // the released request ends, and logs, before the ok line
   }
   console.log("route-local.test.js ok");
 })();
