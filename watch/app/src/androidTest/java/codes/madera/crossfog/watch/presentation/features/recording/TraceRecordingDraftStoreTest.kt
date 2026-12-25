@@ -49,7 +49,6 @@ class TraceRecordingDraftStoreTest {
             assertTrue(File(draftDir, "current.json").isFile)
             assertFalse(File(draftDir, "current.gpx").exists())
             assertFalse(File(draftDir, "current.gpx.tmp").exists())
-            assertEquals(File(draftDir, "current.json").absolutePath, store.draftPath())
 
             val recovered = requireNotNull(store.load())
 
@@ -132,6 +131,17 @@ class TraceRecordingDraftStoreTest {
             assertFalse(legacyGpx.exists())
             assertFalse(legacyGpxTemp.exists())
             assertTrue(File(draftDir, "current.json").exists())
+        }
+
+    // The real directory sync, which only a device has.
+    @Test
+    fun aSecondSaveReplacesTheDraftAndLeavesNoTemporaryFile() =
+        runBlocking {
+            store.save(state = recoveryState(), lastUiAction = "start")
+            store.save(state = recoveryState().copy(distanceMeters = 5_000.0), lastUiAction = "pause")
+
+            assertEquals(5_000.0, requireNotNull(store.load()).distanceMeters, 0.0)
+            assertEquals(listOf("current.json"), draftDir.list()!!.toList())
         }
 
     private fun recoveryState() =

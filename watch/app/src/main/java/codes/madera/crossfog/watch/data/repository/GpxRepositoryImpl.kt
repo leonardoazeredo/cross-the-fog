@@ -2,6 +2,7 @@ package codes.madera.crossfog.watch.data.repository
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import codes.madera.crossfog.watch.data.repository.internal.AtomicStreamWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -11,6 +12,21 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.nio.file.Files
+
+/** A file that cannot be deleted stays in the list, so it is not switched off the map either. */
+internal suspend fun deleteThenSwitchOff(
+    file: File,
+    log: (String) -> Unit,
+    switchOff: suspend () -> Unit,
+) {
+    // Not exists(), which also answers false when it cannot look.
+    if (!file.delete() && !Files.notExists(file.toPath())) {
+        log("could not delete a GPX file")
+        return
+    }
+    switchOff()
+}
 
 class GpxRepositoryImpl(
     private val context: Context,
@@ -99,12 +115,12 @@ class GpxRepositoryImpl(
             val isInsideDir = file.canonicalFile.parentFile?.canonicalPath == gpxDir.canonicalPath
             if (!isInsideDir) return@withContext
 
-            val activePaths = prefs.getStringSet(KEY_ACTIVE_GPX_FILES, emptySet()) ?: emptySet()
-            if (activePaths.contains(path)) {
-                setActiveGpxFiles(activePaths - path)
+            deleteThenSwitchOff(file, { Log.w("GpxRepository", it) }) {
+                val activePaths = prefs.getStringSet(KEY_ACTIVE_GPX_FILES, emptySet()) ?: emptySet()
+                if (activePaths.contains(path)) {
+                    setActiveGpxFiles(activePaths - path)
+                }
             }
-
-            file.delete()
 
             // delete hidden part too
             File(gpxDir, ".${file.name}.part").delete()

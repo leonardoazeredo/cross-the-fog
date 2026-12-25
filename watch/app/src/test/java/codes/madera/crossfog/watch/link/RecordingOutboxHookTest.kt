@@ -157,6 +157,8 @@ class RecordingOutboxHookTest {
         val walks = walks()
         assertFalse(createRecordingHook(walks, log = { logs += it }, link = link).save())
         assertEquals(WaitingWalks(1), walks.waiting { link().outbox })
+        walks.retry { link().outbox }
+        assertEquals(WaitingWalks(1), walks().waiting { outbox })
         builds = true
         walks.retry { link().outbox }
         val offer = outbox.next()!!

@@ -27,7 +27,7 @@ export interface ControllerDeps {
   openAbout(): void;
   openPairing(): void;
   exitApp(): void;
-  releaseSource(uri: string): Promise<void>;
+  releaseSource(file: SourceFile): Promise<void>;
   setBusy(on: boolean): void;
   now(): number;
   chunkBytes: number;

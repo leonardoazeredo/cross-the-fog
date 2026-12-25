@@ -33,7 +33,8 @@ export interface ImportFlowDeps {
   pickFile(): Promise<SourceFile | null>;
   confirmReplace(name: string): Promise<boolean>;
   notify(text: string): void;
-  releaseSource(uri: string): Promise<void>;
+  /** The flow is done with the file: a copy the app made of it can go, and any other file stays. */
+  releaseSource(file: SourceFile): Promise<void>;
   setBusy(on: boolean): void;
   /** Shown to the page the next time it is ready, so the flow queues only when a `ready` will follow. */
   queueNotice(text: string): void;
@@ -50,7 +51,7 @@ export interface ImportFlow {
   active(): boolean;
   pick(): Promise<void>;
   incoming(file: SourceFile): Promise<void>;
-  /** A share the caller turned away: its cached copy is released like any dropped share's, so a file another share still holds stays. */
+  /** A share the caller turned away: it is released like any dropped share, so a copy that another file still holds stays. */
   refuse(file: SourceFile): Promise<void>;
   /**
    * The page's verdict on the pending copy; the caller has checked that the copy is the pending one. `judged` is the import
@@ -89,10 +90,10 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
   let running: RunningImport | null = null;
   let onEnd: (() => void)[] = [];
   let pendingShare: SourceFile | null = null;
-  // The share intent names its cache copy after the file, so two shares of one file are one path and one release
-  // would delete the other's copy (a queued share's, or the one a running import is still reading). Every share the
-  // flow has taken in holds its uri until it is done with it, and the file goes with the last holder.
-  const holders = new Map<string, Set<SourceFile>>();
+  // Two files the flow has taken in can have one address, and one release would delete the copy the other still needs
+  // (a queued share's, or the one a running import is still reading). Each holds its uri until the flow is done with it,
+  // and the copy goes with the last holder. `own` is the holder the app made the copy for, since another can be the last.
+  const holders = new Map<string, { files: Set<SourceFile>; own: SourceFile | null }>();
 
   function clearRunning(): void {
     running = null;
@@ -169,22 +170,23 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
   }
 
   function hold(file: SourceFile): void {
-    const set = holders.get(file.uri) ?? new Set<SourceFile>();
-    set.add(file);
-    holders.set(file.uri, set);
+    const held = holders.get(file.uri) ?? { files: new Set<SourceFile>(), own: null };
+    held.files.add(file);
+    if (file.ownCopy) held.own = file;
+    holders.set(file.uri, held);
   }
 
-  // The cached source is a copy of the user's location history; a failed release leaves only that copy behind,
-  // so it is logged and the outcome the user was told stands.
+  // A copy the app made of the user's location history must not stay in the cache; a failed release leaves only that
+  // copy behind, so it is logged and the outcome the user was told stands.
   async function release(file: SourceFile): Promise<void> {
-    const others = holders.get(file.uri);
-    if (others) {
-      others.delete(file);
-      if (others.size > 0) return;
+    const held = holders.get(file.uri);
+    if (held) {
+      held.files.delete(file);
+      if (held.files.size > 0) return;
       holders.delete(file.uri);
     }
     try {
-      await deps.releaseSource(file.uri);
+      await deps.releaseSource(held?.own ?? file);
     } catch (e) {
       warnClass("import", "could not release a source file", e);
     }
@@ -197,7 +199,6 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
     source: "picker" | "share",
   ): Promise<boolean> {
     mine.step = "copying";
-    hold(file);
     deps.setBusy(true);
     try {
       await store.beginImport(file, source);
@@ -228,7 +229,7 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
   }
 
   // Only the share that reached the queue last is kept (an older share whose question was confirmed later replaces a
-  // newer one); the one it replaces will never run, so its cached copy goes now.
+  // newer one); the one it replaces will never run, so it is released now.
   async function queueShare(file: SourceFile): Promise<void> {
     const replaced = pendingShare;
     pendingShare = file;
@@ -291,8 +292,10 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
           await endImport();
           return;
         }
+        hold(file);
         if (!acceptIncoming(file.name)) {
           deps.notify(COPY.zipOnly);
+          await release(file);
           await endImport();
           return;
         }
@@ -411,8 +414,8 @@ export function createImportFlow(deps: ImportFlowDeps): ImportFlow {
       // Said once whether or not the copy could be dropped: the import has failed either way.
       deps.queueNotice(COPY.importFailed);
       clearRunning();
-      // The queued share will never run, and its cached source is a copy of the user's location history, so it
-      // is released like every other dropped share (`release` logs a failure by class and carries on).
+      // The queued share will never run, so it is released like every other dropped share (`release` logs a failure by
+      // class and carries on).
       const queued = pendingShare;
       pendingShare = null;
       if (queued) await release(queued);

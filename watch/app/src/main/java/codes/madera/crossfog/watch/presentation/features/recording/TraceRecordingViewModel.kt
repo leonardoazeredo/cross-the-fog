@@ -4,6 +4,7 @@ import android.content.res.Resources
 import android.location.Location
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -165,7 +166,6 @@ class TraceRecordingViewModel(
     private var demElevationHitCount = 0
     private var demElevationMissCount = 0
     private var gpsElevationUsedCount = 0
-    private var lastDemTileId: String? = null
     private var lastDemAxisLen: Int? = null
     private var lastDemResolutionLabel: String? = null
     private var acceptedAccuracySumMeters = 0.0
@@ -702,8 +702,7 @@ class TraceRecordingViewModel(
                 "trackFilterVersion=$RECORDING_TRACK_FILTER_VERSION " +
                 "cadenceSource=$recordingCadenceSource speedSource=$recordingSpeedSource " +
                 "distanceSource=$recordingDistanceSource stepsSource=$recordingStepsSource " +
-                "activityProfile=$activityProfile " +
-                "draftPath=${sanitizeTelemetryValue(draftStore.draftPath())} lastUiAction=$lastUiAction",
+                "activityProfile=$activityProfile lastUiAction=$lastUiAction",
         )
         persistDraftAsync(reason = "start")
     }
@@ -1244,7 +1243,6 @@ class TraceRecordingViewModel(
                 if (elevation.demAttempted) {
                     if (elevation.demHit) {
                         demElevationHitCount += 1
-                        lastDemTileId = elevation.demTileId
                         lastDemAxisLen = elevation.demAxisLen
                         lastDemResolutionLabel = elevation.demResolutionLabel
                     } else {
@@ -1457,7 +1455,7 @@ class TraceRecordingViewModel(
                                 "elevationSource=${point.elevationSource ?: "na"} " +
                                 "demHits=$demElevationHitCount demMisses=$demElevationMissCount " +
                                 "demResolution=${lastDemResolutionLabel ?: "na"} " +
-                                "demAxisLen=${lastDemAxisLen ?: -1} demTile=${lastDemTileId ?: "na"} " +
+                                "demAxisLen=${lastDemAxisLen ?: -1} " +
                                 "gpsElevationUsed=$gpsElevationUsedCount " +
                                 "gpsActiveDurationMs=$gpsActiveDurationMillis " +
                                 "recordingGapCount=$recordingGapCount recordingMaxGapMs=$recordingMaxGapMillis " +
@@ -2164,11 +2162,11 @@ class TraceRecordingViewModel(
                                         startedAtElapsedMs = gpxPersistStartedAtElapsedMs,
                                     )
                                 },
+                                clearDraft = { clearDraft(reason = "user_save") },
                                 findPath = { gpxRepository.absolutePathForFileName(fileName) },
                                 readBack = { path ->
                                     val parsed = parseGpxData(File(path))
-                                    "fileName=$fileName " +
-                                        "writtenPoints=${state.points.size} parsedPoints=${parsed.points.size} " +
+                                    "writtenPoints=${state.points.size} parsedPoints=${parsed.points.size} " +
                                         "summaryPoints=${parsed.activitySummary?.pointCount ?: -1} " +
                                         "summaryDistanceMeters=${parsed.activitySummary?.distanceMeters?.toInt() ?: -1}"
                                 },
@@ -2180,7 +2178,7 @@ class TraceRecordingViewModel(
                                 },
                                 log = { DebugTelemetry.log("TraceRecording", it) },
                             )
-                        RecordingSaveInfo(fileName = fileName, byteSize = bytes.size, queued = queued)
+                        RecordingSaveInfo(byteSize = bytes.size, queued = queued)
                     }
                 }
             if (saveResult.isSuccess) {
@@ -2192,7 +2190,6 @@ class TraceRecordingViewModel(
                         _uiState.value = TraceRecordingUiState(message = resources.getString(savedMessage))
                         syncRecordingProgressVibrationTimer()
                     },
-                    clearDraft = { clearDraft(reason = "user_save") },
                     log = { DebugTelemetry.log("TraceRecording", it) },
                 )
                 DebugTelemetry.log(
@@ -2206,7 +2203,7 @@ class TraceRecordingViewModel(
                 DebugTelemetry.log(
                     "TraceRecording",
                     "event=save_success ${recordingSummaryTokens(exportState, now, finalPausedMillis)} " +
-                        "fileName=${saveInfo.fileName} byteSize=${saveInfo.byteSize} " +
+                        "byteSize=${saveInfo.byteSize} " +
                         "endReason=user_save",
                 )
             } else {
@@ -2228,7 +2225,7 @@ class TraceRecordingViewModel(
                 DebugTelemetry.log(
                     "TraceRecording",
                     "event=save_failure ${recordingSummaryTokens(exportState, now, finalPausedMillis)} " +
-                        "error=${sanitizeTelemetryValue(errorMessage)}",
+                        "error=${saveResult.exceptionOrNull()?.javaClass?.simpleName}",
                 )
             }
         }
@@ -2329,8 +2326,7 @@ class TraceRecordingViewModel(
                 "TraceRecording",
                 "event=recovered ${recordingSummaryTokens(_uiState.value, System.currentTimeMillis())} " +
                     "trackSmoothingMode=${_uiState.value.trackSmoothingMode} " +
-                    "trackFilterVersion=$RECORDING_TRACK_FILTER_VERSION " +
-                    "draftPath=${sanitizeTelemetryValue(draftStore.draftPath())}",
+                    "trackFilterVersion=$RECORDING_TRACK_FILTER_VERSION",
             )
         }
     }
@@ -2373,21 +2369,17 @@ class TraceRecordingViewModel(
         draftPersistMutex.withLock {
             val draftPersistStartedAtElapsedMs =
                 RecordingScreenOffDiagnostics.start()
-            runCatching {
+            // The system log: a draft that is not saved matters with no capture running too.
+            saveStep("event=draft_failure reason=$reason", { Log.w("TraceRecording", it) }) {
                 draftStore.save(
                     state = state,
                     lastUiAction = lastUiAction,
                 )
-            }.onSuccess { stats ->
+            }?.let { stats ->
                 RecordingScreenOffDiagnostics.recordDraftPersist(
                     jsonBytesWritten = stats.jsonBytesWritten.toLong(),
                     gpxBytesWritten = stats.gpxBytesWritten.toLong(),
                     pointCount = stats.pointCount,
-                )
-            }.onFailure { error ->
-                DebugTelemetry.log(
-                    "TraceRecording",
-                    "event=draft_failure reason=$reason error=${sanitizeTelemetryValue(error.javaClass.simpleName)}",
                 )
             }
             RecordingScreenOffDiagnostics.stop(
@@ -2444,7 +2436,6 @@ class TraceRecordingViewModel(
         demElevationHitCount = 0
         demElevationMissCount = 0
         gpsElevationUsedCount = 0
-        lastDemTileId = null
         lastDemAxisLen = null
         lastDemResolutionLabel = null
         acceptedAccuracySumMeters = 0.0
@@ -3195,7 +3186,7 @@ class TraceRecordingViewModel(
             "elevationLossMeters=${displaySnapshot.elevationLossMeters.toInt()} " +
             "elevationSource=$recordingElevationSource demHits=$demElevationHitCount " +
             "demResolution=${lastDemResolutionLabel ?: "na"} " +
-            "demAxisLen=${lastDemAxisLen ?: -1} demTile=${lastDemTileId ?: "na"} " +
+            "demAxisLen=${lastDemAxisLen ?: -1} " +
             "$sensorTokens " +
             "sensorStatisticsVersion=1 " +
             "averageHeartRateBpm=${displaySnapshot.averageHeartRateBpm ?: -1} " +
@@ -3557,7 +3548,6 @@ internal fun recordingSavedMessage(queued: Boolean): Int =
     if (queued) R.string.recording_rec_saved else R.string.recording_rec_saved_not_queued
 
 private data class RecordingSaveInfo(
-    val fileName: String,
     val byteSize: Int,
     val queued: Boolean,
 )

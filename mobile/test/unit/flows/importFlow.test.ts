@@ -31,7 +31,7 @@ const fail = () => Promise.reject(new Error("disk at /data/user/0 is full"));
 function setup(
   store: Partial<FogStore>,
   remount: () => Promise<void> = async () => undefined,
-  releaseSource?: (uri: string) => Promise<void>,
+  releaseSource?: (file: SourceFile) => Promise<void>,
   pickFile: () => Promise<SourceFile | null> = async () => ({
     uri: "file:///cache/a.zip",
     name: "a.zip",
@@ -66,7 +66,7 @@ function setup(
     notify: (t) => notified.push(t),
     releaseSource:
       releaseSource ??
-      (async (uri) => {
+      (async ({ uri }) => {
         released.push(uri);
       }),
     setBusy: (on) => busy.push(on),
@@ -652,7 +652,7 @@ describe("import flow failures", () => {
     expect(busy).toEqual([true, false]);
   });
 
-  it("releases the cached file of a share queued behind an import when the page dies", async () => {
+  it("releases a share queued behind an import when the page dies", async () => {
     const { flow, released, busy, queued } = setup({ pending: async () => null });
     await flow.pick();
     await flow.incoming({ uri: "file:///cache/b.zip", name: "b.zip" });
@@ -693,7 +693,7 @@ describe("import flow failures", () => {
     const { flow, busy, queued } = setup(
       { pending: async () => null },
       async () => undefined,
-      async (uri) => {
+      async ({ uri }) => {
         released.push(uri);
         if (uri.endsWith("b.zip")) throw new Error("cannot delete /data/user/0/cache/b.zip");
       },
@@ -784,7 +784,7 @@ function racing(opts: {
         failAnswers.push(j);
       }),
     notify: () => undefined,
-    releaseSource: async (uri) => {
+    releaseSource: async ({ uri }) => {
       released.push(uri);
       await opts.release?.(uri);
     },
@@ -1103,7 +1103,7 @@ describe("a share that waits while a pick starts", () => {
     expect(t.begun).toEqual(["a.zip", "b.zip"]);
   });
 
-  it("keeps the cached copy when the same file is shared twice while a pick runs", async () => {
+  it("does not release a file that is shared twice while a pick runs before the last share is done with it", async () => {
     const t = racing({ current: "saved" });
     const { picking } = await t.queueBehindPick();
     await t.share("b.zip");
@@ -1143,8 +1143,8 @@ describe("a share that waits while a pick starts", () => {
   });
 });
 
-// The share intent names its cache copy after the file, so two shares of one file have one path and one release
-// would delete the other's copy: the file goes only when the last share holding it is done with it.
+// Two shares can have one address, and one release would delete a copy the other still needs: the file is released only
+// when the last share holding it is done with it.
 describe("one file shared twice", () => {
   const B = "file:///cache/b.zip";
   const gate = () => {
