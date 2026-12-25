@@ -129,13 +129,15 @@ class LinkStateTest {
   }
 
   @Test
-  fun aLookAtAPinOrAKeyThatThrowsCannotTell() {
+  fun aLookAtAPinOrAKeyThatThrowsCannotTellAndClearsNothing() {
+    val pins = Pins(hash)
     val broken = object : PinStore by Pins() {
       override fun get() = throw java.io.IOException("gone")
     }
-    val busy = LinkState(Pins(hash), identityPresent = { throw java.security.KeyStoreException("busy") })
+    val busy = LinkState(pins, identityPresent = { throw java.security.KeyStoreException("busy") })
     assertTrue((LinkState(broken).look() as PairedLook.CannotTell).why is java.io.IOException)
     assertTrue((busy.look() as PairedLook.CannotTell).why is java.security.KeyStoreException)
+    assertTrue(pins.pin != null)
   }
 
   @Test
