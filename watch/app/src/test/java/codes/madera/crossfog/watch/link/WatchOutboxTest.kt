@@ -268,9 +268,12 @@ class WatchOutboxTest {
     fun aFileThatHoldsAnotherMessageIsCountedAsNotSent() {
         dir.mkdirs()
         File(dir, "$ID_A.json").writeBytes(Messages.encode(Ping))
-        val box = outbox()
-        assertNull(box.next())
+        val lines = mutableListOf<String>()
+        val box = outbox(log = { lines += it })
+        repeat(2) { assertNull(box.next()) }
         assertEquals(1, box.asideCount())
+        assertEquals(listOf("a queued walk is damaged: not its own offer"), lines)
+        assertArrayEquals(Messages.encode(Ping), File(dir, "$ID_A.json").readBytes())
     }
 
     @Test
@@ -403,6 +406,33 @@ class WatchOutboxTest {
         box.next()
         File(dir, "$ID_A.json").delete()
         assertEquals(0, box.asideCount())
+    }
+
+    @Test
+    fun aDamagedWalkThatIsRepairedFromOutsideIsOfferedAndNoLongerCounted() {
+        cutOldestWalk()
+        val box = outbox()
+        box.next()
+        outbox().add(gpx(3), "v", newId = ids(ID_A))
+        File(dir, "$ID_A.json").setLastModified(1_000_000)
+        assertEquals(ID_A, box.next()!!.activityId)
+        assertEquals(0, box.asideCount())
+    }
+
+    @Test
+    fun aDamagedWalkWhoseFileCannotBeLookedUpStaysCounted() {
+        cutOldestWalk()
+        val box = outbox()
+        box.next()
+        val file = File(dir, "$ID_A.json")
+        try {
+            dir.setExecutable(false)
+            // Root looks it up all the same.
+            assumeTrue(!file.exists() && !Files.notExists(file.toPath()))
+            assertEquals(1, box.asideCount())
+        } finally {
+            dir.setExecutable(true)
+        }
     }
 
     @Test

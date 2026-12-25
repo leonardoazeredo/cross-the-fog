@@ -194,7 +194,11 @@ internal class WatchOutbox(
                 val why =
                     try {
                         val offer = Messages.parse(bytes) as? ActivityOffer
-                        if (offer?.activityId == id) return offer
+                        if (offer?.activityId == id) {
+                            // Repaired from outside: a walk that is offered must not count as not sent too.
+                            damaged -= id
+                            return offer
+                        }
                         "not its own offer"
                     } catch (e: Exception) {
                         e.javaClass.simpleName
