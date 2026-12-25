@@ -55,6 +55,12 @@ beforeAll(() => {
   }
 });
 
+it("runs over the expo-router whose insides these tests were written against", () => {
+  // Another version may handle a link in another way than what is loaded here: look at its link handling again, and run
+  // the links on a build, before the number is changed.
+  expect(fromRouter("./package.json").version).toBe("58.0.20");
+});
+
 /** The app as [url] launched it, or as the launcher did. */
 async function launched(url: string | null) {
   launchedBy = url;

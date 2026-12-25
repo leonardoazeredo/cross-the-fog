@@ -50,6 +50,7 @@ function check(
   permissions: string[],
   features = NOT_REQUIRED,
   libraries: Record<string, string> = ALIGNED,
+  cutOff = 0,
 ) {
   const badging = [
     `package: name='${APP}' versionCode='1'`,
@@ -71,7 +72,12 @@ function check(
   const zip = zipSync(Object.fromEntries(files.map(([n, text]) => [n, Buffer.from(text)])), {
     level: 0,
   });
-  writeFileSync(apk, Buffer.from(zip).toString("latin1").replaceAll(DAMAGED, "DAMAGED"), "latin1");
+  const whole = zip.subarray(0, zip.length - cutOff);
+  writeFileSync(
+    apk,
+    Buffer.from(whole).toString("latin1").replaceAll(DAMAGED, "DAMAGED"),
+    "latin1",
+  );
   const env = { ...process.env, ANDROID_HOME: home };
   const run = spawnSync("bash", [SCRIPT, apk], { env, encoding: "utf8" });
   return { status: run.status, out: run.stdout };
@@ -167,10 +173,16 @@ it.each([
   [
     "a library cannot be unpacked",
     { ...ALIGNED, "lib/x86_64/libf.so": `${segments("0x4000")}\n${DAMAGED}` },
-    "the libraries could not be unpacked",
+    "the libraries could not be unpacked: unzip ended with 2",
   ],
 ])("fails when %s", (_what, libraries, why) => {
   const { status, out } = check(uses(INTERNET, CAMERA), NOT_REQUIRED, libraries);
   expect(status).toBe(1);
   expect(out).toContain(`FAIL 16k-elf (${why})\n`);
+});
+
+it("tells an APK that is cut off from a damaged library", () => {
+  const { status, out } = check(uses(INTERNET, CAMERA), NOT_REQUIRED, ALIGNED, 40);
+  expect(status).toBe(1);
+  expect(out).toContain("FAIL 16k-elf (the libraries could not be unpacked: unzip ended with 9)\n");
 });

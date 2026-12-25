@@ -2,6 +2,7 @@ package codes.madera.crossfog.platform
 
 import androidx.camera.core.CameraState
 import androidx.camera.core.CameraState.ERROR_CAMERA_DISABLED
+import androidx.camera.core.CameraState.ERROR_CAMERA_REMOVED
 import androidx.camera.core.CameraState.ERROR_STREAM_CONFIG
 import androidx.camera.core.CameraState.Type
 import androidx.camera.core.ImageProxy
@@ -11,11 +12,12 @@ import java.util.concurrent.ExecutionException
 private const val OPEN_WITHIN_MS = 10_000L
 
 /**
- * The errors after which CameraX 1.6.0 does not open the camera again. After the others it does once the camera is free
- * (`Camera2CameraController.shouldRestart` in camera-camera2-pipe), except for a missing permission, whose number it
- * shares with some of those.
+ * The errors after which CameraX 1.6.0 does not open the camera again: the first two by
+ * `Camera2CameraController.shouldRestart` in camera-camera2-pipe, and of a camera that was removed it tells nothing more
+ * (`CameraStateAdapter.onRemoved` in camera-camera2). After the others it does once the camera is free, except for a
+ * missing permission, whose number it shares with some of those.
  */
-private val FINAL_ERRORS = setOf(ERROR_STREAM_CONFIG, ERROR_CAMERA_DISABLED)
+private val FINAL_ERRORS = setOf(ERROR_STREAM_CONFIG, ERROR_CAMERA_DISABLED, ERROR_CAMERA_REMOVED)
 
 /**
  * One scan of a camera view as the main thread sees it. It ends once: with a code, with a camera that failed or with
@@ -47,10 +49,14 @@ internal class ScanSession(
   /** The wait for the camera to open; another object for each wait. */
   private var wait: Wait? = null
 
-  private class Wait {
-    /** The last error that CameraX told meanwhile, a number of [CameraState]. */
-    var error: Int? = null
-  }
+  private class Wait(
+    /** The last error that CameraX told in this wait or in one that it goes on from, a number of [CameraState]. */
+    var error: Int?,
+  )
+
+  /** Whether an image has come since the last wait began. */
+  @Volatile
+  private var hasImage = false
 
   /** What gives back each thing that the view took. */
   private val undo = mutableListOf<() -> Unit>()
@@ -78,13 +84,16 @@ internal class ScanSession(
   }
 
   /** On the analysis thread. CameraX hands on no other image until this one is closed. */
-  fun image(image: ImageProxy) = image.use {
-    frame {
-      val plane = it.planes[0]
-      val buffer = plane.buffer
-      if (bytes.size != buffer.remaining()) bytes = ByteArray(buffer.remaining())
-      buffer.get(bytes)
-      LumaFrame(bytes, it.width, it.height, plane.rowStride)
+  fun image(image: ImageProxy) {
+    hasImage = true
+    image.use {
+      frame {
+        val plane = it.planes[0]
+        val buffer = plane.buffer
+        if (bytes.size != buffer.remaining()) bytes = ByteArray(buffer.remaining())
+        buffer.get(bytes)
+        LumaFrame(bytes, it.width, it.height, plane.rowStride)
+      }
     }
   }
 
@@ -137,12 +146,20 @@ internal class ScanSession(
     if (error.code in FINAL_ERRORS && state.type != Type.OPENING) cameraFailed("error ${error.code}")
   }
 
-  /** Not only after an error: CameraX can put the CLOSED that follows one in its place before it is heard. */
-  private fun waitForOpen() {
-    val mine = Wait()
+  /**
+   * Not only after an error: CameraX can put the CLOSED that follows one in its place before it is heard.
+   *
+   * A camera that gives images is open, also when CameraX does not say so: `CameraStateAdapter` drops the news of a camera
+   * that its own next attempt has opened when it still holds the state for CLOSING. An image only leads to another wait
+   * and does not end this one, since it can be one from before the camera closed, and then nothing would tell the failure.
+   */
+  private fun waitForOpen(lastError: Int? = null) {
+    val mine = Wait(lastError)
     wait = mine
+    hasImage = false
     later(OPEN_WITHIN_MS) {
-      if (wait === mine) cameraFailed("not open in time" + (mine.error?.let { ", error $it" } ?: ""))
+      if (wait !== mine) return@later
+      if (hasImage) waitForOpen(mine.error) else cameraFailed("not open in time" + (mine.error?.let { ", error $it" } ?: ""))
     }
   }
 

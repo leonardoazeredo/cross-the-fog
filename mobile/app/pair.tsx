@@ -33,7 +33,7 @@ export default function PairScreen() {
       </View>
       {camera === null ? null : (
         <QrScanView
-          // A stopped view stays stopped, so another scan needs another view.
+          // A view that has told its end or was destroyed never scans again, so another scan needs another.
           key={camera.id}
           style={styles.camera}
           accessible
