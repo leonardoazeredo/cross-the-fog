@@ -500,8 +500,11 @@ class UnqueuedWalksTest {
         walks.put(walk("d.gpx", save("d.gpx", "d"), ID_C))
         val box = outbox()
         walks().retry { box }
-        val queued = outboxDir.list().orEmpty()
-        assertEquals(setOf(ID_A, ID_B, ID_C), queued.map { it.removeSuffix(".json") }.toSet())
+        val queued = generateSequence { box.next()?.also { box.delete(it.activityId) } }
+        assertEquals(
+            mapOf(ID_A to "new title", ID_B to "a later walk, renamed", ID_C to "d"),
+            queued.associate { it.activityId to it.gpx },
+        )
     }
 
     @Test

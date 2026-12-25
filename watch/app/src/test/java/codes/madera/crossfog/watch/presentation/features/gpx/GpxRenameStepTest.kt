@@ -190,10 +190,10 @@ class GpxRenameStepTest {
             val repository = ExactNames("walk.gpx", "trip.gpx")
             val source = File(DIR, "walk.gpx")
             val title = "new title".toByteArray()
-            val unreadable = { _: File -> throw IOException("unreadable") }
+            val lost = { _: File -> throw IOException("unreadable") }
             val walks = walks(repository)
             val text = { id: Int -> "text $id" }
-            val result = runCatching { replaceRenamedGpx(source, "trip.gpx", title, repository, walks, unreadable, text) }
+            val result = runCatching { replaceRenamedGpx(source, "trip.gpx", title, repository, walks, lost, text) }
             assertEquals(EXISTS, result.exceptionOrNull()?.message)
             assertEquals(2, repository.files.size)
         }
