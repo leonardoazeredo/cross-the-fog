@@ -24,6 +24,8 @@ import codes.madera.crossfog.link.spkiHash
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.rules.ExternalResource
+import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.FilterInputStream
 import java.io.IOException
@@ -134,6 +136,11 @@ internal open class LoopbackSocket : Socket() {
         super.connect(endpoint, timeout)
     }
 }
+
+/** The lines that end an attempt, but for the one that is the class of what was thrown. */
+private val END_LINES =
+    (listOf("stopped", "left", "network lost", "no Wi-Fi", "nothing found") + CloseReason.entries.map { "closed $it" })
+        .map { "hand-off: $it" }
 
 /** A place where a thread is held until the test lets it go. */
 internal class Gate {
@@ -287,16 +294,23 @@ internal class TestPhone(
  * A [WatchHandOff] over a real [WatchLink] and fake parts. Every call it makes is a named step, at which a test can do
  * something: `at["await"] = { ... }`. [close] stops it, so every test is also one of a stop in the state it leaves, and
  * checks what holds after every one: each part taken was given back once and the wake lock last, with no socket open;
- * no thread is left; nothing was called under the lock; no log line says more than a class name.
+ * no thread is left; nothing was called under the lock; no attempt is said to look for the phone; each attempt of a
+ * paired watch has its one end line, and no line says more than a fixed word or a class name.
+ *
+ * @param inFront whether the app is in front as the test begins. An opening during a recording does no more than that.
  */
 internal class HandOffRig(
     dir: File,
     val clock: Clock = ManualClock(),
     config: LinkConfig = PATIENT,
+    inFront: Boolean = true,
 ) : AutoCloseable {
     val steps = CopyOnWriteArrayList<String>()
     val at = ConcurrentHashMap<String, () -> Unit>()
     val logged = CopyOnWriteArrayList<String>()
+
+    /** Without the driver's, which has one for each stream that is cut off under it. */
+    val loggedByHandOff get() = logged.filter { it.startsWith("hand-off") }
     val requests = CopyOnWriteArrayList<FakeRequest>()
     val runs = CopyOnWriteArrayList<FakeDiscovery>()
     val sockets = CopyOnWriteArrayList<HookedSocket>()
@@ -325,6 +339,9 @@ internal class HandOffRig(
 
     /** In each `cancel`, once it has ended the wait. */
     @Volatile var onCancel: () -> Unit = {}
+
+    /** After each line. */
+    @Volatile var onLog: () -> Unit = {}
 
     /** A read waits until so many bytes are there, so that what the phone wrote in pieces arrives as one. */
     @Volatile var gather = 0
@@ -377,14 +394,17 @@ internal class HandOffRig(
         }
 
     inner class FakeRequest(
+        private val limitMs: Int,
         val onLost: () -> Unit,
     ) : WifiRequest {
         val cancelled = CountDownLatch(1)
 
-        override fun await(limitMs: Long): WifiNetwork? {
-            limits += "await" to limitMs
+        override fun await(): WifiNetwork? {
+            limits += "await" to limitMs.toLong()
+            val until = clock.nowMillis() + limitMs
             step("await")
-            if (!hasWifi) (clock as ManualClock).move(limitMs)
+            // The test may have moved the clock meanwhile, or ended the wait.
+            if (!hasWifi && cancelled.count != 0L) (clock as ManualClock).move(until - clock.nowMillis())
             return if (hasWifi) network else null
         }
 
@@ -397,7 +417,8 @@ internal class HandOffRig(
         object : WifiNetwork {
             override fun newSocket(): Socket {
                 step("socket")
-                return HookedSocket().also { sockets += it }
+                // The question makes the descriptor. Without it Java 17 can leave the socket open after a close.
+                return HookedSocket().also { it.reuseAddress }.also { sockets += it }
             }
 
             override fun discover(): Discovery {
@@ -412,7 +433,7 @@ internal class HandOffRig(
         override fun next(limitMs: Long): InetSocketAddress? {
             limits += "next" to limitMs
             step("next")
-            if (found.isEmpty()) (clock as ManualClock).move(limitMs)
+            if (found.isEmpty() && cancelled.count != 0L) (clock as ManualClock).move(limitMs)
             return found.removeFirstOrNull()
         }
 
@@ -514,14 +535,20 @@ internal class HandOffRig(
 
     val handOff: WatchHandOff =
         WatchHandOff(
-            link,
+            link = {
+                // A hook and no step: nothing is taken by it.
+                at["link"]?.invoke()
+                if (Thread.currentThread().name != "link-hand-off") faults += "the link asked for on another thread"
+                noted("the link")
+                link
+            },
             loadIdentity = {
                 step("load")
                 HandOffKeys.watch
             },
-            requestWifi = { onLost ->
+            requestWifi = { limitMs, onLost ->
                 net.take()
-                FakeRequest(onLost).also { requests += it }
+                FakeRequest(limitMs, onLost).also { requests += it }
             },
             wakeLock = lockOf(wake),
             multicastLock = lockOf(multicast),
@@ -547,7 +574,9 @@ internal class HandOffRig(
             clock = clock,
             log = {
                 noted("log")
+                if (it in END_LINES && holds.any { hold -> hold.isHeld }) faults += "the end told before it"
                 logged += it
+                onLog()
             },
             config = config,
             newSession = { raw, identity, pins, routes, outbox, clock, config, events ->
@@ -561,6 +590,7 @@ internal class HandOffRig(
                         }
 
                         override fun closedWith(info: CloseInfo) {
+                            at["closing"]?.invoke()
                             events.closedWith(info)
                             reasons += info
                             step("closed")
@@ -577,6 +607,16 @@ internal class HandOffRig(
                 threads += thread(name = "link-hand-off", isDaemon = true) { body() }
             },
         )
+
+    init {
+        if (inFront) {
+            isRecording = true
+            handOff.appOpened()
+            awaitIdle()
+            isRecording = false
+            steps.clear()
+        }
+    }
 
     fun gate() = Gate().also { gates += it }
 
@@ -634,8 +674,60 @@ internal class HandOffRig(
         assertEquals("faults", emptyList<String>(), faults.toList())
         // Whatever else let the test pass, a hook that ran out of its time was not held as long as the test says.
         assertEquals("hooks that were let go by the time limit", 0, logged.count { "AssertionError" in it })
+        assertFalse("an attempt is said to look for the phone", handOff.isLooking.value)
+        val fixed = END_LINES + "link session: ended with something unsent"
+        val classes = logged.filterNot { it in fixed }
         val classOnly = Regex("(hand-off|link (session|reader|writer)): [A-Z][A-Za-z]+")
-        val fixed = "link session: ended with something unsent"
-        assertEquals("log lines that say more than a class", 0, logged.count { !classOnly.matches(it) && it != fixed })
+        assertEquals("log lines that say more than they may", 0, classes.count { !classOnly.matches(it) })
+        // Only an attempt of a paired watch asks for the key. Of a class nobody can tell here whether it was the end.
+        val attempts = count("load")
+        val ended = logged.count { it in END_LINES }
+        val mayBeLess = classes.any { it.startsWith("hand-off") }
+        assertTrue("$ended end lines for $attempts attempts", ended == attempts || (mayBeLess && ended < attempts))
+    }
+}
+
+/** A phone, and a rig for the test or for each of its cases. */
+internal class HandOffRule : ExternalResource() {
+    private val tmp = TemporaryFolder()
+    lateinit var phone: TestPhone
+        private set
+    lateinit var rig: HandOffRig
+        private set
+
+    override fun before() {
+        tmp.create()
+        phone = TestPhone()
+        rig = newRig()
+    }
+
+    private fun newRig(inFront: Boolean = true) = HandOffRig(tmp.newFolder(), inFront = inFront)
+
+    /** Instead of the one there is, whose [HandOffRig.close] has its say first. */
+    fun renew(inFront: Boolean = true) {
+        rig.close()
+        phone.stored.clear()
+        rig = newRig(inFront)
+    }
+
+    fun <T> forEach(
+        cases: Iterable<T>,
+        test: (T) -> Unit,
+    ) = cases.forEach {
+        try {
+            renew()
+            test(it)
+        } catch (e: Throwable) {
+            throw AssertionError("$it: ${e.message}", e)
+        }
+    }
+
+    override fun after() {
+        try {
+            rig.close()
+        } finally {
+            phone.close()
+            tmp.delete()
+        }
     }
 }

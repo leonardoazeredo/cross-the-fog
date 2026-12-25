@@ -65,7 +65,7 @@ class WatchHandOffTriggerTest {
     }
 
     @Test
-    fun afterAnAttemptThatDidNotTheAppWaitsFiveMinutes() {
+    fun afterAnAttemptWithNoWifiTheAppWaitsFiveMinutes() {
         attempt(ready = false)
         clock.move(5 * 60_000 - 1)
         assertAppOpens("a moment too soon", false)
@@ -310,6 +310,39 @@ class WatchHandOffTriggerTest {
         assertEquals(1, attempts)
     }
 
+    /** The opening alone would have to wait, and the thread takes the two as one. */
+    @Test
+    fun aWalkSavedRightAfterAnOpeningIsTriedWithinAWaitToo() =
+        listOf("the walk last", "the opening last").forEach { order ->
+            attempt(ready = false)
+            val before = attempts
+            val calls = listOf({ rig.handOff.appOpened() }, { rig.handOff.walkSaved() })
+            val (first, second) = if (order == "the walk last") calls else calls.reversed()
+            val gate = rig.holdAt("thread")
+            val starting = thread { first() }
+            gate.awaitArrival("the start of the thread")
+            second()
+            gate.open()
+            starting.join()
+            rig.awaitIdle()
+            assertEquals(order, 1, attempts - before)
+        }
+
+    /** The lost network has not made the walk's note one for a new attempt. */
+    @Test
+    fun noneFollowsAnAttemptWhoseNetworkWasLostBeforeTheWalkWasSaved() {
+        rig.address = null
+        rig.walk(ID_A)
+        val gate = rig.holdAt("next")
+        rig.handOff.walkSaved()
+        gate.awaitArrival("the search")
+        rig.requests.single().onLost()
+        rig.handOff.walkSaved()
+        gate.open()
+        rig.awaitIdle()
+        assertEquals(1, attempts)
+    }
+
     /**
      * The app's trigger would otherwise get an attempt a moment after the last one, for a walk that no session can
      * send.
@@ -395,12 +428,18 @@ class WatchHandOffTriggerTest {
         val gate = rig.gate()
         val holder = thread { synchronized(rig.link.outbox) { gate.hold() } }
         gate.awaitArrival("the hold of the outbox")
+        // The address is forgotten below.
+        rig.found += phone.address
         val triggers =
             thread {
                 rig.handOff.walkSaved()
                 rig.handOff.appOpened()
                 rig.handOff.stop()
+                rig.handOff.paired()
+                rig.handOff.forgetPhone()
+                rig.handOff.left()
                 rig.handOff.walkSaved()
+                rig.handOff.appOpened()
                 done.countDown()
             }
         assertTrue("the triggers wait", done.await(10, TimeUnit.SECONDS))
