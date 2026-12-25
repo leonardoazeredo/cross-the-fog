@@ -47,7 +47,26 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # TRIAL, to be reverted: one expectation broken for vitest, one for a Gradle test. The run must turn red.
+      - name: TRIAL broken vitest expectation
+        run: |
+          file=test/unit/androidEnv.test.ts
+          sed -i 's|toBe("/Users/x/Library/Android/sdk")|toBe("/Users/x/broken-on-purpose")|' "$file"
+          grep -q broken-on-purpose "$file"
+          status=0
+          { pnpm generate && pnpm test; } || status=$?
+          git checkout -q "$file"
+          exit "$status"
+
+      - name: TRIAL broken link expectation
+        if: ${{ !cancelled() }}
+        working-directory: link/src/test/kotlin/codes/madera/crossfog/link
+        run: |
+          sed -i 's|assertEquals("ba78|assertEquals("0000|' RevisionTest.kt
+          grep -q 'assertEquals("0000' RevisionTest.kt
+
       - run: pnpm verify
+        if: ${{ !cancelled() }}
 
       # Gradle prints no totals, and a test task with nothing to run passes. Numbers only. Both Gradle builds
       # write link's results to one folder, so those are the watch build's run.
