@@ -15,7 +15,10 @@ export interface PairScreenDeps {
   close(): void;
 }
 
-/** One camera view: a stopped one stays stopped, so each scan has another. Its events count only while it is shown. */
+/**
+ * One camera view. One that has told its end or was destroyed never scans again, so each scan has another. Its events
+ * count only while it is shown.
+ */
 interface CameraView {
   id: number;
   /** The text holds the pairing code. */

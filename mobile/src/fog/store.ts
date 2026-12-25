@@ -5,6 +5,8 @@ import type { FileStore } from "./fileStore.js";
 export interface SourceFile {
   uri: string;
   name: string;
+  /** The app made this copy itself, for this one import, so it is the app's to delete. */
+  ownCopy?: true;
 }
 
 export interface CopyMeta {

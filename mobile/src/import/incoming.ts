@@ -34,6 +34,29 @@ export function filesFromShareIntent(files: ShareFileLike[]): SourceFile[] {
   });
 }
 
-export function isDisposableCopy(uri: string, roots: { cache: string; inbox: string }): boolean {
-  return uri.startsWith(roots.cache) || uri.startsWith(roots.inbox);
+/** The name of a file that lies directly in `folder`; null for any other address, and for an unclear one. */
+function nameIn(folder: string, uri: string): string | null {
+  if (!uri.startsWith(folder)) return null;
+  try {
+    const name = decodeURIComponent(uri.slice(folder.length));
+    return /^[^./\\%?#][^/\\%?#]*$/.test(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where the copy lies that goes once the import is done with it; null for a file that stays. Who made the copy decides,
+ * and the address is a second check. `inbox` is the folder iOS copies an opened file into, null elsewhere: such a copy
+ * comes with no mark, so its address alone tells it. When in doubt a file stays: a copy too many does less harm than a
+ * file too few.
+ */
+export function disposableCopy(
+  file: SourceFile,
+  folders: { picked: string; inbox: string | null },
+): { folder: string; name: string } | null {
+  const folder = file.ownCopy ? folders.picked : folders.inbox;
+  if (folder === null) return null;
+  const name = nameIn(folder, file.uri);
+  return name === null ? null : { folder, name };
 }

@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const sizes = new Map<string, number>();
 let created = 0;
 let written: number;
+let copyFails: Error | undefined;
+let named = 0;
 
 vi.mock("expo-file-system", () => ({
   Paths: { cache: "cache", document: "doc" },
@@ -29,14 +31,22 @@ vi.mock("../../../src/platform/platformModule.js", () => ({
     created++;
     return "content://docs/b.db";
   },
-  copyToUri: async () => written,
-  displayNameOf: async () => "b.db",
+  copyToUri: async () => {
+    if (copyFails) throw copyFails;
+    return written;
+  },
+  displayNameOf: async () => {
+    named++;
+    return "b.db";
+  },
 }));
 
 const { pickRestoreFile, saveFileAs } = await import("../../../src/platform/backupPlatform.js");
 
 beforeEach(() => {
   created = 0;
+  named = 0;
+  copyFails = undefined;
   sizes.clear();
   sizes.set("file:///cache/backup/b.db", 8192);
 });
@@ -45,6 +55,12 @@ describe("saveFileAs", () => {
   it("names the saved document when every byte was written", async () => {
     written = 8192;
     await expect(saveFileAs("/cache/backup/b.db", "b.db", "x")).resolves.toEqual({ name: "b.db" });
+  });
+
+  it("fails with the native copy's own error, without asking for the name", async () => {
+    copyFails = new Error("cannot open the document");
+    await expect(saveFileAs("/cache/backup/b.db", "b.db", "x")).rejects.toBe(copyFails);
+    expect(named).toBe(0);
   });
 
   it("fails when the document got fewer bytes than the file holds", async () => {

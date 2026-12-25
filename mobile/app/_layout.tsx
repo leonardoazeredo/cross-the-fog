@@ -1,6 +1,8 @@
-import { Stack } from "expo-router";
+import { Stack, useRouter } from "expo-router";
 import { ShareIntentProvider } from "expo-share-intent";
+import { useEffect } from "react";
 import { COPY } from "../src/copy.js";
+import { holdLinkRouter } from "../src/linkRouter.js";
 import { logCrash } from "../src/platform/crashLog.js";
 import { ShareIntentBridge } from "../src/ShareIntentBridge.js";
 
@@ -12,6 +14,9 @@ if (typeof ErrorUtils !== "undefined") {
 }
 
 export default function RootLayout() {
+  const router = useRouter();
+  useEffect(() => holdLinkRouter(router), [router]);
+
   return (
     <ShareIntentProvider>
       {/* No option here may bring an open screen to the top: react-native-screens 4.30.0 loses the header and the way

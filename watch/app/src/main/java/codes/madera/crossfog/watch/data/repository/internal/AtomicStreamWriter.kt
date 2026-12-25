@@ -42,8 +42,8 @@ internal object AtomicStreamWriter {
     )
 
     /**
-     * What a test stands in for: real files cannot make the sync fail, nor the move while an older file is
-     * there, and [log] is Android's.
+     * What a test stands in for: real files cannot make the sync fail, and [log] is Android's. [move] lets a
+     * test fail the move at a moment of its choosing.
      */
     class DiskSteps(
         val sync: (FileOutputStream) -> Unit = { it.fd.sync() },

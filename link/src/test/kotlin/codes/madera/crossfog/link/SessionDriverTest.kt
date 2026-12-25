@@ -916,7 +916,6 @@ class SessionDriverTest {
    * [unread] bytes wait for it.
    */
   private fun failAfterTheWalk(p: DriverPair, unread: Int) {
-    val failed = CountDownLatch(1)
     var writes = -1
     var hold = false
     p.outbox.onNext = {
@@ -931,8 +930,8 @@ class SessionDriverTest {
       }
       hold = true
     }
-    p.watch.input.before = { if (hold) failed.within("the failed send") }
-    p.watch.onLog = { failed.countDown() }
+    // The driver logs a failed send before it records it, so a log line would let the reader on too early. The writer ends only after.
+    p.watch.input.before = { if (hold) eventually("the failed send") { p.watch.output.thread?.isAlive == false } }
   }
 
   @Test

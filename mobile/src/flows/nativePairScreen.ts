@@ -6,23 +6,15 @@ import { openPairScreen, type PairView } from "./pairScreen.js";
 const link = createNativeWatchLink();
 const { CAMERA } = PermissionsAndroid.PERMISSIONS;
 
-/** The route's own navigation. */
-interface Ways {
-  navigation: { canGoBack(): boolean; goBack(): void };
-  router: { replace(href: "/"): void };
-}
-
-/** Opens the pair screen on this phone and returns what leaves it: the body of the route's focus effect. */
+/** Opens the pair screen on this phone and returns what leaves it: the body of the route's focus effect. [router] is the
+ *  route's own. */
 export function openNativePairScreen(
-  ways: () => Ways,
+  router: () => { dismissTo(href: "/"): void },
   onView: (view: PairView) => void,
 ): () => void {
-  // A link can open the screen with nothing beneath it, and back would then end the app.
-  function close(): void {
-    const { navigation, router } = ways();
-    if (navigation.canGoBack()) navigation.goBack();
-    else router.replace("/");
-  }
+  // To the map without a look at what is open. A link can open this screen with nothing beneath it, and back would then
+  // end the app. Until React has shown what the next link opens, `canGoBack` still answers for the screens before it.
+  const close = () => router().dismissTo("/");
 
   const screen = openPairScreen(
     {
