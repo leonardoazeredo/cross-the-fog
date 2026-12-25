@@ -39,9 +39,8 @@ class WalkEntriesCallSitesTest {
         val container = File("src/main/java/codes/madera/crossfog/watch/AppContainer.kt").readText()
         val saved = calls(container, "onRecordingSaved = {", '{')
         assertEquals(1, saved.size)
-        assertTrue(
-            Regex("""coroutineScope\.launch\s*\{\s*retryUnqueuedWalks\(\)""").containsMatchIn(container.substring(saved.single())),
-        )
+        val retry = Regex("""coroutineScope\.launch\s*\{\s*retryUnqueuedWalks\(\)""")
+        assertTrue(retry.containsMatchIn(container.substring(saved.single())))
     }
 
     /** Where [call] starts outside every `renaming` and `deleting`. */
@@ -50,7 +49,8 @@ class WalkEntriesCallSitesTest {
         call: Regex,
     ): List<Int> {
         val held = calls(text, "unqueuedWalks.renaming(") + calls(text, "unqueuedWalks.deleting(")
-        return call.findAll(text).map { it.range.first }.filterNot { at -> held.any { at in it } }.toList()
+        val starts = call.findAll(text).map { it.range.first }
+        return starts.filterNot { at -> held.any { at in it } }.toList()
     }
 
     /** Where each call that starts with [opening] begins and ends, its trailing lambda included. */
@@ -82,6 +82,10 @@ class WalkEntriesCallSitesTest {
     }
 
     private companion object {
-        val CALLS = listOf(Regex("""gpxRepository\s*\.\s*saveGpx"""), Regex("""gpxRepository\s*\.\s*deleteGpxFile\s*\("""))
+        val CALLS =
+            listOf(
+                Regex("""gpxRepository\s*\.\s*saveGpx"""),
+                Regex("""gpxRepository\s*\.\s*deleteGpxFile\s*\("""),
+            )
     }
 }

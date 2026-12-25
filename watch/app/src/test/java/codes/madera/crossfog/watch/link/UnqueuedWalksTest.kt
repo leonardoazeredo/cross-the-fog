@@ -475,10 +475,9 @@ class UnqueuedWalksTest {
 
     @Test
     fun aNotedNameThatIsAPathReadsAsEmptyWithOneLine() {
-        aDamagedFile(
-            entryText(sha256 = sha256Hex(byteArrayOf()), id = ID_A).replace("}", ""","nextFile":"../b","nextSha256":"${sha256Hex(byteArrayOf())}"}"""),
-            "IllegalArgumentException",
-        )
+        val hash = sha256Hex(byteArrayOf())
+        val entry = entryText(sha256 = hash, id = ID_A)
+        aDamagedFile(entry.replace("}", ""","nextFile":"../b","nextSha256":"$hash"}"""), "IllegalArgumentException")
     }
 
     @Test
@@ -501,7 +500,8 @@ class UnqueuedWalksTest {
         walks.put(walk("d.gpx", save("d.gpx", "d"), ID_C))
         val box = outbox()
         walks().retry { box }
-        assertEquals(setOf(ID_A, ID_B, ID_C), outboxDir.list().orEmpty().map { it.removeSuffix(".json") }.toSet())
+        val queued = outboxDir.list().orEmpty()
+        assertEquals(setOf(ID_A, ID_B, ID_C), queued.map { it.removeSuffix(".json") }.toSet())
     }
 
     @Test

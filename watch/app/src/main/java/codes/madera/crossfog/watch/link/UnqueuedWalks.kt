@@ -89,14 +89,15 @@ internal class UnqueuedWalks(
     @Synchronized
     fun remove(walk: UnqueuedWalk) = change { it.remove(walk.fileName, walk) }
 
-    /** The user deleted the file. A walk whose rename was cut short may be in the file noted for it, so it moves there. */
+    /** The user deleted the file. A walk whose rename was cut short may be in the noted file, so it moves there. */
     @Synchronized
     fun forget(fileName: String) =
         change { walks ->
             val walk = walks.remove(fileName) ?: return@change false
             val noted = walk.noted
             if (noted != null && noted.fileName != fileName) {
-                walks.putIfAbsent(noted.fileName, walk.copy(fileName = noted.fileName, sha256 = noted.sha256, noted = null))
+                val moved = walk.copy(fileName = noted.fileName, sha256 = noted.sha256, noted = null)
+                walks.putIfAbsent(noted.fileName, moved)
             }
             true
         }
@@ -216,7 +217,9 @@ internal class UnqueuedWalks(
     }
 
     /** Tries each walk once. The lock is taken per walk, so a save or a delete waits for one at most. */
-    fun retry(outbox: () -> WatchOutbox) = guarded { snapshot().first.forEach { walk -> guarded { retryOne(walk, outbox) } } }
+    fun retry(outbox: () -> WatchOutbox) {
+        guarded { snapshot().first.forEach { walk -> guarded { retryOne(walk, outbox) } } }
+    }
 
     @Synchronized
     private fun retryOne(
@@ -300,8 +303,16 @@ internal class UnqueuedWalks(
         }
 
     private fun parse(json: JSONObject): UnqueuedWalk {
-        val noted = if (json.has(NEXT_FILE)) NotedRename(json.getString(NEXT_FILE), json.getString(NEXT_SHA256)) else null
-        val walk = UnqueuedWalk(json.getString(FILE), json.getString(SHA256), json.getString(ID), json.getString(ENCODER), noted)
+        val noted =
+            if (json.has(NEXT_FILE)) NotedRename(json.getString(NEXT_FILE), json.getString(NEXT_SHA256)) else null
+        val walk =
+            UnqueuedWalk(
+                fileName = json.getString(FILE),
+                sha256 = json.getString(SHA256),
+                activityId = json.getString(ID),
+                encoderVersion = json.getString(ENCODER),
+                noted = noted,
+            )
         requireFile(walk.fileName, walk.sha256)
         noted?.let { requireFile(it.fileName, it.sha256) }
         require(WatchOutbox.ID_PATTERN.matches(walk.activityId))

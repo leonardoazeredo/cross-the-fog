@@ -82,9 +82,8 @@ class GpxRenameStepTest {
         walks: UnqueuedWalks = walks(this),
     ): Result<File> =
         runCatching {
-            replaceRenamedGpx(File(DIR, from), to, "new title".toByteArray(), this, walks, { files[it.name]?.toByteArray() }) {
-                "text $it"
-            }
+            val read = { file: File -> files[file.name]?.toByteArray() }
+            replaceRenamedGpx(File(DIR, from), to, "new title".toByteArray(), this, walks, read) { "text $it" }
         }
 
     @Test
@@ -189,12 +188,12 @@ class GpxRenameStepTest {
     fun aNameWhoseFileCannotBeReadIsRefused() =
         runTest {
             val repository = ExactNames("walk.gpx", "trip.gpx")
-            val result =
-                runCatching {
-                    replaceRenamedGpx(File(DIR, "walk.gpx"), "trip.gpx", "new title".toByteArray(), repository, walks(repository), {
-                        throw IOException("unreadable")
-                    }) { "text $it" }
-                }
+            val source = File(DIR, "walk.gpx")
+            val title = "new title".toByteArray()
+            val unreadable = { _: File -> throw IOException("unreadable") }
+            val walks = walks(repository)
+            val text = { id: Int -> "text $id" }
+            val result = runCatching { replaceRenamedGpx(source, "trip.gpx", title, repository, walks, unreadable, text) }
             assertEquals(EXISTS, result.exceptionOrNull()?.message)
             assertEquals(2, repository.files.size)
         }
