@@ -68,6 +68,65 @@ class PhoneListeningTest {
     assertTrue("$reason", reason in listOf(CloseReason.TLS_TRUNCATED, CloseReason.PEER_CLOSED, CloseReason.LOCAL))
   }
 
+  // What the page is told after a look that failed.
+
+  private fun failingLook(call: () -> Unit) {
+    val caller = Thread.currentThread()
+    // Only for the caller: the worker's own look, which the call asks for, has to work.
+    phone.onKeyLook = { if (Thread.currentThread() === caller) throw KeyStoreException("busy") }
+    try {
+      call()
+    } finally {
+      phone.onKeyLook = {}
+    }
+  }
+
+  @Test
+  fun aPageToldNotPairedByAFailedStatusHearsOfTheWatchOnceALookWorks() {
+    phone.listen()
+    phone.pairedSaid.clear()
+    failingLook { assertFalse(phone.link.state.status().paired) }
+    phone.settle()
+    assertEquals(listOf(true), phone.pairedSaid.toList())
+    phone.advance(TEN_SECONDS)
+    listening.pairingMayHaveChanged()
+    phone.settle()
+    assertEquals("once", listOf(true), phone.pairedSaid.toList())
+  }
+
+  /** The other half: the pairing's own announcement could not be read, so the page still has what it had before. */
+  @Test
+  fun aPairingThatCouldNotBeAnnouncedIsToldOnceALookWorks() {
+    listening.cameToFront()
+    phone.settle()
+    phone.onKeyLook = { throw KeyStoreException("busy") }
+    phone.pair()
+    phone.settle()
+    repeat(2) {
+      phone.advance(TEN_SECONDS)
+      phone.settle()
+    }
+    assertEquals("nothing while it cannot tell", emptyList<Boolean>(), phone.pairedSaid.toList())
+    phone.onKeyLook = {}
+    phone.advance(TEN_SECONDS)
+    phone.settle()
+    assertEquals(listOf(true), phone.pairedSaid.toList())
+    phone.advance(TEN_SECONDS)
+    listening.pairingMayHaveChanged()
+    phone.settle()
+    assertEquals("once", listOf(true), phone.pairedSaid.toList())
+  }
+
+  @Test
+  fun aPageThatCannotBeToldHoldsNoListeningUp() {
+    phone.link.pins.put(PairingKeys.watch.spkiHash())
+    failingLook { phone.link.state.status() }
+    phone.onSayStatus = { throw IllegalStateException("torn down") }
+    phone.addressIs(HOME)
+    listening.cameToFront()
+    assertSaid("IllegalStateException", "on")
+  }
+
   // The three conditions.
 
   @Test
@@ -645,12 +704,16 @@ class PhoneListeningTest {
     val old = phone.servedWatch(WALK)
     phone.onKeyLook = { throw KeyStoreException("busy") }
     phone.pair(PairingKeys.other)
-    assertSaid("on", "KeyStoreException")
+    // The announcement cannot be read either, so the listener is told twice and looks once or twice.
+    phone.settle()
+    val failed = phone.said()
+    assertTrue("$failed", failed == listOf("on", "KeyStoreException") || failed == listOf("on", "KeyStoreException", "KeyStoreException"))
     assertEquals(0, phone.open().size)
     assertCut(old)
     phone.onKeyLook = {}
     phone.advance(TEN_SECONDS)
-    assertSaid("on", "KeyStoreException", "on")
+    phone.settle()
+    assertEquals(failed + "on", phone.said())
     phone.servedWatch(WALK_B, identity = PairingKeys.other)
   }
 

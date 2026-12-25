@@ -68,8 +68,9 @@ export interface WatchLink {
    * Resolves once this phone has stored the watch's key; rejects with a `PairError`, `no-transport` for a code that asks
    * for Bluetooth, which the phone does not speak yet.
    *
-   * A page reload does not end it. The new page hears `linkStatus` if the pairing got as far as storing the key and the
-   * phone can read what it stored; one that fails before that does not announce its end, so do not wait for an event. A
+   * A page reload does not end it. The new page hears `linkStatus` if the pairing got as far as storing the key: at once
+   * when the phone can read what it stored, else once a look of the listener finds it paired. One that fails before that
+   * does not announce its end, so do not wait for an event. A
    * `linkStatus` that says not paired can come at its start: this phone's own key was gone, so the old pairing was cleared.
    *
    * An `unpair` in the last moment, while that `linkStatus` goes out, comes too late for the answer: `pair` resolves
@@ -85,7 +86,8 @@ export interface WatchLink {
   cancelPair(): Promise<void>;
   /**
    * Forgets the paired watch and ends a pairing that runs; a link that is not paired stays so. One that fails rejects, and
-   * `linkStatus` then says what is still stored, or nothing comes when the phone cannot read that or cannot open the link.
+   * `linkStatus` then says what is still stored; when the phone cannot read that, none comes until a look of the listener
+   * finds it paired, and none when it cannot open the link.
    */
   unpair(): Promise<void>;
   status(): Promise<LinkStatus>;

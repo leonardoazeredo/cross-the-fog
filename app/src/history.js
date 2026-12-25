@@ -3,8 +3,8 @@
 // reference to window.crossfog, which the adapter installs after this file has run.
 (function (global) {
   const MIN_PACE_M = 100; // a pace over less ground than this is noise
-  const CONFIRM_MS = 5000; // how long the first tap on Delete stays armed
-  // How long a track or a route send waits for the phone's first answer. Both are a local read or write,
+  const CONFIRM_MS = 5000; // how long the first tap on Delete or Unpair stays armed
+  // How long a track, a route send or an unpair waits for the phone's first answer. All are a local read or write,
   // well under a second; a needTrack the phone drops as malformed, a dropped sendRoute whose id is no UUID,
   // or a lost message gets no answer at all.
   const REPLY_TIMEOUT_MS = 15000;
@@ -15,6 +15,7 @@
     offline: "This page is not running in the app, so the track cannot be loaded."
   };
   const DELETE_OFFLINE = "This page is not running in the app, so nothing was deleted.";
+  const UNPAIR_FAILED = "Could not unpair. Try again.";
   // Under "Your watch is paired." and "Queued for the watch": without it nothing says why a walk or a route does not move.
   const LINK_HINT = "Walks and routes move while this app and the watch app are both open, on the same Wi-Fi.";
 
@@ -71,12 +72,14 @@
   // onNeedTrack and onDelete return false when there is no phone to ask; anything else counts as asked.
   // onRetry asks the phone to open the history again (the Try again of a history that could not be opened).
   // onPair opens the phone's own screen that scans the watch's QR; canPair() is false in a plain browser.
+  // onUnpair asks the phone to forget the watch; setPaired(false) or unpairFailed() answers it.
   function create(opts) {
     const root = opts.root, doc = root.ownerDocument, map = opts.map;
     const listEl = root.querySelector("#historyList"), detailEl = root.querySelector("#historyDetail"), emptyEl = root.querySelector("#historyEmpty");
     const unreadableEl = root.querySelector("#historyUnreadable"), stateEl = root.querySelector("#historyState"), stuckEl = root.querySelector("#historyStuck");
     const pairRow = root.querySelector("#pairRow"), pairStatus = root.querySelector("#pairStatus"), pairBtn = root.querySelector("#pairBtn");
     const pairHint = root.querySelector("#pairHint");
+    const unpairBtn = root.querySelector("#unpairBtn"), unpairError = root.querySelector("#unpairError");
     const units = () => (opts.getUnits ? opts.getUnits() : "metric");
     let items = [];
     let unreadable = 0;
@@ -87,6 +90,9 @@
     let overlay = null; // the lines "Show on map" drew
     let armTimer = null;
     let trackTimer = null;
+    let unpairArm = null; // the timer of a first tap on Unpair
+    let unpairWait = null; // the timer of an unpair the phone has not answered
+    let unpairDidFail = false;
 
     // Text only, never markup: every figure comes from the watch.
     function el(tag, className, text) {
@@ -119,6 +125,26 @@
     }
     function disarm() { if (armTimer) { global.clearTimeout(armTimer); armTimer = null; } }
     function stopWaiting() { if (trackTimer) { global.clearTimeout(trackTimer); trackTimer = null; } }
+
+    function disarmUnpair() { if (unpairArm) { global.clearTimeout(unpairArm); unpairArm = null; } }
+    function stopUnpairWait() { if (unpairWait) { global.clearTimeout(unpairWait); unpairWait = null; } }
+    function failUnpair() { stopUnpairWait(); unpairDidFail = true; paintUnpair(); }
+
+    // A screen reader speaks a line again when its text is written again, also with the same words.
+    function say(line, text) { if (line.textContent !== text) line.textContent = text; }
+
+    // Drawn from the state alone, so a redraw of the tab cannot show an armed button as unarmed.
+    function paintUnpair() {
+      // Without a phone the whole row is away, so that is not asked here.
+      const shown = open == null && paired === true;
+      if (!shown) disarmUnpair();
+      unpairBtn.style.display = shown ? "" : "none";
+      unpairBtn.textContent = unpairArm ? "Confirm unpair" : "Unpair";
+      unpairBtn.classList.toggle("armed", unpairArm != null);
+      unpairBtn.disabled = unpairWait != null;
+      unpairError.style.display = shown && unpairDidFail ? "" : "none";
+      say(unpairError, unpairDidFail ? UNPAIR_FAILED : "");
+    }
 
     function closeDetail() {
       disarm();
@@ -208,8 +234,9 @@
       const showPairing = !inDetail && opts.canPair();
       pairRow.style.display = showPairing ? "" : "none";
       pairHint.textContent = showPairing && paired ? LINK_HINT : "";
-      pairStatus.textContent = paired === null ? "" : paired ? "Your watch is paired." : "No watch is paired.";
+      say(pairStatus, paired === null ? "" : paired ? "Your watch is paired." : "No watch is paired.");
       pairBtn.textContent = paired ? "Pair again" : "Pair watch";
+      paintUnpair();
       if (stateEl) renderState(inDetail);
       if (unreadableEl) {
         unreadableEl.style.display = !inDetail && unreadable > 0 ? "" : "none";
@@ -261,7 +288,32 @@
       trackTimer = global.setTimeout(() => { trackTimer = null; noteTrack(id, TRACK_NOTES.timeout); }, REPLY_TIMEOUT_MS);
     }
 
-    pairBtn.addEventListener("click", () => opts.onPair());
+    pairBtn.addEventListener("click", () => {
+      disarmUnpair();
+      unpairDidFail = false;
+      paintUnpair();
+      opts.onPair();
+    });
+    unpairBtn.addEventListener("click", () => {
+      if (!unpairArm) {
+        unpairDidFail = false;
+        unpairArm = global.setTimeout(() => { unpairArm = null; paintUnpair(); }, CONFIRM_MS);
+        paintUnpair();
+        return;
+      }
+      disarmUnpair();
+      // The line is of the attempt before this one.
+      unpairDidFail = false;
+      // Before the call, so an answer that comes inside it is not waited for.
+      unpairWait = global.setTimeout(() => { unpairWait = null; failUnpair(); }, REPLY_TIMEOUT_MS);
+      paintUnpair();
+      try {
+        opts.onUnpair();
+      } catch (e) {
+        console.error("crossfog: could not ask the phone to unpair", e instanceof Error ? e.name : typeof e);
+        failUnpair();
+      }
+    });
 
     return {
       // Newest first, whatever order the phone sends.
@@ -284,7 +336,15 @@
       setUnreadable(count) { unreadable = count; render(); },
       setStuck(count) { stuck = count; render(); },
       setState(next) { state = next; render(); },
-      setPaired(next) { paired = next; render(); },
+      setPaired(next) {
+        paired = next;
+        disarmUnpair();
+        // Not paired is what an unpair asks for, also one whose answer was lost or said that it failed.
+        if (!paired) { stopUnpairWait(); unpairDidFail = false; }
+        render();
+      },
+      // The phone's answer to an unpair it could not do. With nothing paired there is nothing to say of it.
+      unpairFailed() { if (paired) failUnpair(); },
       // Card text formats distances and paces in the chosen units, so a toggle needs a re-render.
       refresh() { render(); },
     };
@@ -394,7 +454,8 @@
       onDelete: (id) => { const p = phone(); if (!p) return false; p.deleteActivity(id); return true; },
       onRetry: () => { const p = phone(); if (p && p.retryHistory) p.retryHistory(); },
       canPair: () => phone() != null,
-      onPair: () => { const p = phone(); if (p) p.openPairing(); }
+      onPair: () => { const p = phone(); if (p) p.openPairing(); },
+      onUnpair: () => { const p = phone(); if (p) p.unpair(); }
     });
     // The pairing row shows only with a phone, which is there once the page has loaded.
     global.addEventListener("load", () => panel.refresh());

@@ -16,9 +16,10 @@ import java.io.File
  * page queues it again: it was moved aside, or could not be and stays in the outbox.
  *
  * Who listens for the watch hears two things apart, each on the thread that caused it: [onPairing], the pairing may have
- * changed, once a pairing's store of its pin or the clear of a stale one has worked or failed, and before each announcement
- * of the status and whatever becomes of that; and [onUnpair], an unpair was asked for, once the clear has worked or failed.
- * Both must return at once and not throw, and [onPairing] must wait for nothing: the pairing's lock is held after the store.
+ * changed, once a pairing's store of its pin or the clear of a stale one has worked or failed, before each announcement of
+ * the status and whatever becomes of that, and again after a look at the status that failed; and [onUnpair], an unpair was
+ * asked for, once the clear has worked or failed. Both must return at once and not throw, and [onPairing] must wait for
+ * nothing: the pairing's lock is held after the store.
  */
 internal class PhoneLink(
   staging: StagingStore,

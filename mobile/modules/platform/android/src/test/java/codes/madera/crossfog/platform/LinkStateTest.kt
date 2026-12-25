@@ -183,10 +183,10 @@ class LinkStateTest {
     assertEquals(1, told)
     val unread = LinkState(cannotBeRead(), onPairing = { told++ })
     unread.announce()
-    assertEquals(2, told)
+    assertEquals("and once more, as it could not be read", 3, told)
     val deaf = LinkState(Pins(hash), onChange = { throw IllegalStateException("torn down") }, onPairing = { told++ })
     assertThrows(IllegalStateException::class.java) { deaf.announce() }
-    assertEquals(3, told)
+    assertEquals(4, told)
   }
 
   @Test
@@ -204,6 +204,108 @@ class LinkStateTest {
     state.status()
     state.announce()
     assertEquals(0, unpairs)
+  }
+
+  // What is made good after a look that failed.
+
+  /** A state whose key cannot be looked at while [isBusy], and what it has told and noted. */
+  private class Busy(val pins: Pins) {
+    var isBusy = true
+    val seen = mutableListOf<Boolean>()
+    var notes = 0
+    val state = LinkState(
+      pins,
+      identityPresent = { if (isBusy) throw java.security.KeyStoreException("busy") else true },
+      onChange = { seen += it.paired },
+      onPairing = { notes++ },
+    )
+  }
+
+  @Test
+  fun aStatusThatCouldNotBeReadIsMadeGoodOnce() {
+    val busy = Busy(Pins(hash))
+    busy.state.tellMissed(paired = true)
+    assertTrue("nothing was missed", busy.seen.isEmpty())
+    assertFalse(busy.state.status().paired)
+    assertEquals("who listens has to look again", 1, busy.notes)
+    busy.state.tellMissed(paired = true)
+    busy.state.tellMissed(paired = true)
+    assertEquals(listOf(true), busy.seen)
+  }
+
+  @Test
+  fun anAnnouncementThatSaidNothingIsMadeGoodAndNotedAfterItFailed() {
+    val busy = Busy(Pins(hash))
+    busy.state.announce()
+    assertEquals("before the look and after it", 2, busy.notes)
+    busy.state.tellMissed(paired = true)
+    assertEquals(listOf(true), busy.seen)
+  }
+
+  /** Who listens can look the moment it is told, on its own thread, and must find the mark there. */
+  @Test
+  fun whatWasMissedIsMarkedBeforeWhoListensIsTold() {
+    val seen = mutableListOf<Boolean>()
+    lateinit var state: LinkState
+    state = LinkState(
+      Pins(hash),
+      identityPresent = { throw java.security.KeyStoreException("busy") },
+      onChange = { seen += it.paired },
+      onPairing = { state.tellMissed(paired = true) },
+    )
+    state.status()
+    assertEquals(listOf(true), seen)
+  }
+
+  /** What was said before the look that failed may no longer be what is stored. */
+  @Test
+  fun anAnnouncementThatCannotReadAfterItSaidSomethingIsMadeGoodToo() {
+    var isBusy = false
+    val seen = mutableListOf<Boolean>()
+    var notes = 0
+    val state = LinkState(
+      Pins(hash),
+      identityPresent = { if (isBusy) throw java.security.KeyStoreException("busy") else true },
+      onChange = {
+        seen += it.paired
+        isBusy = true
+      },
+      onPairing = { notes++ },
+    )
+    state.announce()
+    assertEquals("before the first look, and after the one that failed", 2, notes)
+    state.tellMissed(paired = true)
+    assertEquals(listOf(true, true), seen)
+  }
+
+  @Test
+  fun aLookThatFindsNoPairingKeepsWhatWasMissedForALaterOne() {
+    val busy = Busy(Pins(hash))
+    busy.state.status()
+    busy.state.tellMissed(paired = false)
+    assertTrue(busy.seen.isEmpty())
+    busy.state.tellMissed(paired = true)
+    assertEquals(listOf(true), busy.seen)
+  }
+
+  @Test
+  fun aStatusThatWasReadLeavesNothingToMakeGood() {
+    val busy = Busy(Pins(hash)).apply { isBusy = false }
+    busy.state.status()
+    busy.state.announce()
+    busy.seen.clear()
+    busy.state.tellMissed(paired = true)
+    assertTrue(busy.seen.isEmpty())
+  }
+
+  /** The unpair has told the page by then, and "paired" must not come after it for good. */
+  @Test
+  fun anUnpairSinceTheLookIsTheLastWord() {
+    val busy = Busy(Pins(hash))
+    busy.state.status()
+    busy.pins.clear()
+    busy.state.tellMissed(paired = true)
+    assertEquals(listOf(true, false), busy.seen)
   }
 
   // The look with three answers.

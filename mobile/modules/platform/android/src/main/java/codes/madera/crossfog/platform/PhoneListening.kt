@@ -290,6 +290,8 @@ internal class PhoneListening(
       is PairedLook.CannotTell -> throw look.why
     }
     endUnlessFor(pin)
+    // A page that cannot be told must not hold the listening up.
+    guarded { link.state.tellMissed(pin != null) }
     if (pin == null) {
       endWatching()
       return isOff(Off.NOT_PAIRED)

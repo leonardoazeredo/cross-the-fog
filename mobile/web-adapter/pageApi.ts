@@ -23,6 +23,7 @@ interface CrossfogApi {
   deleteActivity(activityId: string): void;
   retryHistory(): void;
   openPairing(): void;
+  unpair(): void;
   exportBinary(chunk: ExportChunk): void;
   backup(): void;
   restore(): void;
@@ -60,6 +61,7 @@ export function installPageApi(win: Window, send: Send): PageApi {
     deleteActivity: (activityId) => send({ v: 1, type: "deleteActivity", activityId }),
     retryHistory: () => send({ v: 1, type: "retryHistory" }),
     openPairing: () => send({ v: 1, type: "openPairing" }),
+    unpair: () => send({ v: 1, type: "unpair" }),
     exportBinary: (chunk) => send({ ...chunk, v: 1, type: "exportBinary" }),
     backup: () => send({ v: 1, type: "backup" }),
     restore: () => send({ v: 1, type: "restore" }),

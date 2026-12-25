@@ -36,6 +36,7 @@ export interface CrossfogPageApi {
     setUnreadable?(count: number): void;
     setStuck?(count: number): void;
     setState?(state: "ready" | "keyLost" | "openFailed"): void;
+    unpairFailed?(): void;
   };
   /** The Send button's answers from the phone. */
   routeStatus?(msg: {

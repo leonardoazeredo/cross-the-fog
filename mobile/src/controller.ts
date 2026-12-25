@@ -369,6 +369,7 @@ export function createController(deps: ControllerDeps): Controller {
     openPairing: () => {
       deps.openPairing();
     },
+    unpair: () => deps.flows.unpair(),
     sendRoute: (msg) => deps.flows.sendRoute(msg.route),
     needTrack: (msg) => deps.flows.needTrack(msg.activityId),
     deleteActivity: (msg) => deps.flows.deleteActivity(msg.activityId),

@@ -10,6 +10,8 @@ export interface Flows {
   deleteActivity(activityId: string): Promise<void>;
   /** The History tab's Try again: opens the history again and publishes its state and list. */
   retryHistory(): Promise<void>;
+  /** Forgets the paired watch. */
+  unpair(): Promise<void>;
   // The five below are absent where the platform has no export, backup or settings (the controller ignores the message then).
   exportBinary?(chunk: ExportChunk): Promise<void>;
   backup?(): Promise<void>;

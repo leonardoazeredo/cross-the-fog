@@ -6,7 +6,7 @@ import type { LinkStatus, WatchLink } from "../link/types.js";
 import { warnClass } from "./warn.js";
 
 export interface SendDeps {
-  link: Pick<WatchLink, "queueRoute" | "status" | "discardUnreadableRoutes" | "on">;
+  link: Pick<WatchLink, "queueRoute" | "status" | "unpair" | "discardUnreadableRoutes" | "on">;
   routes: Pick<RouteStore, "save" | "get" | "markSent">;
   send(msg: NativeToWeb): void;
   /** The SHA-256 of a GPX as UTF-8 bytes, 64 lowercase hex digits (`gpxRevision`). */
@@ -18,6 +18,8 @@ export interface SendFlow {
   sendRoute(route: RouteRecord): Promise<void>;
   /** Tells the page the current link status, for a page that has just loaded. */
   sendStatus(): Promise<void>;
+  /** Never rejects: a failure reaches the page as `unpairFailed`, a success as the link's own status. */
+  unpair(): Promise<void>;
   /** Starts forwarding link events to the page; returns the function that stops it. */
   start(): () => void;
 }
@@ -72,6 +74,9 @@ export function createSendFlow(deps: SendDeps): SendFlow {
     return run;
   }
 
+  // What the link said since `sendStatus` asked, which is newer than the answer to the question.
+  let said: LinkStatus | undefined;
+
   async function isStored(routeId: string, revision: string): Promise<boolean> {
     const stored = await routes.get(routeId);
     return stored !== null && (await deps.revisionOf(stored.gpx)) === revision;
@@ -106,6 +111,7 @@ export function createSendFlow(deps: SendDeps): SendFlow {
 
     async sendStatus() {
       let status: LinkStatus;
+      said = undefined;
       try {
         status = await link.status();
       } catch (e) {
@@ -120,7 +126,16 @@ export function createSendFlow(deps: SendDeps): SendFlow {
       } catch (e) {
         warn("could not remove the routes that cannot be opened", e);
       }
-      send(linkStatus(status, unsent));
+      send(linkStatus(said ?? status, unsent));
+    },
+
+    async unpair() {
+      try {
+        await link.unpair();
+      } catch (e) {
+        warn("could not unpair", e);
+        send({ v: 1, type: "unpairFailed" });
+      }
     },
 
     start() {
@@ -148,7 +163,10 @@ export function createSendFlow(deps: SendDeps): SendFlow {
       const offAside = link.on("routeSetAside", ({ routeId, revision }) => {
         send(routeStatus(routeId, "failed", { why: COPY.routeSetAside, revision }));
       });
-      const offStatus = link.on("linkStatus", (status) => send(linkStatus(status)));
+      const offStatus = link.on("linkStatus", (status) => {
+        said = status;
+        send(linkStatus(status));
+      });
       const stopRun = () => {
         if (running !== stopRun) return;
         running = undefined;

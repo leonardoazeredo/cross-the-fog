@@ -42,6 +42,7 @@ interface Panel {
   setUnreadable(count: number): void;
   setStuck(count: number): void;
   setState(state: "ready" | "keyLost" | "openFailed"): void;
+  unpairFailed(): void;
   refresh(): void;
 }
 interface SendControl {
@@ -227,6 +228,220 @@ describe("the pairing row", () => {
       click($("pairBtn"));
       expect(sent).toEqual(Array(taps).fill({ v: 1, type: "openPairing" }));
     }
+  });
+});
+
+describe("unpairing", () => {
+  const FAILED = "Could not unpair. Try again.";
+  const btn = () => $("unpairBtn") as HTMLButtonElement;
+  const shown = () => $("pairRow").style.display !== "none" && btn().style.display !== "none";
+  const line = () =>
+    $("unpairError").style.display === "none" ? "" : $("unpairError").textContent;
+  const unpairs = () => sent.filter((m) => m.type === "unpair").length;
+  const paired = (is = true) => linkStatus({ paired: is, reachable: false });
+  const tapTwice = () => {
+    click(btn());
+    click(btn());
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    window.dispatchEvent(new Event("load"));
+  });
+
+  it("has a button beside Pair again, only while a watch is paired", () => {
+    expect(shown()).toBe(false);
+    paired(false);
+    expect(shown()).toBe(false);
+    paired();
+    expect(shown()).toBe(true);
+    expect(btn().textContent).toBe("Unpair");
+    expect(btn().parentElement).toBe($("pairBtn").parentElement);
+    paired(false);
+    expect(shown()).toBe(false);
+  });
+
+  it("has none without the phone", () => {
+    paired();
+    delete window.crossfog;
+    panel.refresh();
+    expect(shown()).toBe(false);
+  });
+
+  it("is away while an activity is open, and unarmed on the way back", () => {
+    panel.setActivities([summary(A, "2026-03-01T10:00:00Z")]);
+    paired();
+    click(btn());
+    click(cards()[0] ?? null);
+    expect(shown()).toBe(false);
+    click(document.querySelector(".histBack"));
+    expect(btn().textContent).toBe("Unpair");
+    click(btn());
+    expect(unpairs()).toBe(0);
+  });
+
+  it("sends nothing at one tap, and takes the armed button back after 5 s", () => {
+    paired();
+    click(btn());
+    expect(unpairs()).toBe(0);
+    expect(btn().textContent).toBe("Confirm unpair");
+    expect(btn().classList.contains("armed")).toBe(true);
+    vi.advanceTimersByTime(4999);
+    expect(btn().textContent).toBe("Confirm unpair");
+    vi.advanceTimersByTime(1);
+    expect(btn().textContent).toBe("Unpair");
+    expect(btn().classList.contains("armed")).toBe(false);
+    click(btn());
+    expect(unpairs()).toBe(0);
+  });
+
+  it("sends one message at the second tap, and no more until the phone has answered", () => {
+    paired();
+    tapTwice();
+    expect(sent).toEqual([{ v: 1, type: "unpair" }]);
+    expect(btn().textContent).toBe("Unpair");
+    expect(btn().disabled).toBe(true);
+    tapTwice();
+    panel.setUnreadable(1);
+    paired();
+    tapTwice();
+    expect(unpairs()).toBe(1);
+  });
+
+  it("stays armed when the row is drawn again, and is unarmed by a status of the link", () => {
+    paired();
+    click(btn());
+    panel.setActivities([summary(A, "2026-03-01T10:00:00Z")]);
+    expect(btn().textContent).toBe("Confirm unpair");
+    paired();
+    expect(btn().textContent).toBe("Unpair");
+    click(btn());
+    expect(unpairs()).toBe(0);
+  });
+
+  it("is unarmed by Pair again", () => {
+    paired();
+    click(btn());
+    click($("pairBtn"));
+    expect(btn().textContent).toBe("Unpair");
+  });
+
+  it("goes with its row once the phone says not paired, and can be used for the next watch", () => {
+    paired();
+    tapTwice();
+    paired(false);
+    expect(shown()).toBe(false);
+    vi.advanceTimersByTime(replyTimeoutMs());
+    expect(line()).toBe("");
+    paired();
+    expect(btn().disabled).toBe(false);
+    expect(line()).toBe("");
+  });
+
+  it("shows a failure's line, with the row still saying what is stored", () => {
+    paired();
+    tapTwice();
+    paired();
+    panel.unpairFailed();
+    expect(line()).toBe(FAILED);
+    expect($("unpairError").parentElement).toBe($("pairRow"));
+    expect($("pairStatus").textContent).toBe("Your watch is paired.");
+    expect(btn().disabled).toBe(false);
+    expect(btn().textContent).toBe("Unpair");
+    vi.advanceTimersByTime(replyTimeoutMs());
+    expect(line()).toBe(FAILED);
+  });
+
+  it("takes the line away at the next first tap, at Pair again, and once nothing is paired", () => {
+    paired();
+    for (const next of [() => click(btn()), () => click($("pairBtn")), () => paired(false)]) {
+      vi.advanceTimersByTime(5000);
+      paired();
+      panel.unpairFailed();
+      expect(line()).toBe(FAILED);
+      next();
+      expect(line()).toBe("");
+    }
+  });
+
+  it("says nothing of a failure that comes after the phone has said not paired", () => {
+    paired();
+    tapTwice();
+    paired(false);
+    panel.unpairFailed();
+    expect(line()).toBe("");
+    paired();
+    expect(line()).toBe("");
+  });
+
+  it("takes an old failure's line away at the second tap", () => {
+    paired();
+    click(btn());
+    panel.unpairFailed();
+    expect(line()).toBe(FAILED);
+    expect(btn().textContent).toBe("Confirm unpair");
+    click(btn());
+    expect(unpairs()).toBe(1);
+    expect(line()).toBe("");
+  });
+
+  it("has forgotten the line once nothing was paired", () => {
+    paired();
+    panel.unpairFailed();
+    paired(false);
+    paired();
+    expect(line()).toBe("");
+  });
+
+  it("keeps the line when the status that says paired comes after the failure", () => {
+    paired();
+    tapTwice();
+    panel.unpairFailed();
+    paired();
+    expect(line()).toBe(FAILED);
+    expect($("pairStatus").textContent).toBe("Your watch is paired.");
+  });
+
+  it("is read out: the status politely, the failure at once, and neither again at a redraw", async () => {
+    expect($("pairStatus").getAttribute("role")).toBe("status");
+    expect($("pairStatus").getAttribute("aria-live")).toBe("polite");
+    expect($("unpairError").getAttribute("role")).toBe("alert");
+    paired();
+    panel.unpairFailed();
+    let written = 0;
+    const watcher = new MutationObserver((changes) => {
+      written += changes.length;
+    });
+    for (const id of ["pairStatus", "unpairError"]) watcher.observe($(id), { childList: true });
+    panel.setUnreadable(1);
+    panel.refresh();
+    await Promise.resolve();
+    watcher.disconnect();
+    expect(written).toBe(0);
+  });
+
+  it("shows the line when the phone never answers", () => {
+    paired();
+    tapTwice();
+    vi.advanceTimersByTime(replyTimeoutMs() - 1);
+    expect(line()).toBe("");
+    vi.advanceTimersByTime(1);
+    expect(line()).toBe(FAILED);
+    expect(btn().disabled).toBe(false);
+    tapTwice();
+    expect(unpairs()).toBe(2);
+  });
+
+  it("shows the line when the message cannot be sent, and logs the class only", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    paired();
+    (window.crossfog as unknown as { unpair(): void }).unpair = () => {
+      throw new TypeError("48.1,11.5");
+    };
+    tapTwice();
+    expect(line()).toBe(FAILED);
+    expect(btn().disabled).toBe(false);
+    expect(JSON.stringify(log.mock.calls)).toContain("TypeError");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("48.1");
   });
 });
 
