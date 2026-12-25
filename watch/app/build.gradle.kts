@@ -244,6 +244,9 @@ dependencies {
     // OkHttp (for HTTP transfers)
     implementation(libs.okhttp)
 
+    // The QR code that the phone scans to pair
+    implementation(libs.zxing.core)
+
     implementation(project(":transfercontract"))
     implementation(project(":link"))
 }

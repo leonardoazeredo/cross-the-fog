@@ -2006,4 +2006,21 @@
     <string name="settings_link_paired">"Vinculado"</string>
     <string name="settings_link_walks_not_sent">"Recorridos sin enviar: %1$d"</string>
     <string name="settings_link_walks_not_ready">"Recorridos no listos para el teléfono: %1$s"</string>
+    <string name="pairing_connecting">"Conectando a Wi-Fi…"</string>
+    <string name="pairing_scan_with_phone">"Usa tu teléfono"</string>
+    <string name="pairing_qr_description">"Código QR para vincular"</string>
+    <string name="pairing_running">"Vinculando…"</string>
+    <string name="pairing_paired">"Vinculado. Comprueba que el teléfono también lo indique."</string>
+    <string name="pairing_wrong_code">"Código incorrecto"</string>
+    <string name="pairing_connection_lost">"Conexión perdida"</string>
+    <string name="pairing_scan_again">"Escanea otra vez"</string>
+    <string name="pairing_too_many_tries">"Demasiados intentos. Este código ya no sirve."</string>
+    <string name="pairing_expired">"Este código ha caducado. El teléfono y el reloj deben estar en la misma red Wi-Fi."</string>
+    <string name="pairing_no_wifi">"Sin Wi-Fi. Ponte el reloj, activa su Wi-Fi y quédate cerca de una red guardada."</string>
+    <string name="pairing_failed">"No se pudo vincular."</string>
+    <string name="pairing_new_qr">"Mostrar un QR nuevo"</string>
+    <string name="pairing_key_unusable">"No se pudo vincular. La clave de seguridad de este reloj no funciona."</string>
+    <string name="pairing_start_over">"Empezar de nuevo"</string>
+    <string name="pairing_remove_question">"¿Quitar el vínculo anterior? Tus recorridos se quedan en el reloj."</string>
+    <string name="pairing_remove">"Quitar"</string>
 </resources>

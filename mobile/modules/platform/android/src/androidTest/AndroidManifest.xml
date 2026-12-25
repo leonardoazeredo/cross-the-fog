@@ -1,4 +1,4 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <!-- For LinkEmulatorRunTest: Android refuses even a loopback socket without it. Only the test APK has it; the module asks for nothing. -->
+  <!-- For LinkEmulatorRunTest: Android refuses even a loopback socket without it. Only the test APK has it; the module does not ask for it. -->
   <uses-permission android:name="android.permission.INTERNET" />
 </manifest>

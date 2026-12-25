@@ -45,13 +45,13 @@ it("hands every alert over with onDismiss and never cancelable", async () => {
   void shell.confirm("Q2", undefined, "Yes");
   setState("active");
 
-  expect(native.alert.mock.calls.map((c) => c[0])).toEqual(["Q", "R", "Q2"]);
+  expect(native.alert.mock.calls.map((c) => c[0] || c[1])).toEqual(["Q", "R", "Q2"]);
   for (let i = 0; i < 3; i++) {
     expect(Object.keys(options(i))).toEqual(["onDismiss"]);
     expect(options(i).onDismiss).toBeTypeOf("function");
   }
-  // A result keeps the text as its title and React Native's own OK button.
-  expect(native.alert.mock.calls[1]?.slice(0, 3)).toEqual(["R", undefined, undefined]);
+  // A result has its text as the message and React Native's own OK button.
+  expect(native.alert.mock.calls[1]?.slice(0, 3)).toEqual(["", "R", undefined]);
   expect(native.listeners).toHaveLength(1);
 });
 

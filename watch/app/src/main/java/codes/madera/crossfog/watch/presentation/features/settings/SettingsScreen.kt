@@ -164,7 +164,11 @@ fun SettingsScreen(
             )
         }
 
-        item { LinkSettingsRow() }
+        item {
+            LinkSettingsRow(
+                onOpenPairing = { navController.navigate(WatchRoutes.LINK_PAIRING) { launchSingleTop = true } },
+            )
+        }
 
         item {
             SettingsPickerChip(

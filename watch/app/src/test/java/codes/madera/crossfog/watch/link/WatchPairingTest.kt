@@ -66,6 +66,7 @@ class WatchPairingTest {
     private fun awaitEnd(state: PairingState) {
         rig.awaitState(state)
         rig.awaitIdle()
+        assertEquals("the state after the end", state, rig.state)
     }
 
     // The code.
@@ -185,6 +186,23 @@ class WatchPairingTest {
         awaitEnd(PairingState.Expired)
     }
 
+    /** Else the offer refuses a code that this still counts as in time, which reads as one try too many. */
+    @Test
+    fun theAttemptsWindowIsOverNoLaterThanTheOffers() {
+        val clock = rig.clock as ManualClock
+        rig.at["listen"] = {
+            var looks = 0
+            clock.onRead = { if (++looks == 2) clock.move(1_000) }
+        }
+        val code = rig.openToCode()
+        clock.onRead = {}
+        val (_, gate) = rig.phoneHeldAt(1, code.scanned().withCode())
+        rig.moveClock(5 * 60_000 - 1_000)
+        gate.open()
+        awaitEnd(PairingState.Expired)
+        assertEquals("tries", listOf(CloseReason.PAIRING_REFUSED), rig.reasons.toList())
+    }
+
     // Connections that are lost.
 
     @Test
@@ -196,6 +214,7 @@ class WatchPairingTest {
         assertSame(code, rig.awaitCode(PairingNotice.CONNECTION_LOST))
         rig.phone(code.scanned()).assertPairs()
         awaitEnd(PairingState.Paired)
+        assertEquals(listOf("pairing ready, then: ${rig.reasons.first()}", "pairing ended: Paired"), rig.pairingLines)
     }
 
     /** The code is spent by then, so it cannot be shown again. */
@@ -258,6 +277,32 @@ class WatchPairingTest {
         awaitEnd(PairingState.Paired)
         assertEquals(listOf(CloseReason.TIMEOUT, CloseReason.PAIRING_COMPLETE), rig.reasons.toList())
         assertEquals(listOf("pairing never ready: TIMEOUT", "pairing ended: Paired"), rig.pairingLines)
+    }
+
+    /** The first run on a real watch needs this: the limits are guesses. */
+    @Test
+    fun aPhoneWhoseProofIsOverdueIsLoggedByWhatEndedIt() {
+        strangersRunOut(ENDLESS.copy(confirmTimeoutMs = RUNS_OUT_MS))
+        val (phone, _) = rig.phoneHeldAt(1, rig.openToCode().scanned())
+        rig.runOut()
+        phone.cut()
+        rig.awaitCode(PairingNotice.CONNECTION_LOST)
+        assertEquals(listOf("pairing ready, then: TIMEOUT"), rig.pairingLines)
+    }
+
+    @Test
+    fun aHostWhoseSocketThrowsAsItIsCutIsCutAllTheSame() {
+        strangersRunOut(ENDLESS.copy(handshakeTimeoutMs = RUNS_OUT_MS))
+        val code = rig.openToCode()
+        stranger(code)
+        rig.awaitStep("start")
+        rig.at["socket closed"] = { busy() }
+        rig.runOut()
+        awaitConnectionOver()
+        eventually("the line") { "pairing: IOException" in rig.logged }
+        rig.at.remove("socket closed")
+        rig.phone(code.scanned()).assertPairs()
+        awaitEnd(PairingState.Paired)
     }
 
     @Test
@@ -334,7 +379,8 @@ class WatchPairingTest {
         rig.phone(code.scanned()).awaitEnd()
         awaitEnd(PairingState.Failed)
         assertEquals(0, rig.count("store"))
-        assertEquals(listOf("pairing: IOException", "pairing ended: Failed"), rig.pairingLines)
+        val lines = listOf("pairing: IOException", "pairing ready, then: STORE_FAILED", "pairing ended: Failed")
+        assertEquals(lines, rig.pairingLines)
     }
 
     @Test
@@ -512,6 +558,35 @@ class WatchPairingTest {
         assertEquals(1, rig.count("release"))
     }
 
+    /** The server is closed before the connection is over, when the phone's key is stored already. */
+    @Test
+    fun aServerSocketWhoseCloseThrowsOnceThePhoneIsStoredIsPaired() {
+        rig.at["server closed"] = { busy() }
+        rig.phone(rig.openToCode().scanned()).assertPairs()
+        awaitEnd(PairingState.Paired)
+        rig.assertStored(HandOffKeys.phone)
+    }
+
+    @Test
+    fun aLogThatThrowsTooDoesNotKeepWifi() {
+        rig.openToCode()
+        rig.at["server closed"] = { busy() }
+        rig.at["log"] = { error("full") }
+        rig.requests.single().onLost()
+        awaitEnd(PairingState.NoWifi)
+        assertEquals(1, rig.count("release"))
+    }
+
+    @Test
+    fun aSocketWhoseCloseThrowsDoesNotHideWhyItsDriverDidNotStart() {
+        rig.at["start"] = { error("no thread") }
+        rig.at["socket closed"] = { busy() }
+        stranger(rig.openToCode())
+        awaitEnd(PairingState.Failed)
+        val lines = listOf("pairing: IOException", "pairing: IllegalStateException", "pairing ended: Failed")
+        assertEquals(lines, rig.pairingLines)
+    }
+
     /** The next one was asked for before the release, so it waits for this very thread. */
     @Test
     fun aReleaseThatThrowsIsLoggedAndTheNextAttemptRuns() {
@@ -531,6 +606,7 @@ class WatchPairingTest {
         rig.at["thread"] = { throw OutOfMemoryError() }
         rig.pairing.open()
         assertEquals(PairingState.Failed, rig.state)
+        assertEquals("pairing: OutOfMemoryError", rig.logged.single())
         rig.at.clear()
         rig.pairing.again()
         rig.phone(rig.awaitCode().scanned()).assertPairs()

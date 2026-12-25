@@ -13,6 +13,14 @@ export interface LicenseEntry {
 // What the Android modules bring in through Gradle, which pnpm does not see. A test compares it with
 // modules/platform/android/build.gradle.
 export const GRADLE_DEPENDENCIES: LicenseEntry[] = [
+  {
+    name: "androidx.camera:camera-core",
+    version: "1.6.0",
+    license: "Apache-2.0 AND BSD-3-Clause",
+  },
+  { name: "androidx.camera:camera-camera2", version: "1.6.0", license: "Apache-2.0" },
+  { name: "androidx.camera:camera-lifecycle", version: "1.6.0", license: "Apache-2.0" },
+  { name: "androidx.camera:camera-view", version: "1.6.0", license: "Apache-2.0" },
   { name: "com.google.zxing:core", version: "3.5.4", license: "Apache-2.0" },
 ];
 
@@ -98,6 +106,12 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     "utf-8",
   ).trim();
 
+  // libyuv is compiled into camera-core, whose AAR ships the Apache text only. That text is ZXing's too.
+  const libyuvLicense = readFileSync(
+    resolve(mobileDir, "licenses/libyuv-LICENSE.txt"),
+    "utf-8",
+  ).trim();
+
   const pnpmJson = execSync("pnpm licenses list --prod --json", { cwd: mobileDir }).toString();
   const dependencies = withGradleDependencies(
     parsePnpmLicenses(pnpmJson, (dir) =>
@@ -111,6 +125,7 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     pako: pakoLicense,
     brouter: brouterLicense,
     zxing: zxingLicense,
+    libyuv: libyuvLicense,
     terrain: TERRAIN_ATTRIBUTION,
     dependencies,
   };

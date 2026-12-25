@@ -1,7 +1,7 @@
 import Constants from "expo-constants";
 import { Directory, Paths } from "expo-file-system";
 import * as Linking from "expo-linking";
-import { router, useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, BackHandler, Platform, StyleSheet, Text, ToastAndroid, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -77,10 +77,11 @@ function devAddActivity(flows: ComposedFlows, notify: (text: string) => void): (
 
 function buildController(
   webViewRef: React.RefObject<ShellWebView | null>,
-  setWebKey: (fn: (k: number) => number) => void,
+  setWebKey: (load: number) => void,
   initialLoadDone: React.RefObject<boolean>,
   setBusy: (on: boolean) => void,
   askPassphrase: (mode: PassphraseRequest["mode"]) => Promise<PassphraseAnswer | null>,
+  router: ReturnType<typeof useRouter>,
 ): {
   controller: Controller;
   flows: ComposedFlows;
@@ -169,9 +170,9 @@ function buildController(
     guard,
     fs,
     send,
-    remount() {
+    remount(load) {
       initialLoadDone.current = false;
-      setWebKey((k) => k + 1);
+      setWebKey(load);
     },
     pickFile: Constants.expoConfig?.extra?.e2e === true ? pickE2eFixture : pickBackupFile,
     confirmReplace: (name) => alerts.confirm(COPY.replaceTitle(name), undefined, COPY.replace),
@@ -182,7 +183,10 @@ function buildController(
       await Linking.openURL(url);
     },
     openAbout() {
-      router.push("/about");
+      router.navigate("/about");
+    },
+    openPairing() {
+      router.navigate("/pair");
     },
     exitApp: BackHandler.exitApp,
     releaseSource,
@@ -201,6 +205,8 @@ export function WebShell(): React.JSX.Element {
   const [passphraseRequest, setPassphraseRequest] = useState<PassphraseRequest | null>(null);
   const webViewRef = useRef<ShellWebView | null>(null);
   const initialLoadDone = useRef(false);
+  // Not expo-router's shared `router`: when Android rebuilds the activity, the old root's end takes it from the new one.
+  const router = useRouter();
 
   // Build the controller and flows once; never rebuild them across re-renders.
   const builtRef = useRef<ReturnType<typeof buildController> | null>(null);
@@ -220,6 +226,7 @@ export function WebShell(): React.JSX.Element {
             },
           });
         }),
+      router,
     );
   }
   const { controller, flows, exportFlow, send, alerts } = builtRef.current;
@@ -269,7 +276,8 @@ export function WebShell(): React.JSX.Element {
   const onWebMessage = createWebMessageHandler({
     send,
     abandonExport: (id) => exportFlow.abandon(id),
-    onMessage: controller.onWebMessage,
+    // The key of this render: a WebView that was replaced keeps its own, so what it posted last is not taken for the new page's.
+    onMessage: (msg) => controller.onWebMessage(msg, webKey),
   });
 
   const linkHandlers = createLinkHandlers({
@@ -306,10 +314,10 @@ export function WebShell(): React.JSX.Element {
         onOpenWindow={linkHandlers.onOpenWindow}
         onMessage={(event) => onWebMessage(event.nativeEvent)}
         onContentProcessDidTerminate={() => {
-          void controller.onProcessGone();
+          void controller.onProcessGone(webKey);
         }}
         onRenderProcessGone={() => {
-          void controller.onProcessGone();
+          void controller.onProcessGone(webKey);
         }}
         style={{ flex: 1, backgroundColor: PAGE_BG }}
       />

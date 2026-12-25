@@ -264,6 +264,7 @@ describe("openHistory", () => {
     });
     await expect(openHistory(d)).rejects.toThrow("keystore busy");
     expect(d.keyState).not.toHaveBeenCalled();
+    expect(d.openDriver).not.toHaveBeenCalled();
   });
 
   it("closes the connection when the migration fails", async () => {

@@ -269,8 +269,8 @@ internal class WatchHandOff(
         }
 
         /**
-         * From any thread, for a stop and for a network that is lost. Ends whatever the attempt waits for; its thread
-         * then gives everything back.
+         * From any thread, for a stop and for a network that is lost or on which this watch's address is another. Ends
+         * whatever the attempt waits for; its thread then gives everything back.
          */
         fun end() {
             val (cancel, connection) =

@@ -83,6 +83,7 @@ const WEB_TO_NATIVE: Record<string, Row> = {
   },
   openExternal: { valid: { url: "https://example.com/" }, bad: { url: "ftp://example.com/" } },
   openAbout: { valid: {} },
+  openPairing: { valid: {} },
   "back:result": { valid: { handled: true }, bad: { handled: "yes" } },
   sendRoute: { valid: { route }, bad: { route: { ...route, waypoints: [] } } },
   needTrack: { valid: { activityId: uuid }, bad: { activityId: "x" } },
@@ -145,7 +146,7 @@ const msg = (type: string, fields: Record<string, unknown>, v = 1) =>
 
 it("lists every page-to-app type of the schema, and no other", () => {
   expect(Object.keys(WEB_TO_NATIVE).sort()).toEqual([...WEB_TO_NATIVE_TYPES].sort());
-  expect(WEB_TO_NATIVE_TYPES).toHaveLength(20);
+  expect(WEB_TO_NATIVE_TYPES).toHaveLength(21);
 });
 
 it("lists every app-to-page type of the schema, and no other", () => {
