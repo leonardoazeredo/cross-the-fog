@@ -495,7 +495,7 @@ class AtomicStreamWriterTest {
                     fileName = NAMED,
                     inputStream = "payload".byteInputStream(),
                     onProgress = {},
-                    options = AtomicStreamWriter.Options(fsync = false),
+                    options = AtomicStreamWriter.Options(fsync = false, diagnosticContext = "route=$NAMED"),
                 )
             }
 

@@ -34,7 +34,7 @@ class GpxLogLinesTest {
             assertTrue("$name: too few calls were found: ${calls.size}", calls.size >= atLeast)
             calls.forEach { call ->
                 // A message built somewhere else would not be read here.
-                assertTrue("$name: not a literal message: $call", call.substringAfter(',').trimStart().startsWith('"'))
+                assertTrue("$name: not a literal message: $call", call.substringAfter(',', "").trimStart().startsWith('"'))
                 template
                     .findAll(call)
                     .map { it.value }

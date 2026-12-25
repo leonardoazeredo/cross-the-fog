@@ -204,10 +204,8 @@ internal object AtomicStreamWriter {
             val timingSummary =
                 "$timingFields flushMs=$flushDurationMs fsyncMs=$fsyncDurationMs " +
                     "commitDurationMs=$promotionDurationMs"
-            val diagnosticContext = options.diagnosticContext?.let { "$it " }.orEmpty()
             val message =
-                "event=atomic_output_complete $diagnosticContext" +
-                    "written=${writtenSincePart}B " +
+                "event=atomic_output_complete written=${writtenSincePart}B " +
                     "durationMs=$writeDurationMs " +
                     "outputThroughputMiBps=${String.format(Locale.US, "%.2f", writeThroughputMiBps)} " +
                     "$timingSummary fsync=${options.fsync}"
