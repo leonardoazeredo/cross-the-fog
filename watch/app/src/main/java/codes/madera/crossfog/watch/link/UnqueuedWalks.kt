@@ -94,8 +94,9 @@ internal class UnqueuedWalks(
     fun forget(fileName: String) =
         change { walks ->
             val walk = walks.remove(fileName) ?: return@change false
-            val noted = walk.noted
-            if (noted != null && noted.fileName != fileName && mayHold(noted)) {
+            val noted = walk.noted?.takeIf { it.fileName != fileName }
+            // Replayed over entries read late, the noted file may have been renamed on since, so it is not asked for.
+            if (noted != null && (!loaded || mayHold(noted))) {
                 val moved = walk.copy(fileName = noted.fileName, sha256 = noted.sha256, noted = null)
                 walks.putIfAbsent(noted.fileName, moved)
             }
@@ -185,17 +186,20 @@ internal class UnqueuedWalks(
     ) = change { walks ->
         val walk = walks[fileName] ?: return@change false
         // A rename in place that was cut short after its write left the file ahead of the entry.
-        val ahead = walk.noted?.takeIf { it.fileName == fileName && bytesOf(it) != null }
+        val ahead = walk.noted?.takeIf { it.fileName == fileName && bytesOrNull(it) != null }
         walks[fileName] = walk.copy(sha256 = ahead?.sha256 ?: walk.sha256, noted = rename)
         true
     }
 
     // A failure to look counts as there: an entry too many is given up by a retry, a dropped one is never sent.
-    private fun mayHold(noted: NotedRename): Boolean =
-        runCatching { bytesOf(noted.fileName, noted.sha256) != null }.getOrDefault(true)
+    private fun mayHold(noted: NotedRename): Boolean {
+        var held = true
+        guarded { held = bytesOf(noted.fileName, noted.sha256) != null }
+        return held
+    }
 
     /** The noted file's bytes if it is there with that hash. A failure to look is logged and reads as not. */
-    private fun bytesOf(noted: NotedRename): ByteArray? {
+    private fun bytesOrNull(noted: NotedRename): ByteArray? {
         var bytes: ByteArray? = null
         guarded { bytes = bytesOf(noted.fileName, noted.sha256) }
         return bytes

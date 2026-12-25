@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.nio.file.Files
 
 /** A file that cannot be deleted stays in the list, so it is not switched off the map either. */
 internal suspend fun deleteThenSwitchOff(
@@ -19,7 +20,8 @@ internal suspend fun deleteThenSwitchOff(
     log: (String) -> Unit,
     switchOff: suspend () -> Unit,
 ) {
-    if (!file.delete() && file.exists()) {
+    // Not exists(), which also answers false when it cannot look.
+    if (!file.delete() && !Files.notExists(file.toPath())) {
         log("could not delete a GPX file")
         return
     }

@@ -442,6 +442,88 @@ class UnqueuedWalksTest {
     }
 
     @Test
+    fun twoRenamesInARowSendTheLastTitle() {
+        val walks = waitingWalk()
+        runBlocking {
+            walks.renaming("a.gpx", "b.gpx", "second".toByteArray(), write = { save("b.gpx", "second") }) {
+                File(gpxDir, "a.gpx").delete()
+            }
+            walks.renaming("b.gpx", "c.gpx", "third".toByteArray(), write = { save("c.gpx", "third") }) {
+                File(gpxDir, "b.gpx").delete()
+            }
+        }
+        assertSends(walks(), "third")
+    }
+
+    @Test
+    fun aRetryBeforeTheWriteOfARenameSendsNothingYet() {
+        val walks = waitingWalk()
+        val box = outbox()
+        runBlocking {
+            walks.renaming("a.gpx", "a.gpx", "second".toByteArray(), write = {
+                walks.retry { box }
+                assertEquals(0, box.queuedCount())
+                save("a.gpx", "second")
+            }) {}
+        }
+        walks.retry { box }
+        assertEquals("second", box.queuedGpx())
+    }
+
+    @Test
+    fun aPassingReadFailureAfterAKilledRenameKeepsTheWalk() {
+        aPassingFailureKeepsTheWalk(IOException("passing"))
+    }
+
+    @Test
+    fun aPassingLackOfMemoryAfterAKilledRenameKeepsTheWalk() {
+        aPassingFailureKeepsTheWalk(OutOfMemoryError("passing"))
+    }
+
+    private fun aPassingFailureKeepsTheWalk(failure: Throwable) {
+        waitingWalk()
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                walks().renaming("a.gpx", "a.gpx", "new title".toByteArray(), write = {
+                    save("a.gpx", "new title")
+                    error("killed")
+                }) {}
+            }
+        }
+        var failed = false
+        val once = { name: String ->
+            if (!failed) {
+                failed = true
+                throw failure
+            }
+            gpxBytes(name)
+        }
+        walks(read = once).retry { outbox() }
+        assertSends(walks(), "new title")
+    }
+
+    @Test
+    fun aDeleteReplayedAfterTheNotedFileWasRenamedOnKeepsTheWalk() {
+        waitingWalk()
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                walks().renaming("a.gpx", "b.gpx", "new title".toByteArray(), write = {
+                    save("b.gpx", "new title")
+                    error("killed")
+                }) {}
+            }
+        }
+        assertTrue(entriesFile.setReadable(false))
+        val walks = walks()
+        val old = File(gpxDir, "a.gpx")
+        runBlocking { walks.deleting(old) { old.delete() } }
+        walks.renamed("b.gpx", "c.gpx", save("c.gpx", "third title"))
+        File(gpxDir, "b.gpx").delete()
+        assertTrue(entriesFile.setReadable(true))
+        assertSends(walks, "third title")
+    }
+
+    @Test
     fun deletingTheOldFileOfAKilledRenameLeavesTheWalkWithTheNewOne() {
         waitingWalk()
         assertThrows(IllegalStateException::class.java) {
