@@ -409,7 +409,8 @@ fun GpxScreen(
         guidanceStartingPath = gpxFile.path
         DebugTelemetry.log(
             "TurnByTurnStart",
-            "event=tap autoStartRecording=$autoStartRecordingWithGuidance recordingActiveOrSaving=$recordingActiveOrSaving",
+            "event=tap autoStartRecording=$autoStartRecordingWithGuidance " +
+                "recordingActiveOrSaving=$recordingActiveOrSaving",
         )
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         gpxViewModel.startTurnByTurnGuidance(gpxFile.path) { result ->
