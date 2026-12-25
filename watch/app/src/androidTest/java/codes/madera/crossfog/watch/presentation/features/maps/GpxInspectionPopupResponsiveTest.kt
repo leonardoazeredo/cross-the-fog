@@ -31,6 +31,7 @@ import codes.madera.crossfog.watch.test.withWearDeviceConfig
 import org.junit.After
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
@@ -54,7 +55,18 @@ class GpxInspectionPopupResponsiveTest {
     fun smallRoundLargestText_cutsNothingAndKeepsInspectionActionReachable() {
         showPopupA(SmallRoundWatch, LARGEST_FONT_SCALE, isMetric = true)
 
-        assertNoTextIsCut(LARGEST_FONT_SCALE, "Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "12.84", "123.45", "1,120", "4h30", "10h30")
+        assertNoTextIsCut(
+            LARGEST_FONT_SCALE,
+            smallestTextSp = 8.5f,
+            "Dist km",
+            "Ⓢ→Ⓐ",
+            "Ⓐ→Ⓔ",
+            "12.84",
+            "123.45",
+            "1,120",
+            "4h30",
+            "10h30",
+        )
         composeRule.onNodeWithText("ETA").assertIsDisplayed()
         composeRule
             .onNodeWithContentDescription("Add second point B")
@@ -70,7 +82,18 @@ class GpxInspectionPopupResponsiveTest {
     fun smallRoundLargestTextInMilesAndFeet_cutsNothing() {
         showPopupA(SmallRoundWatch, LARGEST_FONT_SCALE, isMetric = false)
 
-        assertNoTextIsCut(LARGEST_FONT_SCALE, "Dist mi", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "7.98", "76.71", "3,675", "4h30", "10h30")
+        assertNoTextIsCut(
+            LARGEST_FONT_SCALE,
+            smallestTextSp = 9f,
+            "Dist mi",
+            "Ⓢ→Ⓐ",
+            "Ⓐ→Ⓔ",
+            "7.98",
+            "76.71",
+            "3,675",
+            "4h30",
+            "10h30",
+        )
     }
 
     // The square layout uses larger text than the round one.
@@ -78,14 +101,39 @@ class GpxInspectionPopupResponsiveTest {
     fun smallSquareLargestText_cutsNothing() {
         showPopupA(SmallRoundWatch.copy(isRound = false), LARGEST_FONT_SCALE, isMetric = true)
 
-        assertNoTextIsCut(LARGEST_FONT_SCALE, "Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "12.84", "123.45", "1,120", "4h30", "10h30")
+        assertNoTextIsCut(
+            LARGEST_FONT_SCALE,
+            smallestTextSp = 9f,
+            "Dist km",
+            "Ⓢ→Ⓐ",
+            "Ⓐ→Ⓔ",
+            "12.84",
+            "123.45",
+            "1,120",
+            "4h30",
+            "10h30",
+        )
     }
 
     @Test
     fun smallRoundDefaultText_cutsNothing() {
         showPopupA(SmallRoundWatch, fontScale = 1f, isMetric = true)
 
-        assertNoTextIsCut(1f, "Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓔ", "12.84", "123.45", "1,120", "4h30", "10h30")
+        assertNoTextIsCut(
+            1f,
+            smallestTextSp = 10f,
+            "Dist km",
+            "Ⓢ→Ⓐ",
+            "Ⓐ→Ⓔ",
+            "12.84",
+            "123.45",
+            "1,120",
+            "4h30",
+            "10h30",
+        )
+        assertLeftToRight("Dist km", "↑ m", "↓ m", "ETA")
+        assertLeftToRight("Ⓢ→Ⓐ", "12.84", "364", "75", "4h30")
+        assertLeftToRight("Ⓐ→Ⓔ", "123.45", "1,120", "1,087", "10h30")
     }
 
     @Test
@@ -97,14 +145,29 @@ class GpxInspectionPopupResponsiveTest {
                         trackTitle = "Long ridge route",
                         sToA = GpxInspectionLeg(12840.0, 364.0, 75.0, 16200.0),
                         aToB = GpxInspectionLeg(123450.0, 1120.0, 955.0, 37800.0),
-                        bToE = GpxInspectionLeg(4660.0, 75.0, 1120.0, 7200.0),
+                        bToE = GpxInspectionLeg(4660.0, 88.0, 1087.0, 7200.0),
                     ),
                 onDismiss = {},
                 isMetric = true,
             )
         }
 
-        assertNoTextIsCut(LARGEST_FONT_SCALE, "Dist km", "Ⓢ→Ⓐ", "Ⓐ→Ⓑ", "Ⓑ→Ⓔ", "12.84", "123.45", "1,120", "10h30")
+        assertNoTextIsCut(
+            LARGEST_FONT_SCALE,
+            smallestTextSp = 8.5f,
+            "Dist km",
+            "Ⓢ→Ⓐ",
+            "Ⓐ→Ⓑ",
+            "Ⓑ→Ⓔ",
+            "12.84",
+            "123.45",
+            "1,120",
+            "10h30",
+        )
+        assertLeftToRight("Dist km", "↑ m", "↓ m", "ETA")
+        assertLeftToRight("Ⓢ→Ⓐ", "12.84", "364", "75", "4h30")
+        assertLeftToRight("Ⓐ→Ⓑ", "123.45", "1,120", "955", "10h30")
+        assertLeftToRight("Ⓑ→Ⓔ", "4.66", "88", "1,087", "2h")
     }
 
     private fun showPopupA(
@@ -124,7 +187,7 @@ class GpxInspectionPopupResponsiveTest {
                             durationFromStartSec = 16200.0,
                             distanceToEnd = 123450.0,
                             elevationGainToEnd = 1120.0,
-                            elevationLossToEnd = 1120.0,
+                            elevationLossToEnd = 1087.0,
                             durationToEndSec = 37800.0,
                         ),
                 ),
@@ -155,6 +218,7 @@ class GpxInspectionPopupResponsiveTest {
 
     private fun assertNoTextIsCut(
         fontScale: Float,
+        smallestTextSp: Float,
         vararg expected: String,
     ) {
         val nodes =
@@ -165,6 +229,7 @@ class GpxInspectionPopupResponsiveTest {
                 ).fetchSemanticsNodes()
         val shown = mutableSetOf<String>()
         val cut = mutableListOf<String>()
+        val sizes = mutableMapOf<String, Float>()
         composeRule.runOnUiThread {
             nodes.forEach { node ->
                 val results = mutableListOf<TextLayoutResult>()
@@ -177,6 +242,7 @@ class GpxInspectionPopupResponsiveTest {
                 // The popup must be what the device's font scale draws, not what an override asked for.
                 assertEquals(text, fontScale, layout.layoutInput.density.fontScale)
                 shown += text
+                sizes[text] = layout.layoutInput.style.fontSize.value
                 val ellipsized = (0 until layout.lineCount).any { layout.isLineEllipsized(it) }
                 val clippedByParent = node.boundsInRoot.width < node.size.width
                 if (layout.hasVisualOverflow || ellipsized || clippedByParent) cut += text
@@ -184,6 +250,22 @@ class GpxInspectionPopupResponsiveTest {
         }
         assertEquals("cut text", emptyList<String>(), cut)
         assertEquals("missing text", emptyList<String>(), expected.filterNot { it in shown })
+        // Shrinking further than the row needs cuts nothing, so only a floor sees it.
+        assertTrue(
+            "text drawn under $smallestTextSp sp: $sizes",
+            sizes.values.all { it > smallestTextSp - 0.01f },
+        )
+    }
+
+    private fun assertLeftToRight(vararg row: String) {
+        val lefts =
+            row.map {
+                composeRule
+                    .onNodeWithText(it, useUnmergedTree = true)
+                    .fetchSemanticsNode()
+                    .boundsInRoot.left
+            }
+        assertEquals("column order of ${row.toList()}", lefts.sorted(), lefts)
     }
 
     companion object {
@@ -207,7 +289,8 @@ class GpxInspectionPopupResponsiveTest {
                 shell("settings put system font_scale $previousFontScale")
             }
             // So the next class does not start under this one's scale. An unset setting reads as 1.
-            awaitDeviceFontScale(previousFontScale.toFloatOrNull() ?: 1f)
+            val previous = previousFontScale.toFloatOrNull() ?: 1f
+            check(awaitDeviceFontScale(previous)) { "font scale $previous was not restored" }
         }
 
         // Written only when it differs: the watch's settings sync can put an earlier value back over one
