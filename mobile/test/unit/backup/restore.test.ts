@@ -352,10 +352,10 @@ describe("restore flow", () => {
       },
     });
     expect(await r.run()).toBe("fogNotReplaced");
-    // The history is the backup's by now; the fog is untouched: nothing is promoted and the import stays pending.
+    // The history is the backup's by now; the fog is untouched, and no copy stays that the next start would tell of.
     expect(await ids(target)).toEqual([activity().id]);
     expect(await target.fogStore.current()).toBeNull();
-    expect((await target.fogStore.pending())?.name).toBe("Sync.zip");
+    expect(await target.fogStore.pending()).toBeNull();
     expect(r.apply).not.toHaveBeenCalled();
     expect(target.scratch.left()).toEqual([]);
   });
@@ -569,7 +569,7 @@ describe("restore flow when swapping the saved fog fails", () => {
     expect(await r.run()).toBe("fogNotReplaced");
 
     expect((await fogStore.current())?.name).toBe("old.zip");
-    expect((await fogStore.pending())?.name).toBe("Sync.zip");
+    expect(await fogStore.pending()).toBeNull();
     expect(r.apply).not.toHaveBeenCalled();
     loggedByClassOnly();
   });

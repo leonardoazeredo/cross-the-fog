@@ -41,7 +41,7 @@ export function createSession(deps: SessionDeps): { onMessage(msg: NativeToWeb):
     name: string;
     savedAt: string;
     role: "current" | "pending";
-    /** The phone has had this copy's verdict: it takes a second one for a leftover import and drops the pending copy. */
+    /** The phone has had this copy's verdict, which decided it: a throw after that is only logged. */
     answered: boolean;
   };
   type ActiveCopy = Copy & {
