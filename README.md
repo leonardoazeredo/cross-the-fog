@@ -87,6 +87,14 @@ positions: a crash-log line is a timestamp and the error's class, never its mess
 counts visits with [GoatCounter](https://www.goatcounter.com/), a privacy-friendly, cookie-less
 counter (page views only; no personal data, no tracking across sites).
 
+A paired watch may turn on its Wi-Fi right after pairing, after you save a walk, and when you open
+the watch app or wake it, also when nothing is waiting. It joins only a Wi-Fi it already knows,
+which can be one away from home, and looks there for your phone. Other devices on that Wi-Fi can
+see that it looks for this app. On Android 10 to 12 the watch looks on every other network it is on
+at that time too. If it does not find the phone, it stops after about three minutes, or as soon as
+you leave the watch app. Walks, with their places and times, and routes go encrypted and straight
+between the watch and the phone. None of this goes through a server.
+
 While the watch's pairing screen is open, the watch listens on your Wi-Fi for your phone, at most
 five minutes per code. Nothing goes through a server.
 

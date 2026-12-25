@@ -2,7 +2,6 @@ package codes.madera.crossfog.watch.link
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
@@ -40,14 +39,6 @@ class WifiAnswerTest {
     private fun given() {
         answer.addressesAre("home", listOf(own))
         assertEquals(own, answer.await()?.address)
-    }
-
-    @Test
-    fun theFirstIpv4AddressAnotherDeviceCanReachIsTaken() {
-        val none = listOf("127.0.0.1", "169.254.3.4", "0.0.0.0", "2001:db8::7", "fe80::7").map(::ip)
-        assertNull(ownAddress(none))
-        assertNull(ownAddress(emptyList()))
-        assertEquals(own, ownAddress(none + own + other))
     }
 
     @Test

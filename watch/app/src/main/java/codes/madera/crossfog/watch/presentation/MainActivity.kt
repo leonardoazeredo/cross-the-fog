@@ -46,6 +46,7 @@ import codes.madera.crossfog.watch.core.service.location.policy.navigationRuntim
 import codes.madera.crossfog.watch.data.repository.SettingsRepository
 import codes.madera.crossfog.watch.domain.sensors.resolveCompassHardwareCapability
 import codes.madera.crossfog.watch.domain.sensors.shouldShowCompassHardwareUnavailableNotice
+import codes.madera.crossfog.watch.link.KeepScreenOnWhileLooking
 import codes.madera.crossfog.watch.link.PairingEffect
 import codes.madera.crossfog.watch.link.PairingScreen
 import codes.madera.crossfog.watch.presentation.design.theme.GlanceMapTheme
@@ -109,7 +110,8 @@ internal fun oamNotificationDestination(
 @OptIn(ExperimentalCoroutinesApi::class)
 @Suppress("LargeClass")
 class MainActivity : ComponentActivity() {
-    private val ambientState = WearAmbientState(this, ::logScreenTelemetry)
+    private val ambientState = WearAmbientState(this, ::logScreenTelemetry) { appInFront.lookedAtAgain(this) }
+    private val appInFront get() = (application as GlanceMapWearApp).container.appInFront
     private val oamNotificationRouteRequests = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 1)
 
     @Volatile
@@ -248,6 +250,7 @@ class MainActivity : ComponentActivity() {
                 val route = backStackEntry?.destination?.route
                 val routeLabel = route ?: WatchRoutes.NAVIGATE
                 PairingEffect(this, route, appContainer.watchPairing)
+                KeepScreenOnWhileLooking(appContainer.watchHandOff.look, isAmbient)
                 val compositionContext = LocalContext.current
                 codes.madera.crossfog.watch.presentation.features.recording.sensors.AutoPauseStepMonitor(
                     enabled =
@@ -1289,6 +1292,7 @@ class MainActivity : ComponentActivity() {
         ambientState.onResume()
         ScreenStateDiagnostics.updateAppForeground(isForeground = true)
         logScreenTelemetry(event = "activity_resume")
+        appInFront.resumed(this)
     }
 
     override fun onPause() {
@@ -1296,6 +1300,11 @@ class MainActivity : ComponentActivity() {
         ScreenStateDiagnostics.updateAppForeground(isForeground = false)
         logScreenTelemetry(event = "activity_pause")
         super.onPause()
+    }
+
+    override fun onStop() {
+        appInFront.stopped(this, isChangingConfigurations)
+        super.onStop()
     }
 
     override fun onDestroy() {

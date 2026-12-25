@@ -25,6 +25,9 @@ class WatchRoutesTest {
     private var shaOverride: String? = null
     private var readable: (ByteArray) -> Boolean = { true }
     private val checked = mutableListOf<Int>()
+    private var saves = 0
+    private var onSaved: () -> Unit = {}
+    private val logged = mutableListOf<String>()
 
     private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
@@ -42,6 +45,11 @@ class WatchRoutesTest {
                 checked += bytes.size
                 readable(bytes)
             },
+            onSaved = {
+                saves++
+                onSaved()
+            },
+            log = { logged += it },
         )
 
     private fun offer(
@@ -116,9 +124,34 @@ class WatchRoutesTest {
     @Test
     fun aWriteThatReportsNoHashIsAnError() {
         val r =
-            WatchRoutes(index, { _, _ -> null }, { false }, { true })
+            WatchRoutes(index, { _, _ -> null }, { false }, { true }, {}, {})
         assertThrows(IOException::class.java) { r.save(offer()) }
         assertEquals(null, index.get(ID_A))
+    }
+
+    /** An open list of routes reads the files again then. */
+    @Test
+    fun eachRouteThatWasWrittenIsToldOnceItIsHeldAndNoOther() {
+        val r = routes()
+        onSaved = { assertEquals(offer().revision, index.get(ID_A)?.revision) }
+        r.save(offer())
+        assertEquals(1, saves)
+        r.save(offer())
+        assertEquals("held already", 1, saves)
+        readable = { false }
+        assertThrows(ItemRefusedException::class.java) { r.save(offer(ID_B)) }
+        readable = { true }
+        failWrite = IOException("disk full")
+        assertThrows(IOException::class.java) { r.save(offer(ID_B)) }
+        assertEquals("not written", 1, saves)
+    }
+
+    @Test
+    fun aRouteIsSavedWhateverComesOfTellingIt() {
+        onSaved = { throw IllegalStateException() }
+        assertEquals(SaveResult.SAVED, routes().save(offer()))
+        assertEquals(offer().revision, index.get(ID_A)!!.revision)
+        assertEquals(listOf("IllegalStateException"), logged)
     }
 
     @Test

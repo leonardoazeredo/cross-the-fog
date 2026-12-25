@@ -19,6 +19,8 @@ class RecordingOutboxHookTest {
     val tmp = TemporaryFolder()
 
     private val logs = mutableListOf<String>()
+    private var queued = 0
+    private var onQueued: () -> Unit = {}
 
     private val outboxDir get() = File(tmp.root, "outbox")
     private val linkDir get() = File(tmp.root, "link")
@@ -33,7 +35,10 @@ class RecordingOutboxHookTest {
         outbox: () -> WatchOutbox,
         walks: UnqueuedWalks = walks(),
         version: String = "1.4.2",
-    ) = RecordingOutboxHook(walks, outbox, version) { logs += it }
+    ) = RecordingOutboxHook(walks, outbox, version, onQueued = {
+        queued++
+        onQueued()
+    }) { logs += it }
 
     /** Saves the file as the recorder does, then calls the hook. */
     private fun RecordingOutboxHook.save(
@@ -72,6 +77,27 @@ class RecordingOutboxHookTest {
         assertEquals(WaitingWalks(0), walks.waiting { box })
         assertEquals("[]", File(linkDir, WatchLinkNames.UNQUEUED_FILE).readText())
         assertTrue(logs.isEmpty())
+    }
+
+    @Test
+    fun aWalkIsToldOnceItIsInTheOutboxAndNotWhenItIsNot() {
+        val box = box()
+        val inTheBox = mutableListOf<Int>()
+        onQueued = { inTheBox += box.queuedCount() }
+        assertTrue(hook({ box }).save())
+        assertEquals(listOf(1), inTheBox)
+        assertFalse(hook({ error("no link") }).save())
+        assertEquals("one that is not queued", 1, queued)
+    }
+
+    /** A walk that is queued goes out later, so nothing is to be said of it to the user. */
+    @Test
+    fun aQueuedWalkIsQueuedWhateverComesOfTellingIt() {
+        val box = box()
+        onQueued = { throw OutOfMemoryError() }
+        assertTrue(hook({ box }).save())
+        assertEquals(1, box.queuedCount())
+        assertEquals(listOf("OutOfMemoryError"), logs)
     }
 
     @Test
@@ -152,10 +178,11 @@ class RecordingOutboxHookTest {
         var builds = false
         val link = {
             check(builds) { "no preferences" }
-            WatchLink(outbox, ledger, WatchRoutes(MemoryIndex(), { _, _ -> "" }, { false }, { true }), FilePinStore(linkDir, {}), { true })
+            val routes = WatchRoutes(MemoryIndex(), { _, _ -> "" }, { false }, { true }, {}, {})
+            WatchLink(outbox, ledger, routes, FilePinStore(linkDir, {}), { true })
         }
         val walks = walks()
-        assertFalse(createRecordingHook(walks, log = { logs += it }, link = link).save())
+        assertFalse(createRecordingHook(walks, onQueued = {}, log = { logs += it }, link = link).save())
         assertEquals(WaitingWalks(1), walks.waiting { link().outbox })
         walks.retry { link().outbox }
         assertEquals(WaitingWalks(1), walks().waiting { outbox })

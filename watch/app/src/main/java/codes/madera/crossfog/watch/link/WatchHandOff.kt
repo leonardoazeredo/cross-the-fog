@@ -50,15 +50,17 @@ internal typealias NewWatchSession =
  * still held, in reverse, and Wi-Fi and the wake lock only once the connection's driver has ended: its last bytes may
  * still be on their way before that.
  *
- * [walkSaved], [paired], [appOpened], [left], [stop] and [forgetPhone] may be called from any thread. They wait for
- * nothing and never throw: a trigger only leaves a note, and the attempt's thread looks at the pairing, the recording
- * and the queue, any of which can block. Making this class touches none of them either. The parts are called on that
- * thread, but for what [HandOffParts.kt][WifiRequest] says of `cancel`. The link's stores and events are called on the
- * session's thread; the queue is also read on the attempt's, between two attempts.
+ * [walkSaved], [paired], [appOpened], [left], [stop] and [forgetPhone] may be called from any thread, but the last one
+ * not from the main thread, as it closes a socket there and then. They wait for nothing and never throw: a trigger
+ * only leaves a note, and the attempt's thread looks at the pairing, the recording and the queue, any of which can
+ * block. Making this class touches none of them either. The parts are called on that thread, but for what
+ * [HandOffParts.kt][WifiRequest] says of `cancel`. The link's stores and events are called on the session's thread; the
+ * queue is also read on the attempt's, between two attempts.
  *
  * Each attempt of a paired watch ends with one line in the log, once everything is given back. It is the first of these
  * that fits: `closed` and the reason, after a session that got ready; `stopped`; `left`; `network lost`; `no Wi-Fi`;
  * the class of what was thrown; `nothing found`. What is thrown on the way and does not end it has a line of its own.
+ * A watch that cannot tell whether it is paired may be, so its attempt ends and counts as that of a paired one.
  *
  * Lock order: [lock] comes last. It is held to look at the fields and to decide, never across a call into a part, a
  * socket, a driver, a store, an event or [log], since each of them can block or come back here. The wait for a driver's
@@ -105,7 +107,7 @@ internal class WatchHandOff(
     private class Ended(
         val at: Long,
         val metThePhone: Boolean,
-        val hadNoWifi: Boolean,
+        val waitedOutWifi: Boolean,
     )
 
     /** Goes no further than [Attempt.run]: the attempt was told to end between two steps. */
@@ -129,10 +131,16 @@ internal class WatchHandOff(
     // Only the attempt's thread uses it, and one is over before the next one starts.
     private var last: Ended? = null
 
-    private val looking = MutableStateFlow(false)
+    private val looking = MutableStateFlow<Int?>(null)
 
-    /** Whether an attempt of a paired watch runs and has no ready session yet: what the screen is kept on for. */
-    val isLooking: StateFlow<Boolean> = looking.asStateFlow()
+    // Only the attempt's thread uses it.
+    private var looks = 0
+
+    /**
+     * The attempt of a paired watch that runs and has no ready session yet: what the screen is kept on for. A number and
+     * not only a yes, as one that follows at once would not be seen as another.
+     */
+    val look: StateFlow<Int?> = looking.asStateFlow()
 
     /** A walk was queued: tries whatever the last attempt came to. */
     fun walkSaved() = trigger(Trigger.WALK_SAVED)
@@ -146,7 +154,7 @@ internal class WatchHandOff(
 
     /**
      * The app came to the front, or the user looked at it again. It tries unless a recording runs or the last attempt
-     * is too fresh: away from home each one costs [NETWORK_MS] of Wi-Fi search, while at home a user who opens the
+     * is too fresh: away from home each one costs [WIFI_LIMIT_MS] of Wi-Fi search, while at home a user who opens the
      * phone's app second, or has just sent a route, should not have to wait.
      */
     fun appOpened() = trigger(Trigger.APP_OPENED)
@@ -178,6 +186,10 @@ internal class WatchHandOff(
      * Another phone was paired, or this one given up: does what [stop] does, and drops what the old phone left, its
      * address and the wait of [appOpened] after its last attempts. Both go on the attempt's thread, once the attempt is
      * over, since that may be storing them now; no other begins before.
+     *
+     * A pairing with another phone, or a start over, ends a running session at once, also when it was told to close
+     * before. This happens here and not on the attempt's thread, which may be giving discovery back or storing an
+     * address.
      */
     fun forgetPhone() {
         var idle = false
@@ -188,6 +200,7 @@ internal class WatchHandOff(
                 markStopped()
             }
         stopped?.end()
+        stopped?.cut()
         if (idle) startRun()
     }
 
@@ -298,14 +311,14 @@ internal class WatchHandOff(
     }
 
     /**
-     * Worked out at each question, as the count can be set back after that attempt. The wait of no Wi-Fi is long at
-     * once: another attempt would cost all of [NETWORK_MS] again.
+     * Worked out at each question, as the count can be set back after that attempt. The wait after [WIFI_LIMIT_MS] with
+     * no Wi-Fi is long at once: another attempt would cost all of it again.
      */
     private fun waitAfterLast(last: Ended): Long {
         val misses = lock.withLock { missesInARow }
         return when {
             last.metThePhone -> AFTER_READY_MS
-            last.hadNoWifi || misses > 2 -> AFTER_MORE_MISSES_MS
+            last.waitedOutWifi || misses > 2 -> AFTER_MORE_MISSES_MS
             misses == 2 -> AFTER_TWO_MISSES_MS
             else -> AFTER_A_MISS_MS
         }
@@ -325,6 +338,7 @@ internal class WatchHandOff(
         private lateinit var link: WatchLink
         private var passedPairing = false
         private var hadNoWifi = false
+        private var waitedOutWifi = false
         private val releases = ArrayDeque<() -> Unit>()
 
         /**
@@ -354,8 +368,8 @@ internal class WatchHandOff(
             }
             releaseDownTo(0)
             if (passedPairing) {
-                looking.value = false
-                last = Ended(clock.nowMillis(), isReady, hadNoWifi)
+                looking.value = null
+                last = Ended(clock.nowMillis(), isReady, waitedOutWifi)
                 lock.withLock { missesInARow = if (isReady) 0 else missesInARow + 1 }
             }
             say { endLine(thrown) }
@@ -378,26 +392,31 @@ internal class WatchHandOff(
 
         private fun meetThePhone() {
             link = link()
-            // Before the key: this clears a pin whose key is gone, and nothing else here does.
-            if (!link.status().paired) return
+            // True before the look, which throws when nobody can tell, as with a pin whose key is not there. The look
+            // comes before the key, which a watch that is not paired need not have.
             passedPairing = true
-            looking.value = true
+            passedPairing = link.isPaired()
+            if (!passedPairing) return
+            looking.value = ++looks
             // Before anything that costs battery.
             val identity = loadIdentity()
             take(wakeLock::acquire) { wakeLock.release() }
-            val request = take({ requestWifi(NETWORK_MS, ::lost) }, WifiRequest::release)
+            val asked = clock.nowMillis()
+            val request = take({ requestWifi(WIFI_LIMIT_MS, ::lost) }, WifiRequest::release)
             val network = waitOn(request::cancel, request::await)
             if (network == null) {
                 // A wait that was cut short says nothing of the network.
                 goOn()
                 hadNoWifi = true
+                // Android can say sooner that there is none, and that has cost little.
+                waitedOutWifi = clock.nowMillis() - asked >= WIFI_LIMIT_MS
                 return
             }
             val known = lastAddress()
             if (known == null || !serve(network, known, identity) {}) search(network, known, identity)
         }
 
-        /** Null for a watch that is not known to be paired, unless something was thrown. */
+        /** Null for a watch that is not paired, unless something was thrown. */
         private fun endLine(thrown: Throwable?): String? {
             val (told, connection) = lock.withLock { told to connection }
             return when {
@@ -428,6 +447,11 @@ internal class WatchHandOff(
             val (cancel, connection) = lock.withLock { cancel to connection }
             guarded { cancel?.invoke() }
             connection?.driver?.close()
+        }
+
+        /** After [end], and whatever told the attempt to end before. */
+        fun cut() {
+            lock.withLock { connection }?.cut()
         }
 
         private fun lastAddress(): InetSocketAddress? {
@@ -557,6 +581,7 @@ internal class WatchHandOff(
             private set
         private var reason: CloseReason? = null
         private var over = false
+        private var isCut = false
 
         /** Null as long as nothing was said, which is for good when the session broke at its very end. */
         val closedFor get() = lock.withLock { reason }
@@ -594,19 +619,34 @@ internal class WatchHandOff(
             return served
         }
 
+        /** Ends it by a TCP reset. To follow the driver's own close. */
+        fun cut() {
+            lock.withLock { isCut = true }
+            try {
+                socket.setSoLinger(true, 0)
+            } catch (e: IOException) {
+                // One that is over has closed it already.
+                if (!socket.isClosed) note(e)
+            }
+            guarded(socket::close)
+        }
+
         /**
          * One that gets here from bytes that had arrived when the attempt was told to end is not ready: it would hold
          * Wi-Fi until the phone has closed its end too.
          */
         override fun ready() {
             mark { ready = !isTold() }
-            looking.value = false
+            looking.value = null
             link.events.ready()
         }
 
         override fun closedWith(info: CloseInfo) {
-            mark { reason = info.reason }
-            link.events.closedWith(info)
+            // A session that was cut in the middle of a write says that the write failed, and that would count against
+            // the walk.
+            val known = if (lock.withLock { isCut }) info.copy(reason = CloseReason.LOCAL) else info
+            mark { reason = known.reason }
+            link.events.closedWith(known)
         }
 
         /**
@@ -653,8 +693,7 @@ internal class WatchHandOff(
     }
 
     private companion object {
-        // Guesses until a real watch has run them, but for the first: 38 s was measured with the screen off.
-        const val NETWORK_MS = 90_000
+        // Guesses until a real watch has run them.
         const val DIAL_MS = 5_000
         const val NEXT_ADDRESS_MS = 5_000L
         const val SEARCH_MS = 60_000L

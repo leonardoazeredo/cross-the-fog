@@ -101,7 +101,7 @@ class LinkEmulatorRunTest {
         // The pairing made it.
         val identity = WatchKeystoreIdentity.load(alias)
 
-        val link = createWatchLink(context, GpxRepositoryImpl(context))
+        val link = createWatchLink(context, GpxRepositoryImpl(context), onRouteSaved = {})
         link.outbox.add(track("walk").toByteArray(), "emulator-run") { WALK_ID }
         val confirmed = CountDownLatch(1)
         val saved = CountDownLatch(1)

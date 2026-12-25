@@ -3,6 +3,8 @@ package codes.madera.crossfog.watch.link
 import codes.madera.crossfog.link.CloseReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -431,11 +433,11 @@ class WatchHandOffFrontTest {
         val looks = CopyOnWriteArrayList<Pair<String, Boolean>>()
         val steps =
             listOf("recording?", "link", "key?", "load", "+net", "await", "next", "dial", "before ready", "ready")
-        for (step in steps + "-wake") rig.at[step] = { looks += step to rig.handOff.isLooking.value }
+        for (step in steps + "-wake") rig.at[step] = { looks += step to (rig.handOff.look.value != null) }
         rig.found += phone.address
         rig.handOff.appOpened()
         rig.awaitStep("ready")
-        assertFalse(rig.handOff.isLooking.value)
+        assertNull(rig.handOff.look.value)
         phone.hangUp()
         rig.awaitIdle()
         val expected = steps.map { it to (it !in listOf("recording?", "link", "key?", "ready")) } + ("-wake" to false)
@@ -443,14 +445,28 @@ class WatchHandOffFrontTest {
     }
 
     @Test
-    fun aWatchThatIsNotPairedIsNotSaidToLookForThePhone() {
+    fun aWatchWhoseKeyIsNotThereIsNotSaidToLookForThePhone() {
         val values = CopyOnWriteArrayList<Boolean>()
         rig.hasKey = false
-        rig.at["key?"] = { values += rig.handOff.isLooking.value }
+        rig.at["key?"] = { values += rig.handOff.look.value != null }
         rig.handOff.walkSaved()
         rig.awaitIdle()
-        assertFalse(values.any { it } || rig.handOff.isLooking.value)
+        assertFalse(values.any { it } || rig.handOff.look.value != null)
         assertEquals(0, rig.count("load"))
+    }
+
+    /** Whoever keeps the screen on for a look may see nothing of what was between the two. */
+    @Test
+    fun anAttemptRightAfterAnotherIsALookOfItsOwn() {
+        val looks = CopyOnWriteArrayList<Int?>()
+        rig.at["await"] = {
+            looks += rig.handOff.look.value
+            if (looks.size == 1) rig.handOff.paired()
+        }
+        rig.handOff.walkSaved()
+        rig.awaitIdle()
+        assertEquals(2, looks.size)
+        assertNotEquals(looks[0], looks[1])
     }
 
     // All of it at once.

@@ -84,6 +84,22 @@ class WatchHandOffWaitTest {
         assertWaits(5 * 60_000)
     }
 
+    /** It cost little, as long as Android said so before the limit. */
+    @Test
+    fun aWatchThatIsToldEarlyThatThereIsNoWifiWaitsAsAfterAnyMiss() {
+        rig.hasWifi = false
+        rig.noWifiAfterMs = 89_999
+        miss()
+        assertWaits(15_000)
+        assertWaits(60_000)
+        assertEquals(List(3) { "hand-off: no Wi-Fi" }, rig.loggedByHandOff)
+        rig.handOff.walkSaved()
+        rig.awaitIdle()
+        rig.noWifiAfterMs = 90_000
+        assertWaits(15_000)
+        assertWaits(5 * MINUTE)
+    }
+
     /** Nobody knows whether Wi-Fi would have come. */
     @Test
     fun aWaitForWifiThatWasCutShortIsNotOneWithNoWifi() {
@@ -108,6 +124,27 @@ class WatchHandOffWaitTest {
         assertEquals(listOf("hand-off: left"), rig.loggedByHandOff)
         assertWaits(5 * 60_000)
     }
+
+    /** It may be paired, so it is tried again, at the same pace as a phone that is not found. */
+    @Test
+    fun aWatchThatCannotTellWhetherItIsPairedWaitsAsAfterAnyMiss() =
+        both.forEach(listOf("the key", "no key", "the pin")) { what ->
+            when (what) {
+                "the key" -> rig.at["key?"] = { throw IllegalStateException() }
+                "no key" -> rig.hasKey = false
+                else -> rig.canReadPin = false
+            }
+            rig.handOff.appOpened()
+            rig.awaitIdle()
+            val thrown = if (what == "no key") "UnrecoverableKeyException" else "IllegalStateException"
+            assertEquals("a line and nothing tried", listOf("hand-off: $thrown"), rig.logged.toList())
+            assertEquals(0, attempts + rig.count("load") + rig.count("+wake"))
+            rig.at.clear()
+            rig.hasKey = true
+            rig.canReadPin = true
+            assertWaits(15_000)
+            assertWaits(60_000)
+        }
 
     @Test
     fun aLinkThatCannotBeBuiltIsAskedForAgainAtTheNextOpening() {

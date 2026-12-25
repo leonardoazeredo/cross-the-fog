@@ -17,6 +17,7 @@ import codes.madera.crossfog.watch.core.service.diagnostics.ScreenStateDiagnosti
 internal class WearAmbientState(
     private val activity: ComponentActivity,
     private val onTelemetryEvent: (String) -> Unit,
+    private val onAmbientExit: () -> Unit,
 ) {
     var isAmbient by mutableStateOf(false)
         private set
@@ -58,6 +59,7 @@ internal class WearAmbientState(
                     ambientTickMs = System.currentTimeMillis()
                     refreshDeviceInteractive(fallback = true)
                     onTelemetryEvent("ambient_exit")
+                    onAmbientExit()
                 }
 
                 override fun onUpdateAmbient() {

@@ -76,7 +76,7 @@ class WatchRouteRefusalTest {
     @Test
     fun aRouteTheWatchCannotReadReachesThePhoneAsAnItemRefusedAndTheSessionStaysOpen() {
         val written = mutableListOf<String>()
-        val routes = WatchRoutes(MemoryIndex(), { name, _ -> written += name; "" }, { false }, { false })
+        val routes = WatchRoutes(MemoryIndex(), { name, _ -> written += name; "" }, { false }, { false }, {}, {})
         val out = Out()
         val events = Events()
         val endpoint = WatchEndpoint(out, zero, routes, noWalks, events)
