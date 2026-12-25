@@ -1,15 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { LIVE_DB, REPLACED_DB } from "../../src/backup/replace.js";
 import type { Behaviour } from "./memoryPhone.js";
 import {
   type Case,
-  COUNTS,
   DAMAGED,
   everythingThatCanGoWrong,
   FINE,
+  type Limit,
   NO_DATABASE,
   old,
   oldLog,
+  printTotals,
+  READABLE,
   restore,
   STUCK,
   start,
@@ -22,7 +24,15 @@ type Before = Case["before"] & {
   notOpened?: true;
   /** The old file in the process of the restore, and in the ones after it. */
   old?: { now: Behaviour; later: Behaviour };
+  /** The file that a restore of an earlier version has left. */
+  today?: Behaviour;
+  /** What its cases may give up besides `LOST_TEXT`. */
+  limits?: Limit[];
 };
+
+/** On any phone with an old history that a start puts back. It costs no walk. */
+const LOST_TEXT: Limit = "a text could not be written into the old copy twice";
+const NOT_OPENED_TWICE: Limit = "the live file did not open twice while a restore began";
 
 const made = old({ of: "made", walks: [] });
 const stuck = old({ of: "stuck", walks: [] });
@@ -46,11 +56,18 @@ const BEFORE = {
   },
   "a history with a damaged page": {
     disk: { [LIVE_DB]: old() },
-    old: { now: COUNTS, later: COUNTS },
+    old: { now: READABLE, later: READABLE },
   },
   "an empty file that a start made beside the copy": {
     disk: { [LIVE_DB]: made, [REPLACED_DB]: old() },
     notOpened: true,
+    limits: [NOT_OPENED_TWICE],
+  },
+  "an empty file beside a copy in which nothing can be read": {
+    disk: { [LIVE_DB]: made, [REPLACED_DB]: old() },
+    notOpened: true,
+    old: { now: DAMAGED, later: DAMAGED },
+    limits: [NOT_OPENED_TWICE],
   },
   "a file that never opens, and the history beside it": {
     disk: {
@@ -61,14 +78,20 @@ const BEFORE = {
   },
   "a file that never opens, and a history with a damaged page beside it": {
     disk: { [LIVE_DB]: stuck, [REPLACED_DB]: old() },
-    old: { now: COUNTS, later: COUNTS },
+    old: { now: READABLE, later: READABLE },
   },
   "a file that the key does not open, and a history beside it that gives no answer at first": {
     disk: { [LIVE_DB]: old({ of: "strange", walks: [] }), [REPLACED_DB]: old() },
     old: { now: STUCK, later: FINE },
+    limits: [NOT_OPENED_TWICE],
   },
   "a file that a restore of an earlier version left beside the old one": {
     disk: { [LIVE_DB]: old({ of: "today", walks: ["a walk of today"] }), [REPLACED_DB]: old() },
+    limits: [NOT_OPENED_TWICE],
+  },
+  "a damaged file that a restore of an earlier version left beside the old one": {
+    disk: { [LIVE_DB]: old({ of: "today", walks: ["a walk of today"] }), [REPLACED_DB]: old() },
+    today: READABLE,
   },
   "a history whose key is lost": { disk: { [LIVE_DB]: old({ key: "11".repeat(32) }) }, key: null },
 } satisfies Record<string, Before>;
@@ -91,20 +114,25 @@ const RESTORED: Record<string, { now: Behaviour; later: Behaviour }> = {
 
 /** A restore and the start after it, on each of these phones and with each kind of restored file. In slices, so that they run beside each other. */
 export function describeRestoresOn(phones: Array<keyof typeof BEFORE>): void {
+  afterAll(printTotals);
   describe.each(phones)("a restore on a phone with %s", (phone) => {
-    const { notOpened, old: oldFile, ...before }: Before = BEFORE[phone];
+    const { notOpened, old: oldFile, today = FINE, limits = [], ...before }: Before = BEFORE[phone];
 
     it.each(Object.keys(RESTORED))(
       "loses nothing, with a kill or up to two faults at any step, when the restored file %s",
       async (file) => {
         const restored = RESTORED[file]!;
-        const later = { old: oldFile?.later ?? FINE, restored: restored.later };
-        const { phones: left, wrong } = await everythingThatCanGoWrong({
+        const later = { old: oldFile?.later ?? FINE, restored: restored.later, today };
+        const {
+          phones: left,
+          wrong,
+          givenUp,
+        } = await everythingThatCanGoWrong({
           before,
           acts: [
             restore(
               "restored",
-              { old: oldFile?.now ?? FINE, restored: restored.now },
+              { ...later, old: oldFile?.now ?? FINE, restored: restored.now },
               notOpened ? "did not open" : "went well",
             ),
             start(later),
@@ -113,6 +141,7 @@ export function describeRestoresOn(phones: Array<keyof typeof BEFORE>): void {
           faults: 2,
         });
         expect(wrong).toEqual({});
+        expect([LOST_TEXT, ...limits]).toEqual(expect.arrayContaining(Object.keys(givenUp)));
         // Or the faults were not found, and nothing was tested.
         expect(left).toBeGreaterThan(10);
       },

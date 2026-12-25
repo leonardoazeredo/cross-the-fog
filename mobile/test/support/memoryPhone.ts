@@ -43,6 +43,8 @@ export interface PhoneState {
   waiting: string[];
   /** What the owner was told of each restore, by the history it brought; one that was killed told nothing. */
   told: Record<string, "nothing" | "done" | "failed">;
+  /** The texts whose OK the owner has pressed, each with the last restore before that. */
+  read?: Record<string, string | undefined>;
   /** The device key; null when the Keystore has none that works. */
   key: string | null;
 }
@@ -52,8 +54,8 @@ export interface Behaviour {
   /** False for an open that fails and says nothing of the file. */
   opens: boolean | "not a database";
   verdict: "intact" | "damaged" | "unknown";
-  /** The damage is in a page that counting the walks does not read. */
-  counts?: true;
+  /** Where rows can still be read when the file is damaged; nowhere when this is left out. */
+  rows?: "in its tables" | "in its indexes" | "in both";
 }
 
 const isLog = (f: DbFile | Log): f is Log => "log" in f;
@@ -221,13 +223,21 @@ export class MemoryPhone {
         },
         all: async <T>(sql: string) => {
           usable();
-          if (/user_version/.test(sql)) return [{ user_version: 3 }] as T[];
-          if (/application_id/.test(sql)) return [{ application_id: seen().mark }] as T[];
-          const { verdict, counts } = this.behaviour(file.of, name);
-          givenUp = verdict === "damaged" && !(counts && /count\(\*\)/.test(sql));
+          const header = /user_version|application_id/.exec(sql)?.[0];
+          const from = /NOT INDEXED/.test(sql)
+            ? "in its tables"
+            : /ORDER BY id/.test(sql)
+              ? "in its indexes"
+              : "of it all";
+          if (this.step(`read ${header ?? from} in ${name}`, ["throws"])) {
+            throw new Error("Error code 10: disk I/O error");
+          }
+          if (header) return [{ user_version: 3, application_id: seen().mark }] as T[];
+          const { verdict, rows } = this.behaviour(file.of, name);
+          givenUp = verdict === "damaged" && rows !== "in both" && rows !== from;
           usable();
           const n = /activities/.test(sql) ? seen().walks.length : 0;
-          return [{ n }] as T[];
+          return (/count/.test(sql) ? [{ n }] : Array(Math.min(n, 1)).fill({})) as T[];
         },
       };
     };

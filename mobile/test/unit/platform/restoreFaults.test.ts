@@ -58,7 +58,7 @@ it("tells of a damaged file until that was read, also when the list had come upo
     if (history.kind !== "ready") throw new Error("the history did not open");
     const { restoreNotice, db } = history;
     await expect(db.all("SELECT * FROM activities")).rejects.toThrow("SQL logic error");
-    if (press) await restoreNoticeRead();
+    if (press) await restoreNoticeRead("damagedFileKept");
     left = JSON.stringify(phone.state);
     return restoreNotice;
   };

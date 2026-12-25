@@ -7,7 +7,7 @@ interface HistoryAtStartDeps {
   result(text: string): void;
   /** Shows a text that must not be missed, for as long as it is `due`; `read` is called when the owner has closed it. */
   notice(text: string, read: () => void, due: () => boolean): void;
-  noticeRead(): Promise<void>;
+  noticeRead(notice: RestoreNotice): Promise<void>;
   /** Whether the history that is open now still has this to say. */
   noticeDue(notice: RestoreNotice): boolean;
 }
@@ -36,7 +36,7 @@ export async function openHistoryAtStart(deps: HistoryAtStartDeps): Promise<void
     const notice = history.restoreNotice;
     deps.notice(
       NOTICES[notice],
-      () => void deps.noticeRead(),
+      () => void deps.noticeRead(notice),
       () => deps.noticeDue(notice),
     );
   }

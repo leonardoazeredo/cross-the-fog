@@ -10,7 +10,7 @@ import {
   recoverInterruptedReplace,
 } from "../backup/replace.js";
 import { type Mark, markOf, type RestoreNotice, setMark } from "../backup/restoredMark.js";
-import { NotADatabaseError, type SqlDriver, type SqlTx } from "../db/driver.js";
+import { NotADatabaseError, type SqlTx } from "../db/driver.js";
 import { createGate } from "../db/gate.js";
 import { type HistoryDatabase, openHistory, wrongKeyAsKeyLost } from "../db/openHistory.js";
 import { migrate, NewerSchemaError } from "../db/schema.js";
@@ -86,14 +86,14 @@ async function checkReplacedCopy(): Promise<Verdict | "cannotOpen"> {
 }
 
 /**
- * Whether there is a history to go back to in the copy: "history" when the number of its walks or routes was read and is
- * not 0, damaged or not, since SQLCipher verifies every page that it reads. A restore on a new phone sets an empty file
- * aside; that is "empty" only when it is intact as well, since then it is deleted. Every other answer is the check's.
+ * Whether there is a history to go back to in the copy: "history" when a walk or a route was read, damaged or not, since
+ * SQLCipher verifies every page that it reads. A restore on a new phone sets an empty file aside; that is "empty" only
+ * when it is intact as well, since then it is deleted. Every other answer is the check's.
  */
 async function judgeCopy(): Promise<"history" | "empty" | Verdict | "cannotOpen"> {
   let empty = false;
   try {
-    empty = await twice(() => withCopy(isEmpty));
+    empty = await twice(() => isEmpty(withCopy));
     if (!empty) return "history";
   } catch (e) {
     warnClass("restore", "copy-count", e);
@@ -102,12 +102,13 @@ async function judgeCopy(): Promise<"history" | "empty" | Verdict | "cannotOpen"
   return empty && verdict === "intact" ? "empty" : verdict;
 }
 
-/** For the places where one failed call would cost a file or a text: it is made once more, on a new connection. */
+/** For the places where one failed call would cost a file or a text: it is made once more. */
 const twice = <R>(fn: () => Promise<R>): Promise<R> => fn().catch(fn);
 
-async function withCopy<R>(fn: (copy: SqlDriver) => Promise<R>): Promise<R> {
+/** Runs `fn` on the copy, on a new connection each time. */
+async function withCopy<R>(fn: (copy: SqlTx) => Promise<R>): Promise<R> {
   const keyHex = await getDatabaseKeyHex();
-  const copy = await createExpoSqliteDriver({ name: REPLACED_DB, keyHex });
+  const copy = await createExpoSqliteDriver({ name: REPLACED_DB, keyHex, newConnection: true });
   try {
     return await fn(copy);
   } finally {
@@ -133,19 +134,23 @@ async function tellCopy(): Promise<boolean> {
   }
 }
 
-async function isEmpty(db: SqlTx): Promise<boolean> {
+const hasNoRow = (firstRowOf: (table: string) => string) => async (db: SqlTx) => {
   for (const table of ["activities", "routes"]) {
-    const [row] = await db.all<{ n: number }>(`SELECT count(*) AS n FROM ${table}`);
-    if (row?.n !== 0) return false;
+    if ((await db.all(firstRowOf(table))).length > 0) return false;
   }
   return true;
-}
+};
 
 /**
- * `isEmpty` of the live file on a connection of its own, which a transaction has: SQLCipher gives one up for good at the
- * first damaged page that it reads, and the app goes on with the other.
+ * Whether there is neither a walk nor a route. It is asked of the tables, and when that fails of the indexes of their ids.
+ * The two share no page, so a damaged one does not hide a history whose walks can still be listed. Each way has a new
+ * connection, since SQLCipher gives one up for good at the first damaged page that it reads. Rejects when neither way
+ * gives an answer: that a file is empty is never taken from a failure.
  */
-const isEmptyNow = (db: SqlDriver) => db.transaction(isEmpty);
+const isEmpty = (onNewConnection: <R>(fn: (db: SqlTx) => Promise<R>) => Promise<R>) =>
+  onNewConnection(hasNoRow((table) => `SELECT 1 FROM ${table} NOT INDEXED LIMIT 1`)).catch(() =>
+    onNewConnection(hasNoRow((table) => `SELECT id FROM ${table} ORDER BY id LIMIT 1`)),
+  );
 
 /** Store calls run shared; a restore runs exclusive, so none is midway through the file it swaps. */
 export const historyGate = createGate();
@@ -157,8 +162,9 @@ interface Outcome {
   copyStays: boolean;
   /**
    * What is known of the live file beside a copy; nothing when it did not open and may open one day. "onlyHere": it holds
-   * something and has no mark, so that may be nowhere else. "restored": it is in the backup too. "standsIn": it was empty,
-   * and what came since is in the staging area. "unusable": this app can never open it.
+   * something and has no mark, so that may be nowhere else. "restored": it is in the backup too, also when it is damaged
+   * and the owner has read that. "standsIn": it was empty, and what came since is in the staging area. "unusable": this
+   * app can never open it.
    */
   live?: "onlyHere" | "restored" | "standsIn" | "unusable" | undefined;
 }
@@ -281,7 +287,7 @@ const wrongKeyOrFailed = (e: unknown): Outcome["history"] =>
  * that there is something. A file that a start made because it did not find the copy is empty and has no mark, and then
  * the copy is the history, whatever a check says of the empty file. When the copy gives no answer, the file is marked as
  * one that stands in: walks are stored in it and stay in the staging area as well, so it gives way to the copy at the
- * first open that gets the answer, whatever it holds by then.
+ * first open that gets the answer, whatever it holds by then. A file that cannot be marked is not opened for anyone.
  *
  * Any other file is checked in full, since damage in pages the open and the migration never read shows only later; with
  * no verdict everything stays for the next open. A restored file that is damaged gives way to the copy. A damaged file
@@ -295,15 +301,16 @@ async function settle(files: DatabaseFiles, history: ReadyHistory): Promise<Outc
   const { db } = history;
   const mark = await markOf(db);
   const restored = mark === "restored";
-  const damagedKept = mark === "damagedFileKept";
-  if (damagedKept || mark === "olderHistoryIsBack") history.restoreNotice = mark;
+  const damagedKept = mark === "damagedFileKept" || mark === "damagedFileSeen";
+  if (mark === "damagedFileKept" || mark === "olderHistoryIsBack") history.restoreNotice = mark;
   // Missed here, a copy beside an empty file would be left for good with the first walk that is stored in that.
   let copyStays = isThere(files, REPLACED_DB);
   let notCounted: { error: unknown } | undefined;
   const empty =
     mark === null &&
     copyStays &&
-    (await isEmptyNow(db).catch((error: unknown) => {
+    // The app goes on with the main connection, so that one reads no page that may be damaged.
+    (await isEmpty((fn) => db.transaction(fn)).catch((error: unknown) => {
       notCounted = { error };
       return false;
     }));
@@ -313,7 +320,12 @@ async function settle(files: DatabaseFiles, history: ReadyHistory): Promise<Outc
     if (copy === "empty" || copy === "none") {
       if (await finish(copy === "empty", null)) return { history, copyStays };
     } else {
-      await finish(false, "standsIn");
+      warnClass("restore", "stands-in", null);
+      try {
+        if (mark === null) await twice(() => setMark(db, "standsIn"));
+      } catch (error) {
+        return nobodyGets(error, "standsIn");
+      }
     }
     return left("standsIn");
   }
@@ -326,11 +338,7 @@ async function settle(files: DatabaseFiles, history: ReadyHistory): Promise<Outc
     // Not asked whether there is a copy: the look that found none may be the wrong one.
     return (await finish(true, null)) ? { history, copyStays: false } : left("restored");
   }
-  // A walk that is stored in a file that may be empty would hide the copy, so nobody gets it.
-  if (notCounted && live !== "damaged") {
-    await db.close();
-    return { history: { kind: "failed", ...notCounted }, copyStays };
-  }
+  if (notCounted && live !== "damaged") return nobodyGets(notCounted.error);
   if (live === "damaged") {
     const copy = copyStays ? await judgeCopy() : "none";
     const fromRestore = restored || damagedKept;
@@ -355,6 +363,12 @@ async function settle(files: DatabaseFiles, history: ReadyHistory): Promise<Outc
     // The open connection is cached by createDatabase, so the put-back needs it closed to be reopened.
     await db.close();
     return openPutBack(files, afterDamage);
+  }
+
+  /** Without a mark, a walk that is stored in an empty file would hide the copy for good. The next open asks again. */
+  async function nobodyGets(error: unknown, live?: "standsIn"): Promise<Outcome> {
+    await db.close();
+    return { history: { kind: "failed", error }, copyStays, live };
   }
 
   function left(live: Outcome["live"]): Outcome {
@@ -434,17 +448,22 @@ export async function settleRestored(): Promise<void> {
 /** Whether `notice` still is what the owner has to read. A restore since then has put another file here. */
 export const restoreNoticeDue = (notice: RestoreNotice): boolean => ready?.restoreNotice === notice;
 
-/** The owner has read what `restoreNotice` says. Until then every start says it, so it is said twice rather than never. */
-export async function restoreNoticeRead(): Promise<void> {
+/**
+ * The owner has read what `notice` says. Until then every start says it, so it is said twice rather than never. This waits
+ * for a restore that is running, and the history may have something else to say after it.
+ */
+export async function restoreNoticeRead(notice: RestoreNotice): Promise<void> {
   await historyGate.shared(async () => {
     try {
       const history = await opened;
       // A restore since then has put another file here.
-      if (history?.kind !== "ready" || history.restoreNotice === undefined) return;
+      if (history?.kind !== "ready" || history.restoreNotice !== notice) return;
+      // The restore that this text asks for may fail, and an older history beside the damaged file must still be there then.
+      const mark = notice === "damagedFileKept" ? "damagedFileSeen" : null;
       delete history.restoreNotice;
       // A transaction has its own connection. SQLCipher gives one up for good at the first damaged page that it reads, and
       // the list of walks may have come upon such a page before the owner has read this.
-      await history.db.transaction((tx) => setMark(tx, null));
+      await history.db.transaction((tx) => setMark(tx, mark));
     } catch (e) {
       warnClass("restore", "notice", e);
     }

@@ -55,7 +55,7 @@ it.each([
     expect(told).toEqual([text]);
     expect(noticeRead).not.toHaveBeenCalled();
     reads[0]?.();
-    expect(noticeRead).toHaveBeenCalledTimes(1);
+    expect(noticeRead.mock.calls).toEqual([[notice]]);
     // Asked anew at each showing, about this very notice.
     expect(noticeDue).not.toHaveBeenCalled();
     expect(dues[0]?.()).toBe(notice === "damagedFileKept");

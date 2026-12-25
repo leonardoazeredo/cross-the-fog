@@ -8,6 +8,8 @@ const NUMBERS = {
   olderHistoryIsBack: 0x43665264,
   /** A restored file that is damaged and stays, and the owner has not read that yet. */
   damagedFileKept: 0x43665265,
+  /** The same file once the owner has read that. It still gives way to an older one. */
+  damagedFileSeen: 0x43665267,
   /** It was empty beside an older file that gave no answer, and takes walks until that one does. */
   standsIn: 0x43665266,
 } as const;
@@ -19,7 +21,7 @@ const NUMBERS = {
 export type Mark = keyof typeof NUMBERS;
 
 /** What the owner has to read about a restored file that a start found damaged. */
-export type RestoreNotice = Exclude<Mark, "restored" | "standsIn">;
+export type RestoreNotice = Exclude<Mark, "restored" | "damagedFileSeen" | "standsIn">;
 
 export async function setMark(db: SqlTx, mark: Mark | null): Promise<void> {
   await db.exec(`PRAGMA application_id = ${mark === null ? 0 : NUMBERS[mark]}`);

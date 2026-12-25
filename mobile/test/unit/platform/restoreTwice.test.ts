@@ -1,13 +1,14 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { LIVE_DB } from "../../../src/backup/replace.js";
 import type { Behaviour } from "../../support/memoryPhone.js";
 import {
-  COUNTS,
   DAMAGED,
   everythingThatCanGoWrong,
   FINE,
+  LISTED,
   NO_DATABASE,
   old,
+  printTotals,
   restore,
   UNCHECKED,
 } from "../../support/restoreModel.js";
@@ -15,6 +16,8 @@ import {
 beforeAll(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
+
+afterAll(printTotals);
 
 /** The first restored file, in the process of its restore and in the ones after it. */
 const FIRST: Record<string, { now: Behaviour; later: Behaviour }> = {
@@ -32,7 +35,8 @@ const SECOND: Record<string, Behaviour> = {
 
 describe.each([
   ["sound", FINE],
-  ["damaged", COUNTS],
+  ["damaged in an index", LISTED],
+  ["so damaged that nothing can be read", DAMAGED],
 ])("a second restore, over an old history that is %s", (_, oldFile) => {
   describe.each(Object.keys(FIRST))("and a first restored file that %s", (first) => {
     it.each(Object.keys(SECOND))(
@@ -40,7 +44,7 @@ describe.each([
       async (second) => {
         const { now, later: restored } = FIRST[first]!;
         const later = { old: oldFile, restored, second: DAMAGED };
-        const { phones, wrong } = await everythingThatCanGoWrong({
+        const { phones, wrong, givenUp } = await everythingThatCanGoWrong({
           before: { disk: { [LIVE_DB]: old() } },
           acts: [
             restore("restored", { ...later, restored: now }),
@@ -50,6 +54,7 @@ describe.each([
           faults: 1,
         });
         expect(wrong).toEqual({});
+        expect(givenUp).toEqual({});
         expect(phones).toBeGreaterThan(10);
       },
       180_000,
