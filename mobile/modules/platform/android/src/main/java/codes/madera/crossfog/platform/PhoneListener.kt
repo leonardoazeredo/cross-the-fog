@@ -1,18 +1,22 @@
 package codes.madera.crossfog.platform
 
+import codes.madera.crossfog.link.ActivityOffer
 import codes.madera.crossfog.link.ActivitySink
 import codes.madera.crossfog.link.ByteStream
 import codes.madera.crossfog.link.Clock
+import codes.madera.crossfog.link.CloseInfo
 import codes.madera.crossfog.link.Identity
 import codes.madera.crossfog.link.LinkConfig
 import codes.madera.crossfog.link.LinkEvents
 import codes.madera.crossfog.link.PhoneRouteStore
 import codes.madera.crossfog.link.PinStore
 import codes.madera.crossfog.link.RouteOffer
+import codes.madera.crossfog.link.SaveResult
 import codes.madera.crossfog.link.SecureSession
 import codes.madera.crossfog.link.SessionDriver
 import codes.madera.crossfog.link.Sessions
 import codes.madera.crossfog.link.WifiLimits
+import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.locks.ReentrantLock
@@ -29,6 +33,9 @@ internal typealias NewPhoneSession = (ByteStream, Identity, PinStore, PhoneRoute
  *   has given up can still turn ready from bytes that had arrived; such a one ends itself.
  * - **At most [MAX_STRANGERS] strangers**, each counted until its driver has ended. One more ends the oldest, and is
  *   served once a place is free. A ready connection takes none of these places.
+ * - **From the moment it is told to close**, by either rule or by [stop], a connection begins no store of a walk and no
+ *   offer of a route, whatever had arrived: the pin is read in the handshake only, and an unpair or another pairing may
+ *   be why. The watch keeps the walk. A store that is under way finishes and is confirmed.
  *
  * One daemon thread accepts. Everything about one connection, the load of the key too, happens on that connection's own
  * threads, so a slow Keystore or a slow host holds up the accepting only while every stranger's place is taken.
@@ -38,16 +45,19 @@ internal typealias NewPhoneSession = (ByteStream, Identity, PinStore, PhoneRoute
  * connections' session threads, at times on two at once.
  *
  * Lock order: [lock] comes last. It is held to look at the connections and to decide, never across a call into a socket,
- * a driver, a store, an event, [log] or [onEnd], since each of them can block or come back here.
+ * a driver, a store, an event, [log], [onEnd] or [onAcceptEnd], since each of them can block or come back here.
  *
  * @param server closed by [stop]. If something else closes it, that is logged, no connection is
- *   taken any more and those there run on.
+ *   taken any more, which [onAcceptEnd] tells, and those there run on.
  * @param loadIdentity this phone's key, asked for again for each connection. It must never make one: the watch trusts the
  *   one it was paired with.
  * @param pins with [routes], [sink] and [events], those of the process's one [PhoneLink]. Whether the phone is paired is
  *   the caller's to ask; without a pin every connection is refused.
- * @param log gets a role and the class of what was thrown, or a fixed line of the driver's, nothing else.
+ * @param log gets a role and the class of what was thrown, the reason a session closed for, or a fixed line of the
+ *   driver's, nothing else.
  * @param onEnd called once, after [start], when nothing is accepted any more and no driver is left.
+ * @param onAcceptEnd called once, after [start], when nothing is accepted any more, on the accept thread. It comes after a
+ *   [stop] as well, and before [onEnd].
  */
 internal class PhoneListener(
   private val server: ServerSocket,
@@ -63,6 +73,7 @@ internal class PhoneListener(
   private val acceptPauseMs: Long = 1_000,
   private val newSession: NewPhoneSession = Sessions::normalPhone,
   private val startDriver: (SessionDriver) -> Unit = SessionDriver::start,
+  private val onAcceptEnd: () -> Unit = {},
 ) {
   /** Visible so that a test can see who holds it. */
   internal val lock = ReentrantLock()
@@ -117,6 +128,7 @@ internal class PhoneListener(
       }
       serve(socket)
     }
+    guarded(onAcceptEnd)
     val last = lock.withLock {
       accepting = false
       connections.isEmpty()
@@ -184,7 +196,7 @@ internal class PhoneListener(
     if (last) guarded(onEnd)
   }
 
-  private inner class Connection(val socket: Socket) : LinkEvents by events, PhoneRouteStore by routes {
+  private inner class Connection(val socket: Socket) : LinkEvents by events, PhoneRouteStore by routes, ActivitySink {
     // Both are read and written under the lock.
     var ready = false
 
@@ -194,7 +206,7 @@ internal class PhoneListener(
     val driver = SessionDriver(
       socket.getInputStream(), socket.getOutputStream(), socket::shutdownOutput, socket::close,
       clock, config, log, onEnd = { remove(this) },
-    ) { raw -> newSession(raw, loadIdentity(), pins, this, sink, clock, config, this) }
+    ) { raw -> newSession(raw, loadIdentity(), pins, this, this, clock, config, this) }
 
     override fun ready() {
       val over = lock.withLock {
@@ -209,11 +221,25 @@ internal class PhoneListener(
       events.ready()
     }
 
+    override fun closedWith(info: CloseInfo) {
+      say { "listener: closed ${info.reason}" }
+      events.closedWith(info)
+    }
+
     /**
      * Nothing for a session that is to close: it looks at the queue once more right after [ready], and a route offered on
-     * a connection that is gone would count as one the watch did not confirm.
+     * a connection that is gone would count as one the watch did not confirm. Asked again after the read, which can wait
+     * for the outbox and takes a whole file.
      */
-    override fun nextQueued(): RouteOffer? = if (lock.withLock { told }) null else routes.nextQueued()
+    override fun nextQueued(): RouteOffer? = if (isTold()) null else routes.nextQueued().takeUnless { isTold() }
+
+    /** The watch keeps a walk whose store throws, and sends it again. */
+    override fun store(offer: ActivityOffer): SaveResult {
+      if (isTold()) throw IOException("the session is over")
+      return sink.store(offer)
+    }
+
+    private fun isTold() = lock.withLock { told }
   }
 
   private inline fun guarded(call: () -> Unit) {
@@ -224,9 +250,11 @@ internal class PhoneListener(
     }
   }
 
-  private fun note(t: Throwable) {
+  private fun note(t: Throwable) = say { "listener: ${t.javaClass.simpleName}" }
+
+  private inline fun say(line: () -> String) {
     try {
-      log("listener: ${t.javaClass.simpleName}")
+      log(line())
     } catch (e: Throwable) {
       // what comes after a line matters more than the line
     }

@@ -584,7 +584,8 @@ class PhonePairingTest {
     phone.onClear = { throw IOException("cannot delete the pin") }
     assertTrue(runCatching { phone.state.unpair() }.exceptionOrNull() is IOException)
     assertEquals(PairFailureKind.CANCELLED, call.outcome())
-    assertOldPinStays()
+    assertArrayEquals(oldPin, phone.pins.get())
+    assertEquals("the page hears what is stored", listOf(true), phone.events.toList())
   }
 
   // The status the page hears.

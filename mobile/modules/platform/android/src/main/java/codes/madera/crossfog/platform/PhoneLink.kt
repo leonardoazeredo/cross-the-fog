@@ -14,6 +14,10 @@ import java.io.File
  * [emit] carries a named event to the page; an event holds only ids, a revision or the two link-status flags,
  * never a scanned code, a key or a pin. `routeSetAside` says a route will not be offered to the watch until the
  * page queues it again: it was moved aside, or could not be and stays in the outbox.
+ *
+ * Who listens for the watch hears two things apart, each on the thread that caused it: [onPairing], the pairing may have
+ * changed, before each announcement of the status and whatever becomes of that; and [onUnpair], an unpair was asked for,
+ * once the clear has worked or failed. Both must return at once and not throw.
  */
 internal class PhoneLink(
   staging: StagingStore,
@@ -22,6 +26,8 @@ internal class PhoneLink(
   syncDir: (File) -> Unit,
   identity: LinkIdentity,
   log: (String) -> Unit,
+  onPairing: () -> Unit = {},
+  onUnpair: () -> Unit = {},
   emit: (name: String, payload: Map<String, Any?>) -> Unit,
 ) {
   private val ledger = ItemLedger(FileLedgerStore(linkDir, syncDir), ItemKind.ROUTE)
@@ -35,6 +41,8 @@ internal class PhoneLink(
     identity.isPresent,
     onChange = { status -> emit("linkStatus", mapOf("paired" to status.paired, "reachable" to status.reachable)) },
     clearPin = pairing::unpair,
+    onUnpair = onUnpair,
+    onPairing = onPairing,
   )
 
   val routes = OutboxRoutes(outbox, ledger, SetAsideCounts(linkDir, syncDir), log) { id, revision ->
