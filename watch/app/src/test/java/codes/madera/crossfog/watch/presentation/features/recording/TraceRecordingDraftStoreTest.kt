@@ -81,22 +81,16 @@ class TraceRecordingDraftStoreTest {
     @Test
     fun aMoveThatFailsKeepsTheOldDraftAndTheNextSaveWorks() =
         runTest {
-            store().keep(1.0)
-            val old = current.readText()
-            var atTheMove: String? = null
-            val failing =
-                store(rename = { _, _ ->
-                    atTheMove = current.takeIf(File::exists)?.readText()
-                    false
-                })
-            val stats = saveStep("event=draft_failure reason=point_batch", { logs += it }) { failing.keep(2.0) }
+            val store = store()
+            // An empty folder stands in for the old draft: a delete removes it, a file cannot be moved over it.
+            current.mkdir()
+            val stats = saveStep("event=draft_failure reason=point_batch", { logs += it }) { store.keep(2.0) }
             assertNull(stats)
-            // Still there when the move was tried: nothing had deleted it to make room.
-            assertEquals(old, atTheMove)
-            assertEquals(old, current.readText())
+            assertTrue(current.isDirectory)
             assertEquals(listOf("event=draft_failure reason=point_batch error=IOException"), logs)
 
-            store().keep(3.0)
+            current.delete()
+            store.keep(3.0)
             assertEquals(3.0, store().load()!!.distanceMeters, 0.0)
             assertEquals(listOf("current.json"), files())
         }
@@ -235,8 +229,7 @@ class TraceRecordingDraftStoreTest {
     fun aDraftThatCannotBeSetAsideIsNeitherWrittenOverNorDeleted() =
         runTest {
             current.writeText(CUT)
-            // Only the setting aside is refused: the save's own move would work, and must not be reached.
-            val store = store(rename = { from, to -> from.name != "current.json" && from.renameTo(to) })
+            val store = store(rename = { _, _ -> false })
             assertNull(store.load())
             assertTrue(runCatching { store.keep(1.0) }.exceptionOrNull() is IOException)
             store.clear("user_discard")

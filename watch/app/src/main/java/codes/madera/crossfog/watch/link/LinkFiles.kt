@@ -21,7 +21,6 @@ internal fun writeFileAtomically(
     name: String,
     bytes: ByteArray,
     syncDir: (File) -> Unit,
-    rename: (File, File) -> Boolean = File::renameTo,
     onRenamed: () -> Unit = {},
 ) {
     if (!dir.isDirectory) {
@@ -33,7 +32,7 @@ internal fun writeFileAtomically(
         out.write(bytes)
         out.fd.sync()
     }
-    if (!rename(tmp, File(dir, name))) throw IOException("cannot rename the link file")
+    if (!tmp.renameTo(File(dir, name))) throw IOException("cannot rename the link file")
     onRenamed()
     syncDir(dir)
 }

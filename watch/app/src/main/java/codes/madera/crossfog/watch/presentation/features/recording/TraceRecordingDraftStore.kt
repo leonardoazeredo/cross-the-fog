@@ -178,7 +178,7 @@ class TraceRecordingDraftStore internal constructor(
                     },
                 )
         val jsonBytes = json.toString().toByteArray(Charsets.UTF_8)
-        writeFileAtomically(draftDir, DRAFT_NAME, jsonBytes, syncDir, rename)
+        writeFileAtomically(draftDir, DRAFT_NAME, jsonBytes, syncDir)
         deleteLegacyGpxArtifacts()
         return TraceRecordingDraftPersistStats(
             jsonBytesWritten = jsonBytes.size,

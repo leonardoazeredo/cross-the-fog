@@ -42,6 +42,7 @@ class RecordingSaveStepsTest {
         findPath: () -> String = { PATH },
         readBack: () -> String = { "points=2" },
         showOnMap: suspend () -> Unit = {},
+        clearDraft: () -> Unit = {},
     ): Boolean =
         writeRecordingThenFollow(
             write = { write().also { done += "write" } },
@@ -62,6 +63,7 @@ class RecordingSaveStepsTest {
             clearDraft = {
                 // Suspends like the real one, which a cancelled save would otherwise never get through.
                 yield()
+                clearDraft()
                 done += "cleared"
             },
             readBack = { path ->
@@ -108,6 +110,14 @@ class RecordingSaveStepsTest {
             assertFalse(save(queue = { false }))
             assertEquals(listOf("write", "queue", "timing", "cleared", "path", "check", "map"), done)
             assertEquals(listOf("event=saved_gpx_verified points=2"), logs)
+        }
+
+    @Test
+    fun aThrowFromTheDraftClearLeavesTheWalkSavedAndQueued() =
+        runTest {
+            assertTrue(save(clearDraft = { throw Boom() }))
+            assertEquals(listOf("write", "queue", "timing", "path", "check", "map"), done)
+            assertEquals(listOf("event=draft_clear_failure error=Boom", "event=saved_gpx_verified points=2"), logs)
         }
 
     @Test
