@@ -16,8 +16,8 @@ import java.io.File
  * page queues it again: it was moved aside, or could not be and stays in the outbox.
  *
  * Who listens for the watch hears two things apart, each on the thread that caused it: [onPairing], the pairing may have
- * changed, with every status that is announced; and [onUnpair], an unpair was asked for, once the clear has worked or
- * failed. Both must return at once and not throw.
+ * changed, before each announcement of the status and whatever becomes of that; and [onUnpair], an unpair was asked for,
+ * once the clear has worked or failed. Both must return at once and not throw.
  */
 internal class PhoneLink(
   staging: StagingStore,
@@ -39,12 +39,10 @@ internal class PhoneLink(
   val state = LinkState(
     pins,
     identity.isPresent,
-    onChange = { status ->
-      onPairing()
-      emit("linkStatus", mapOf("paired" to status.paired, "reachable" to status.reachable))
-    },
+    onChange = { status -> emit("linkStatus", mapOf("paired" to status.paired, "reachable" to status.reachable)) },
     clearPin = pairing::unpair,
     onUnpair = onUnpair,
+    onPairing = onPairing,
   )
 
   val routes = OutboxRoutes(outbox, ledger, SetAsideCounts(linkDir, syncDir), log) { id, revision ->

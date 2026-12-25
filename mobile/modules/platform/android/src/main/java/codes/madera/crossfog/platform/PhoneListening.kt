@@ -3,6 +3,7 @@ package codes.madera.crossfog.platform
 import codes.madera.crossfog.link.Clock
 import codes.madera.crossfog.link.Identity
 import codes.madera.crossfog.link.PhoneService
+import java.io.IOException
 import java.net.BindException
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -30,15 +31,21 @@ internal typealias Announce = (address: Inet4Address, port: Int, onFailed: () ->
  *   started with.
  * - **Each start** has a server socket and a [PhoneListener] of its own, and begins when the old one's `stop` has
  *   returned, so two never accept at once. The old one's sessions may still be ending beside it.
- * - **A look that throws proves nothing:** the listener that runs goes on, and none is started. That, and a start that
- *   fails, is tried again after [RETRY_MS] while the app is in front, or at the next call from outside.
+ * - **A look that throws proves nothing:** the listener that runs goes on, and none is started. Only a pin that was read
+ *   before the throw, and is another one, ends it.
+ * - **What fails is tried again** after [RETRY_MS] while the app is in front, or with the next note: such a look,
+ *   a start, and a listener that stopped accepting by itself, which is ended with its sessions first. Not so a failed
+ *   announcement: that is only logged.
  *
  * [cameToFront], [left], [addressIs], [pairingMayHaveChanged], [unpairAsked] and [wake] may be called from any thread,
- * the main one too. They wait for nothing and never throw: but for [wake], which goes to the listener, each only leaves a
- * note. All else is done by one daemon thread, the worker, which may block: in the Keystore, on the disk, in the close of
- * a server socket. A stop comes after the step it is in, so a Keystore that hangs holds that up too. The worker starts as
+ * the main one too. They wait for nothing and never throw. [wake] goes to the listener; each of the others only leaves a
+ * note, and none when it brings no news, so when the app was in front already or the address is the same.
+ *
+ * All else is done by one daemon thread, the worker, which may block: in the Keystore, on the disk, in the close of a
+ * server socket. A stop comes after the step it is in, so a Keystore that hangs holds that up too. The worker starts as
  * the app comes to the front and ends once the app has left and nothing listens, so a stop never has to start a thread.
- * One that cannot start is tried again at the next call while in front.
+ * One that cannot start is tried again with the next note while in front and not after [RETRY_MS]: no thread is there to
+ * wait for that.
  *
  * Lock order: [lock] comes last. It guards the notes and is held to leave, wait for or take them, never across a call into
  * a part, a store, a socket or [log], since each of them can block or come back here.
@@ -68,10 +75,13 @@ internal class PhoneListening(
 
   private class Running(val server: ServerSocket, val listener: PhoneListener, val pin: ByteArray) {
     var announcement: AutoCloseable? = null
+
+    /** A note like the others, and under the lock like them. */
+    var acceptEnded = false
   }
 
   /** What the notes come to when the worker takes them. */
-  private class Now(val inFront: Boolean, val mayRunOn: Boolean, val address: Inet4Address?)
+  private class Now(val inFront: Boolean, val mayRunOn: Boolean, val acceptEnded: Boolean, val address: Inet4Address?)
 
   /** With [changed], visible so that a test can see who holds it, and wake the worker when it has moved the clock. */
   internal val lock = ReentrantLock()
@@ -89,6 +99,9 @@ internal class PhoneListening(
 
   /** Written by the worker, under the lock, and read there or by the worker. */
   private var running: Running? = null
+
+  /** Visible so that a test can see where it listens. */
+  internal val server get() = lock.withLock { running }?.server
 
   // Only the worker uses these, and one is over before the next one starts.
   private var failed = false
@@ -132,6 +145,14 @@ internal class PhoneListening(
   /** A route was queued: a session that is open takes it. Without one the next session finds it. */
   fun wake() {
     lock.withLock { running }?.listener?.wake()
+  }
+
+  /** On the accept thread. After a stop it is no news: by then another listener runs, or none. */
+  private fun acceptEnded(server: ServerSocket) {
+    leaveNote {
+      val ended = running?.takeIf { it.server === server } ?: return
+      ended.acceptEnded = true
+    }
   }
 
   private inline fun leaveNote(note: () -> Unit) {
@@ -181,7 +202,7 @@ internal class PhoneListening(
       if (left != null && left <= 0) break
       await(left)
     }
-    Now(inFront, !endAsked && mayRunOn(), address).also {
+    Now(inFront, !endAsked && mayRunOn(), running?.acceptEnded == true, address).also {
       news = false
       endAsked = false
     }
@@ -201,18 +222,24 @@ internal class PhoneListening(
   private fun act(now: Now) {
     failed = false
     // First, since all that follows can block or throw.
-    if (!now.mayRunOn) stop()
+    if (!now.mayRunOn || now.acceptEnded) stop()
     if (!now.inFront) {
       if (running == null) isOff(Off.LEFT)
       return
     }
+    // What closed its server socket may do so again at once, so this waits like a start that failed.
+    if (now.mayRunOn && now.acceptEnded) throw IOException("nothing accepts any more")
     val link = link()
     val pin = when (val look = link.state.look()) {
       is PairedLook.Paired -> look.pin
       PairedLook.NotPaired -> null
-      is PairedLook.CannotTell -> throw look.why
+      is PairedLook.CannotTell -> {
+        // The old watch's session must not wait for a Keystore that answers.
+        look.pin?.let(::endUnlessFor)
+        throw look.why
+      }
     }
-    if (running?.pin?.contentEquals(pin) == false) stop()
+    endUnlessFor(pin)
     if (running != null) return
     if (pin == null) return isOff(Off.NOT_PAIRED)
     val address = now.address ?: return isOff(Off.NO_WIFI)
@@ -221,11 +248,16 @@ internal class PhoneListening(
     start(link, address, pin)
   }
 
+  private fun endUnlessFor(pin: ByteArray?) {
+    if (running?.pin?.contentEquals(pin) == false) stop()
+  }
+
   private fun start(link: PhoneLink, address: Inet4Address, pin: ByteArray) {
     val server = open(address)
     val started = try {
       val listener = PhoneListener(
         server, loadIdentity, link.pins, link.routes, link.sink, link.events, log, onEnd = {}, clock = clock,
+        onAcceptEnd = { acceptEnded(server) },
       )
       Running(server, listener, pin).also {
         lock.withLock { running = it }
@@ -242,7 +274,7 @@ internal class PhoneListening(
     try {
       started.announcement = announce(address, server.localPort) { say { NOT_ANNOUNCED } }
     } catch (t: Throwable) {
-      // A watch that knows the address still finds the phone.
+      // A watch that has stored the address still finds the phone, though only on the fixed port.
       say { "listening: ${t.javaClass.simpleName}" }
       say { NOT_ANNOUNCED }
     }

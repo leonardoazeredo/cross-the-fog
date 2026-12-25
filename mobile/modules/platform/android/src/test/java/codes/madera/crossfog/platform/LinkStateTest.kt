@@ -5,6 +5,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -93,6 +94,75 @@ class LinkStateTest {
     assertEquals(listOf("clear", "unpair", "not paired"), toldByAFailedUnpair(removes = true))
   }
 
+  private fun cannotBeRead() = object : PinStore by Pins() {
+    override fun get() = throw java.io.IOException("gone")
+  }
+
+  /** The page has the last word it was told, and "not paired" would be wrong with the pin still there. */
+  @Test
+  fun aStatusThatCannotBeReadIsNotSaid() {
+    val seen = mutableListOf<Boolean>()
+    val busy = { throw java.security.KeyStoreException("busy") }
+    val pins = Pins(hash)
+    val failed = LinkState(pins, busy, { seen += it.paired }, clearPin = { throw java.io.IOException("cannot delete the pin") })
+    assertThrows(java.io.IOException::class.java) { failed.unpair() }
+    assertNull(failed.announce())
+    assertNull(LinkState(cannotBeRead(), onChange = { seen += it.paired }).announce())
+    assertTrue(seen.isEmpty())
+    assertTrue(pins.pin != null)
+  }
+
+  /** The second look finds nothing to correct, so the first word stays the last. */
+  @Test
+  fun aStatusThatCannotBeReadAgainStaysAsItWasSaid() {
+    val seen = mutableListOf<Boolean>()
+    var isBusy = false
+    val state = LinkState(
+      Pins(hash),
+      identityPresent = { if (isBusy) throw java.security.KeyStoreException("busy") else true },
+      onChange = {
+        seen += it.paired
+        isBusy = true
+      },
+    )
+    assertEquals(true, state.announce()?.paired)
+    assertEquals(listOf(true), seen)
+  }
+
+  /** With the key gone the pin is a pairing in name only, whatever becomes of the clear. */
+  @Test
+  fun aStalePinThatCannotBeClearedIsNotPaired() {
+    val seen = mutableListOf<Boolean>()
+    val pins = object : PinStore by Pins(hash) {
+      override fun clearIfStale(keyIsGone: () -> Boolean): Boolean {
+        if (keyIsGone()) throw java.io.IOException("cannot delete the pin")
+        return false
+      }
+    }
+    LinkState(pins, identityPresent = { false }, onChange = { seen += it.paired }).announce()
+    assertEquals(listOf(false), seen)
+    // The key was gone once and then could not be asked for: that is no answer.
+    var asks = 0
+    val unsure = { if (asks++ == 0) false else throw java.security.KeyStoreException("busy") }
+    assertNull(LinkState(pins, unsure, { seen += it.paired }).announce())
+    assertEquals(listOf(false), seen)
+  }
+
+  /** The pin is stored by then, and with the note lost nothing would listen for its watch. */
+  @Test
+  fun aPairingIsToldWhateverBecomesOfItsAnnouncement() {
+    var told = 0
+    val broken = LinkState(Pins(hash), { throw OutOfMemoryError("no memory") }, onPairing = { told++ })
+    assertThrows(OutOfMemoryError::class.java) { broken.announce() }
+    assertEquals(1, told)
+    val unread = LinkState(cannotBeRead(), onPairing = { told++ })
+    unread.announce()
+    assertEquals(2, told)
+    val deaf = LinkState(Pins(hash), onChange = { throw IllegalStateException("torn down") }, onPairing = { told++ })
+    assertThrows(IllegalStateException::class.java) { deaf.announce() }
+    assertEquals(3, told)
+  }
+
   @Test
   fun anUnpairIsToldOnceThePinIsGone() {
     val pins = Pins(hash)
@@ -131,12 +201,14 @@ class LinkStateTest {
   @Test
   fun aLookAtAPinOrAKeyThatThrowsCannotTellAndClearsNothing() {
     val pins = Pins(hash)
-    val broken = object : PinStore by Pins() {
-      override fun get() = throw java.io.IOException("gone")
+    val unread = LinkState(cannotBeRead()).look() as PairedLook.CannotTell
+    assertTrue(unread.why is java.io.IOException)
+    assertNull(unread.pin)
+    for (why in listOf(java.security.KeyStoreException("busy"), OutOfMemoryError("no memory"))) {
+      val busy = LinkState(pins, identityPresent = { throw why }).look() as PairedLook.CannotTell
+      assertSame(why, busy.why)
+      assertArrayEquals("the pin was read by then", hash, busy.pin)
     }
-    val busy = LinkState(pins, identityPresent = { throw java.security.KeyStoreException("busy") })
-    assertTrue((LinkState(broken).look() as PairedLook.CannotTell).why is java.io.IOException)
-    assertTrue((busy.look() as PairedLook.CannotTell).why is java.security.KeyStoreException)
     assertTrue(pins.pin != null)
   }
 

@@ -1,6 +1,8 @@
 package codes.madera.crossfog.platform
 
+import codes.madera.crossfog.link.ActivityOffer
 import codes.madera.crossfog.link.Clock
+import codes.madera.crossfog.link.PhoneService
 import codes.madera.crossfog.link.spkiHash
 import java.io.File
 import java.io.IOException
@@ -18,6 +20,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+
+private const val WALK = "0b6b7a6e-4a53-4d6e-9a53-1f3f1d3a0003"
 
 /** The listening socket as the app opens it, and [PhoneListening] with the parts it has in the app. */
 class OpenServerSocketTest {
@@ -86,6 +90,8 @@ class OpenServerSocketTest {
   @Test
   fun withTheAppsOwnPartsItListensAndStops() {
     val ports = CopyOnWriteArrayList<Int>()
+    val stores = WatchStores()
+    stores.walks += ActivityOffer(WALK, null, "1", "<gpx/>")
     val logged = CopyOnWriteArrayList<String>()
     val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
     val link = PhoneLink(
@@ -102,11 +108,22 @@ class OpenServerSocketTest {
     val listening = PhoneListening({ link }, { PairingKeys.phone }, { _, port, _ -> ports += port; AutoCloseable {} }, clock, logged::add)
     listening.addressIs(LOOPBACK as Inet4Address)
     listening.cameToFront()
-    eventually("the announcement") { ports.size == 1 }
-    WatchEnd(connect(ports.single())).use { it.hangUp() }
-    val worker = Thread.getAllStackTraces().keys.single { it.name == "link-listening" }
+    val worker = try {
+      eventually("the announcement") { ports.size == 1 }
+      assertEquals("the address it was given and no other", LOOPBACK, listening.server!!.inetAddress)
+      // Another program on this machine may have the port.
+      assertTrue("the port both apps know", ports.single() == PhoneService.PORT || "listening: port taken" in logged)
+      WatchEnd(connect(ports.single()), stores).use {
+        eventually("the confirmed walk") { stores.walks.isEmpty() }
+        it.hangUp()
+      }
+      assertTrue("the walk is stored", File(tmp.root, "staging/$WALK.bin").exists())
+      Thread.getAllStackTraces().keys.single { it.name == "link-listening" }
+    } finally {
+      // Also when the test has failed: the next one would find this listener's threads.
+      listening.left()
+    }
     assertTrue("it would keep the process alive", worker.isDaemon)
-    listening.left()
     // The connects free a close that the macOS kernel holds up, as LoopbackServer does.
     eventually("the end of the worker") { runCatching { connect(ports.single()).close() }.let { !worker.isAlive } }
     assertEquals("listening: off, left", logged.last { it.startsWith("listening: ") })

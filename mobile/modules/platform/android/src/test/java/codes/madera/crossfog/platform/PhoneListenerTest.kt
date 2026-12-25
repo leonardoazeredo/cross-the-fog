@@ -502,16 +502,38 @@ class PhoneListenerTest {
     assertEquals(emptyList<Any>(), phone.emitted.toList())
   }
 
+  /** The first session is told to close by a second watch's, and a walk may be in its hands then too. */
+  @Test
+  fun aWalkInTheHandsOfASessionThatIsReplacedIsNotStoredAndTheWatchKeepsIt() {
+    phone.start()
+    val (there, go) = held.holdNext("the store") { phone.beforeStore = it }
+    stores.walks += walk(WALK)
+    watch()
+    there.within("the walk at the phone")
+    watch(WatchStores())
+    eventually("two ready sessions") { phone.readySessions == 2 }
+    go.countDown()
+    assertEquals(CloseReason.STORE_FAILED, phone.session(0).reason())
+    assertEquals("the walk still waits on the watch", listOf(WALK), stores.walks.map { it.activityId })
+    assertEquals(emptyList<String>(), phone.staged())
+    assertEquals(emptyList<Any>(), phone.emitted.toList())
+  }
+
   /** Stops the listener where [at] holds a session whose hello and walk have arrived with the end of the handshake. */
   private fun stopBeforeReady(at: (() -> Unit) -> Unit) {
     phone.start()
     phone.queue(ROUTE_A)
+    phone.losesWrites = true
+    val stores = CountDownLatch(1)
+    phone.beforeStore = stores::countDown
     val (there, go) = held.holdNext("the stop", at)
     HastyWatch(phone.connect(), listOf(walk(WALK))).also(opened::add).send()
     there.within("the session's step")
     phone.listener.stop()
     go.countDown()
     phone.awaitEnd()
+    assertEquals("the session never came to the walk", 0L, stores.count)
+    assertEquals(CloseReason.STORE_FAILED, phone.session(0).reason())
     assertEquals("nothing was offered on it", null, phone.session(0).info!!.inFlight)
     assertTrue(phone.isQueued(ROUTE_A))
     assertEquals(emptyList<String>(), phone.staged())
@@ -522,12 +544,8 @@ class PhoneListenerTest {
   @Test
   fun aStopRightAfterTheHandshakesLookAtThePinStoresNoWalkAndOffersNoRoute() = stopBeforeReady { phone.afterPin = it }
 
-  /** By then the phone's hello is out, so that the session gets ready is certain. */
   @Test
-  fun aStopRightBeforeReadyStoresNoWalkAndOffersNoRoute() {
-    stopBeforeReady { phone.beforeReady = it }
-    phone.session(0).ready.within("the ready of a session that was told to close")
-  }
+  fun aStopRightBeforeReadyStoresNoWalkAndOffersNoRoute() = stopBeforeReady { phone.beforeReady = it }
 
   /** That the hasty watch's walk does arrive: without a stop it is stored. */
   @Test

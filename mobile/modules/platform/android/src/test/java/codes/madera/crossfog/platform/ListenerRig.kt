@@ -34,6 +34,9 @@ import codes.madera.crossfog.link.spkiHash
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FilterInputStream
+import java.io.FilterOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -126,12 +129,16 @@ internal class ListenerEnd(
   private val underLock = CopyOnWriteArrayList<String>()
   private val ends = CopyOnWriteArrayList<Boolean>()
 
+  /** Whether the end had come by then. */
+  private val acceptEnds = CopyOnWriteArrayList<Boolean>()
+
   @Volatile var onAccept: () -> Unit = {}
   @Volatile var onLoad: () -> Unit = {}
   @Volatile var onStreams: () -> Unit = {}
   @Volatile var onStart: () -> Unit = {}
   @Volatile var onLog: () -> Unit = {}
   @Volatile var onEnd: () -> Unit = {}
+  @Volatile var onAcceptEnd: () -> Unit = {}
 
   /** On the session's thread, before the listener hears that the session is ready. */
   @Volatile var beforeReady: () -> Unit = {}
@@ -151,6 +158,12 @@ internal class ListenerEnd(
   /** Inside the event the listener passes on. */
   @Volatile var onReady: () -> Unit = {}
   @Volatile var onRefused: () -> Unit = {}
+
+  /**
+   * A write on a socket that is closed is lost without a word. A stop closes a stranger's socket, and a write that fails
+   * on it ends the session at some moment; so it goes on to all that had arrived.
+   */
+  @Volatile var losesWrites = false
   @Volatile var acceptCalls = 0
 
   /** Whether the last look at the queue found it empty. */
@@ -158,6 +171,16 @@ internal class ListenerEnd(
 
   inner class HookedSocket : LoopbackSocket() {
     override fun getInputStream() = notUnderLock("streams").let { onStreams() }.let { super.getInputStream() }
+
+    override fun getOutputStream(): OutputStream = object : FilterOutputStream(super.getOutputStream()) {
+      override fun write(b: ByteArray, off: Int, len: Int) {
+        try {
+          out.write(b, off, len)
+        } catch (e: IOException) {
+          if (!losesWrites) throw e
+        }
+      }
+    }
 
     override fun shutdownOutput() {
       notUnderLock("shutdownOutput")
@@ -287,6 +310,11 @@ internal class ListenerEnd(
       onStart()
       it.start()
     },
+    onAcceptEnd = {
+      notUnderLock("onAcceptEnd")
+      acceptEnds += ends.isNotEmpty()
+      onAcceptEnd()
+    },
   )
 
   private fun notUnderLock(what: String) {
@@ -331,6 +359,7 @@ internal class ListenerEnd(
     awaitEnd()
     PhoneEnd.noLinkThreads()
     assertEquals("end signals", 1, ends.size)
+    assertEquals("one signal of the last accept, before the end's", listOf(false), acceptEnds.toList())
     assertTrue("the server socket is open", server.isClosed)
     assertEquals("open sockets", 0, accepted.count { !it.isClosed })
     assertEquals("called under the lock", emptyList<String>(), underLock.toList())

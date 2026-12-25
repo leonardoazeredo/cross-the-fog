@@ -172,6 +172,16 @@ class PhoneListeningTest {
     assertEquals(2, phone.servers.size)
   }
 
+  @Test
+  fun aSecondCallThatTheAppHasLeftDoesNotMoveTheSecond() {
+    phone.listen()
+    listening.left()
+    phone.advance(SECOND - 1)
+    listening.left()
+    phone.advance(1)
+    assertSaid("on", "off, left")
+  }
+
   /** The listener that runs may go on for that second, but none starts. */
   @Test
   fun aChangeInTheSecondAfterTheAppHasLeftEndsTheListenerAndStartsNone() {
@@ -388,6 +398,35 @@ class PhoneListeningTest {
     phone.servedWatch(WALK_B)
   }
 
+  /** The old watch's session has the pin of its handshake, and would go on for as long as the key cannot be looked at. */
+  @Test
+  fun anotherWatchsPairingEndsTheOldOnesSessionAlsoWhileTheKeyCannotBeLookedAt() {
+    phone.listen()
+    val old = phone.servedWatch(WALK)
+    phone.onKeyLook = { throw KeyStoreException("busy") }
+    phone.pair(PairingKeys.other)
+    assertSaid("on", "KeyStoreException")
+    assertEquals(0, phone.open().size)
+    assertEquals(CloseReason.PEER_CLOSED, old.reason())
+    phone.onKeyLook = {}
+    phone.advance(TEN_SECONDS)
+    assertSaid("on", "KeyStoreException", "on")
+    phone.servedWatch(WALK_B, identity = PairingKeys.other)
+  }
+
+  /** The look at the key is the announcement's own here, and it goes wrong with the pin already stored. */
+  @Test
+  fun aPairingWhoseAnnouncementThrowsIsListenedForAtOnce() {
+    listening.addressIs(HOME)
+    listening.cameToFront()
+    assertSaid("off, not paired")
+    val here = Thread.currentThread()
+    phone.onKeyLook = { if (Thread.currentThread() === here) throw OutOfMemoryError("no memory") }
+    assertThrows(OutOfMemoryError::class.java) { phone.pair() }
+    assertSaid("off, not paired", "on")
+    phone.servedWatch(WALK)
+  }
+
   @Test
   fun anUnpairWhoseClearFailsEndsTheSessionsAndThenItListensAgain() {
     assumeFalse("root writes to any folder", System.getProperty("user.name") == "root")
@@ -496,6 +535,116 @@ class PhoneListeningTest {
     }
   }
 
+  /** There is no listener then whose stop would close the server socket. */
+  @Test
+  fun aListenerThatCannotBeMadeLeavesNoServerSocketOpen() = assertTriedAgain("OutOfMemoryError") {
+    onOpen = {
+      onNewThread = {
+        onNewThread = {}
+        throw OutOfMemoryError("no memory for a thread")
+      }
+    }
+    ({ onOpen = {} })
+  }
+
+  /** What has to end it does not hang on a look that works. */
+  @Test
+  fun whatEndsTheListenerEndsItAtOnceAlsoWhenTheLookThenThrows() {
+    val ends = mapOf<String, ListeningEnd.(breakTheLook: () -> Unit) -> Unit>(
+      "an unpair" to { breakTheLook ->
+        breakTheLook()
+        link.state.unpair()
+      },
+      "another address" to { breakTheLook ->
+        breakTheLook()
+        listening.addressIs(WORK)
+      },
+      "a time away that was too long" to { breakTheLook ->
+        // The look that is held has got past what breaks, so it is the next one that throws.
+        val go = holdALook()
+        breakTheLook()
+        listening.left()
+        advance(SECOND)
+        listening.cameToFront()
+        go.countDown()
+      },
+    )
+    for ((what, end) in ends) ListeningEnd(tmp.newFolder()).use { phone ->
+      phone.listen()
+      val watch = phone.servedWatch(WALK)
+      phone.end { phone.onLink = { throw IllegalStateException("no link") } }
+      phone.settle()
+      assertEquals(what, 0, phone.open().size)
+      assertEquals(what, CloseReason.PEER_CLOSED, watch.reason())
+      assertEquals(what, "IllegalStateException", phone.said().last())
+      // The unpair has removed it. This leaves no note, so that only the second try can find it.
+      phone.link.pins.put(PairingKeys.watch.spkiHash())
+      phone.onLink = {}
+      phone.advance(TEN_SECONDS)
+      phone.settle()
+      assertEquals(what, "on", phone.said().last())
+      assertEquals(what, 2, phone.servers.size)
+    }
+  }
+
+  // A listener that stops accepting with nobody having stopped it.
+
+  @Test
+  fun aListenerWhoseServerSocketIsClosedByAnotherIsReplacedAfterTenSeconds() {
+    phone.listen()
+    val watch = phone.servedWatch(WALK)
+    phone.open().single().breakDown()
+    eventually("the news of it") { "listening: IOException" in phone.logged }
+    assertSaid("on", "IOException")
+    assertEquals(0, phone.open().size)
+    assertEquals(0, phone.announcements.count { it.isOut })
+    assertEquals(CloseReason.PEER_CLOSED, watch.reason())
+    phone.advance(TEN_SECONDS - 1)
+    assertSaid("on", "IOException")
+    phone.advance(1)
+    assertSaid("on", "IOException", "on")
+    phone.servedWatch(WALK_B)
+  }
+
+  /** Nothing has to wait then: what is listened on next is another socket for another reason. */
+  @Test
+  fun aListenerThatBrokeDownAndHadToEndAnywayIsReplacedAtOnce() {
+    phone.listen()
+    val go = phone.holdALook()
+    phone.open().single().breakDown()
+    eventually("the end of the accept thread") { Thread.getAllStackTraces().keys.none { it.name == "link-listener" } }
+    listening.addressIs(WORK)
+    go.countDown()
+    assertSaid("on", "on")
+    phone.servedWatch(WALK)
+  }
+
+  /** A stop does not wait for the accept thread, so that one can end with the next listener already there. */
+  @Test
+  fun theEndOfAnOldAcceptThreadIsNoNewsOfTheNextListener() {
+    phone.listen()
+    val (ending, go) = phone.holdNext("the last accept") { phone.onLastAccept = it }
+    listening.addressIs(WORK)
+    ending.within("the last accept")
+    phone.settle()
+    assertEquals(2, phone.servers.size)
+    go.countDown()
+    eventually("the end of the old accept thread") { Thread.getAllStackTraces().keys.count { it.name == "link-listener" } == 1 }
+    assertSaid("on", "on")
+    phone.servedWatch(WALK)
+    assertEquals(1, phone.open().size)
+  }
+
+  @Test
+  fun aListenerThatBreaksDownWithTheAppAwayIsNotReplaced() {
+    phone.listen()
+    listening.left()
+    phone.open().single().breakDown()
+    eventually("the end of the worker") { phone.workers.none { it.isAlive } }
+    assertSaid("on", "off, left")
+    assertEquals(0, phone.open().size)
+  }
+
   @Test
   fun aPinThatCannotBeReadIsTriedAgainAndIsNotReadAsUnpaired() {
     pinFile.mkdirs()
@@ -525,6 +674,21 @@ class PhoneListeningTest {
     phone.advance(TEN_SECONDS)
     assertSaid("on", "KeyStoreException", "off, not paired")
     phone.hasKey = true
+  }
+
+  /** A pin that was not read is not another one. */
+  @Test
+  fun aPinThatCannotBeReadLeavesTheListenerThatRunsAlone() {
+    phone.listen()
+    val stores = WatchStores()
+    phone.servedWatch(WALK, stores)
+    pinFile.delete()
+    pinFile.mkdirs()
+    listening.pairingMayHaveChanged()
+    phone.settle()
+    assertEquals(2, phone.said().size)
+    assertStillServed(stores)
+    pinFile.delete()
   }
 
   @Test
@@ -621,6 +785,14 @@ class PhoneListeningTest {
     assertEquals("the worker is still held", 1L, go.count)
     go.countDown()
     assertSaid("on", "on")
+  }
+
+  /** Their limits count in it: with another clock a test that moves this one would show nothing of them. */
+  @Test
+  fun theSessionsGoByTheClockOfTheListening() {
+    phone.listen()
+    phone.servedWatch(WALK)
+    assertTrue("${phone.askedTheClock}", "link-session" in phone.askedTheClock)
   }
 
   @Test

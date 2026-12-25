@@ -5,10 +5,12 @@ import codes.madera.crossfog.link.Clock
 import codes.madera.crossfog.link.Identity
 import codes.madera.crossfog.link.spkiHash
 import java.io.File
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import javax.crypto.spec.SecretKeySpec
@@ -57,16 +59,29 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
   @Volatile var onAnnounce: () -> Unit = {}
   @Volatile var onWithdraw: () -> Unit = {}
   @Volatile var onCloseServer: () -> Unit = {}
+
+  /** On the accept thread, as its last accept throws. */
+  @Volatile var onLastAccept: () -> Unit = {}
   @Volatile var onWorker: () -> Unit = {}
+
+  /** On the worker, inside the constructor of any thread it makes. A listener makes its own in its constructor. */
+  @Volatile var onNewThread: () -> Unit = {}
   @Volatile var onLog: () -> Unit = {}
 
   /** On the session's thread, once a walk is stored. */
   @Volatile var onEmit: () -> Unit = {}
 
+  /** The threads that have asked the hand clock. */
+  val askedTheClock: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
   private val clock = object : Clock {
     @Volatile var now = 1_000_000L
 
-    override fun nowMillis() = now
+    override fun nowMillis() = now.also { askedTheClock += Thread.currentThread().name }
+  }
+
+  private val newThread = object : InheritableThreadLocal<Unit>() {
+    override fun childValue(parentValue: Unit) = onNewThread()
   }
 
   inner class Server : LoopbackServer() {
@@ -76,7 +91,12 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
     override fun accept(): Socket {
       notUnderLock("accept")
       if (!isGone) othersMustBeGone(this, "accepts")
-      return super.accept()
+      try {
+        return super.accept()
+      } catch (e: IOException) {
+        onLastAccept()
+        throw e
+      }
     }
 
     override fun close() {
@@ -87,6 +107,9 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
       super.close()
       isGone = true
     }
+
+    /** As if something else had closed it: whoever listens on it has not. */
+    fun breakDown() = super.close()
   }
 
   inner class Announcement(val address: Inet4Address, val port: Int, val onFailed: () -> Unit) : AutoCloseable {
@@ -166,6 +189,7 @@ internal class ListeningEnd(private val dir: File) : AutoCloseable {
       onWorker()
       workers += thread(name = WORKER, isDaemon = true) {
         try {
+          newThread.set(Unit)
           body()
         } catch (t: Throwable) {
           faults += "out of the worker: ${t.javaClass.simpleName}"

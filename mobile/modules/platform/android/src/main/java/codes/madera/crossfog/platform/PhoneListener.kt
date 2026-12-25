@@ -45,10 +45,10 @@ internal typealias NewPhoneSession = (ByteStream, Identity, PinStore, PhoneRoute
  * connections' session threads, at times on two at once.
  *
  * Lock order: [lock] comes last. It is held to look at the connections and to decide, never across a call into a socket,
- * a driver, a store, an event, [log] or [onEnd], since each of them can block or come back here.
+ * a driver, a store, an event, [log], [onEnd] or [onAcceptEnd], since each of them can block or come back here.
  *
  * @param server closed by [stop]. If something else closes it, that is logged, no connection is
- *   taken any more and those there run on.
+ *   taken any more, which [onAcceptEnd] tells, and those there run on.
  * @param loadIdentity this phone's key, asked for again for each connection. It must never make one: the watch trusts the
  *   one it was paired with.
  * @param pins with [routes], [sink] and [events], those of the process's one [PhoneLink]. Whether the phone is paired is
@@ -56,6 +56,8 @@ internal typealias NewPhoneSession = (ByteStream, Identity, PinStore, PhoneRoute
  * @param log gets a role and the class of what was thrown, the reason a session closed for, or a fixed line of the
  *   driver's, nothing else.
  * @param onEnd called once, after [start], when nothing is accepted any more and no driver is left.
+ * @param onAcceptEnd called once, after [start], when nothing is accepted any more, on the accept thread. It comes after a
+ *   [stop] as well, and before [onEnd].
  */
 internal class PhoneListener(
   private val server: ServerSocket,
@@ -71,6 +73,7 @@ internal class PhoneListener(
   private val acceptPauseMs: Long = 1_000,
   private val newSession: NewPhoneSession = Sessions::normalPhone,
   private val startDriver: (SessionDriver) -> Unit = SessionDriver::start,
+  private val onAcceptEnd: () -> Unit = {},
 ) {
   /** Visible so that a test can see who holds it. */
   internal val lock = ReentrantLock()
@@ -125,6 +128,7 @@ internal class PhoneListener(
       }
       serve(socket)
     }
+    guarded(onAcceptEnd)
     val last = lock.withLock {
       accepting = false
       connections.isEmpty()
