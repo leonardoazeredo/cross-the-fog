@@ -11,5 +11,5 @@ export async function pickBackupFile(): Promise<SourceFile | null> {
   if (result.canceled) return null;
   const asset = result.assets[0];
   if (!asset) return null;
-  return { uri: asset.uri, name: asset.name };
+  return { uri: asset.uri, name: asset.name, ownCopy: true };
 }

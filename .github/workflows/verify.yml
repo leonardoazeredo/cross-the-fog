@@ -1,0 +1,78 @@
+name: Verify
+
+# No `branches` filter, so a pull request stacked on another one is checked too. Never pull_request_target:
+# that would run a fork's code with this repository's token and caches.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Saves and restores no cache.
+jobs:
+  verify:
+    name: pnpm verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Expo's CLI reports its use unless told not to.
+      EXPO_NO_TELEMETRY: "1"
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: mobile/package.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      # Sets JAVA_HOME. The watch build asks for further JDKs of its own, which Gradle finds or fetches.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm verify
+
+      # Gradle prints no totals, and a test task with nothing to run passes. Numbers only. Both Gradle builds
+      # write link's results to one folder: after a whole run they are the watch build's, and if the watch
+      # part never ran, the phone's.
+      - name: Gradle test counts
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          status=0
+          count() {
+            if ! compgen -G "$2/TEST-*.xml" > /dev/null; then
+              echo "$1: no result file"
+              status=1
+              return
+            fi
+            cat "$2"/TEST-*.xml | awk -v part="$1" '
+              /^<testsuite / {
+                split("tests failures errors skipped", keys, " ")
+                for (i in keys) if (match($0, " " keys[i] "=\"[0-9]+\""))
+                  sum[keys[i]] += substr($0, RSTART + length(keys[i]) + 3, RLENGTH - length(keys[i]) - 4)
+              }
+              END { printf "%s: %d tests, %d failures, %d errors, %d skipped\n", part, sum["tests"], sum["failures"], sum["errors"], sum["skipped"] }
+            '
+          }
+          count platform mobile/modules/platform/android/build/test-results/testDebugUnitTest
+          count link link/build/test-results/test
+          count watch watch/app/build/test-results/testDebugUnitTest
+          exit "$status"

@@ -24,6 +24,8 @@ function runScript(dir: string) {
   });
 }
 
+const ok = (name: string) => `console.log(${JSON.stringify(`${name} ok`)});`;
+
 function folder(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "bench-test-"));
   for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
@@ -53,10 +55,9 @@ describe("the bench test runner", () => {
 
   it("runs each test from the repo root, in its own process", () => {
     const dir = folder({
-      "a.test.js": `process.exit(process.cwd() === ${JSON.stringify(realpathSync(REPO))} ? 0 : 1)`,
-      "b.test.js":
-        "globalThis.shared = 1; process.exit(typeof globalThis.shared === 'number' ? 0 : 1)",
-      "c.test.js": "process.exit(typeof globalThis.shared === 'undefined' ? 0 : 1)",
+      "a.test.js": `${ok("a.test.js")} process.exit(process.cwd() === ${JSON.stringify(realpathSync(REPO))} ? 0 : 1)`,
+      "b.test.js": `${ok("b.test.js")} globalThis.shared = 1; process.exit(typeof globalThis.shared === 'number' ? 0 : 1)`,
+      "c.test.js": `${ok("c.test.js")} process.exit(typeof globalThis.shared === 'undefined' ? 0 : 1)`,
     });
     try {
       expect(runScript(dir).status).toBe(0);
@@ -65,8 +66,8 @@ describe("the bench test runner", () => {
     }
   });
 
-  it("passes when every test exits 0", () => {
-    const dir = folder({ "a.test.js": "", "b.test.js": "console.log('fine')" });
+  it("passes when every test exits 0 with its ok line last", () => {
+    const dir = folder({ "a.test.js": ok("a.test.js"), "b.test.js": ok("b.test.js") });
     try {
       const out = runScript(dir);
       expect(out.status).toBe(0);
@@ -79,8 +80,8 @@ describe("the bench test runner", () => {
   it("stops at the first failing test, names it and shows its output", () => {
     const marker = join(tmpdir(), `bench-test-ran-${process.pid}`);
     const dir = folder({
-      "a.test.js": "",
-      "b.test.js": "console.log('on stdout'); console.error('the reason'); process.exit(3)",
+      "a.test.js": ok("a.test.js"),
+      "b.test.js": `console.log('on stdout'); console.error('the reason'); ${ok("b.test.js")} process.exit(3)`,
       "c.test.js": `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`,
     });
     try {
@@ -93,6 +94,60 @@ describe("the bench test runner", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(marker, { force: true });
+    }
+  });
+
+  it("accepts each form of the ok line the bench tests use", () => {
+    const dir = folder({
+      "a.test.js": ok("a.test.js"),
+      "b.test.js": ok("b"),
+      "c.test.js": ok("c:"),
+      "d.test.js": ok("d.test.js:"),
+      "e.test.js": "console.log('e.test.js ok (skipped: no cache (yet))')",
+      "f.test.js": `console.log('a line before'); ${ok("f")} console.log(); console.error('a warning')`,
+    });
+    try {
+      const out = runScript(dir);
+      expect(out.status).toBe(0);
+      expect(out.stdout).toContain("6 tests passed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops at a test whose promise never settles, though Node exits 0", () => {
+    const marker = join(tmpdir(), `bench-test-unfinished-${process.pid}`);
+    const dir = folder({
+      "a.test.js": `console.log('got this far'); (async () => { await new Promise(() => {}); ${ok("a.test.js")} })()`,
+      "b.test.js": `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`,
+    });
+    try {
+      const out = runScript(dir);
+      expect(out.status).toBe(1);
+      expect(out.stdout).toContain(
+        "a.test.js did not finish (1 of 2): its last line is not its ok line",
+      );
+      expect(out.stdout).toContain("got this far");
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(marker, { force: true });
+    }
+  });
+
+  it.each([
+    ["an ok line for another name", ok("b.test.js")],
+    ["a longer name that ends in its own", ok("not a.test.js")],
+    ["a word that only begins with ok", "console.log('a.test.js okay')"],
+    ["something printed after the ok line", `${ok("a.test.js")} console.log('more')`],
+  ])("does not take %s", (_, source) => {
+    const dir = folder({ "a.test.js": source });
+    try {
+      const out = runScript(dir);
+      expect(out.status).toBe(1);
+      expect(out.stdout).toContain("a.test.js did not finish (1 of 1)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

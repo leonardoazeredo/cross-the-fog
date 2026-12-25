@@ -11,7 +11,7 @@ class ViewScanTest {
   private val code = QrPayload(ByteArray(32) { 1 }, ByteArray(16) { 2 }, "rfcomm").encode()
 
   /** A view over a camera provider that answers when it is told to. */
-  private inner class View(private val hasActivity: Boolean = true) {
+  private inner class View(private val hasActivity: Boolean = true, private val isInFront: Boolean = true) {
     val events = mutableListOf<String>()
     val sessions = mutableListOf<ScanSession>()
     val loading = ArrayDeque<() -> Unit>()
@@ -39,7 +39,7 @@ class ViewScanTest {
       val number = sessions.size
       check(hasActivity)
       session.willTake { events += "unwatched $number" }
-      session.inFront(true)
+      if (isInFront) session.inFront(true)
       loading += {
         session.step {
           session.willTake { events += "unbound $number" }
@@ -109,6 +109,35 @@ class ViewScanTest {
       assertEquals(1, view.sessions.size)
       assertEquals(told, view.events)
     }
+  }
+
+  @Test
+  fun aViewThatIsDestroyedAfterItWasDetachedNeverScansAgain() {
+    val view = attached()
+    view.scan.detached()
+    val before = view.events.toList()
+    view.scan.destroyed()
+    view.scan.attached()
+    view.answer()
+    view.passTo(60_000)
+    assertEquals(1, view.sessions.size)
+    assertEquals(before, view.events)
+  }
+
+  /** The activity then tells no start until it comes to the front. */
+  @Test
+  fun aViewThatIsAttachedInTheBackgroundHasItsTimeFromTheReturnOn() {
+    val view = View(isInFront = false)
+    view.scan.attached()
+    view.answer()
+    view.hears[0](CameraState.create(Type.CLOSED, CameraState.StateError.create(ERROR_CAMERA_DISABLED)))
+    view.passTo(20_000)
+    assertEquals(listOf("bound 1"), view.events)
+    view.sessions[0].inFront(true)
+    view.passTo(29_999)
+    assertEquals(listOf("bound 1"), view.events)
+    view.passTo(30_000)
+    assertEquals("failed at 30000", view.events.last())
   }
 
   @Test

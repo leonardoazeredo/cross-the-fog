@@ -1,11 +1,14 @@
 package codes.madera.crossfog.watch.presentation.features.recording
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /**
  * Writes the recording and does what follows. Only [write] can fail the save: once it has returned the
  * GPX is on the watch, and a save reported as failed would be saved again as a second walk.
+ * [clearDraft] runs as soon as the walk is written and queued, so that a kill soon after finds no draft.
  * Answers whether the walk was queued for the phone. [readBack] gives the tokens of the line that says
  * the saved file was verified.
  */
@@ -14,37 +17,41 @@ internal suspend fun writeRecordingThenFollow(
     write: suspend () -> String?,
     queue: (sha256: String?) -> Boolean,
     afterQueue: () -> Unit,
+    clearDraft: suspend () -> Unit,
     findPath: suspend () -> String,
     readBack: (path: String) -> String,
     showOnMap: suspend (path: String) -> Unit,
     log: (String) -> Unit,
 ): Boolean {
-    val sha256 = write()
-    val queued = saveStep("event=save_queue_failure", log) { queue(sha256) } == true
-    saveStep("event=save_timing_failure", log) { afterQueue() }
+    currentCoroutineContext().ensureActive()
+    // Nothing cancels a save today. Should something, it must not cut between the write and the clear: a GPX
+    // left beside its draft comes back at the next start as a walk still running, and would be saved twice.
+    val queued =
+        withContext(NonCancellable) {
+            val sha256 = write()
+            val queued = saveStep("event=save_queue_failure", log) { queue(sha256) } == true
+            saveStep("event=save_timing_failure", log) { afterQueue() }
+            saveStep("event=draft_clear_failure", log) { clearDraft() }
+            queued
+        }
     val path = saveStep("event=save_path_failure", log) { findPath() } ?: return queued
     saveStep("event=saved_gpx_verify_failed", log) { log("event=saved_gpx_verified ${readBack(path)}") }
     saveStep("event=save_map_failure", log) { showOnMap(path) }
     return queued
 }
 
-/**
- * A sync request that fails must not leave the draft: it would come back as a running recording.
- * [clearDraft] logs its own failure.
- */
+/** What the screen and the phone hear of a saved walk; a sync request that fails does not undo it. */
 internal suspend fun finishRecordingSave(
     requestSync: () -> Unit,
     showSaved: () -> Unit,
-    clearDraft: suspend () -> Unit,
     log: (String) -> Unit,
 ) {
     saveStep("event=save_sync_failure", log) { requestSync() }
     showSaved()
-    clearDraft()
 }
 
 // The class only: a message can hold the file name, and with it the user's title.
-private suspend inline fun <T> saveStep(
+internal suspend inline fun <T> saveStep(
     failure: String,
     log: (String) -> Unit,
     step: () -> T,

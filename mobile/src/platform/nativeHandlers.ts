@@ -1,7 +1,8 @@
 import { Directory, File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { safeExportName, utiFor } from "../bridge/exportFile.js";
-import { isDisposableCopy } from "../import/incoming.js";
+import type { SourceFile } from "../fog/store.js";
+import { disposableCopy } from "../import/incoming.js";
 
 // One name for both, so the cleanup at start cannot miss the folder shareExport writes to.
 const SHARE_DIR = "exports";
@@ -44,11 +45,19 @@ export function clearShareCopies(): void {
   }
 }
 
-export function makeReleaseSource(roots: { cache: string; inbox: string }) {
-  return async function releaseSource(uri: string): Promise<void> {
-    if (isDisposableCopy(uri, roots)) {
-      const f = new File(uri);
-      if (f.exists) f.delete();
-    }
+/** Deletes a copy of a file to import once the import is done with it, and nothing else. `os` is `Platform.OS`. */
+export function makeReleaseSource(os: string) {
+  const folders = {
+    // where expo-document-picker puts its copies, each under a new name
+    picked: `${Paths.cache.uri}DocumentPicker/`,
+    inbox: os === "ios" ? `${Paths.document.uri}Inbox/` : null,
+  };
+  return async function releaseSource(file: SourceFile): Promise<void> {
+    const copy = disposableCopy(file, folders);
+    if (copy === null) return;
+    // Put together from what was checked, so exactly that file goes. Encoded here: Expo joins a name as it is, and
+    // Android then refuses an address with a bracket in it.
+    const f = new File(copy.folder + encodeURIComponent(copy.name));
+    if (f.exists) f.delete();
   };
 }
