@@ -24,6 +24,15 @@ internal class LinkIdentity(
     val replace: () -> Identity,
 )
 
+/** The one in the Android Keystore, under [alias]. */
+internal fun keystoreIdentity(alias: String = WatchLinkNames.IDENTITY_ALIAS) =
+    LinkIdentity(
+        isPresent = { WatchKeystoreIdentity.exists(alias) },
+        load = { WatchKeystoreIdentity.load(alias) },
+        make = { WatchKeystoreIdentity.loadOrCreate(alias) },
+        replace = { WatchKeystoreIdentity.replace(alias) },
+    )
+
 /**
  * This watch's TLS identity: an EC P-256 key generated inside the Android Keystore, with the
  * self-signed certificate the Keystore makes for it. The private key never leaves the Keystore (it

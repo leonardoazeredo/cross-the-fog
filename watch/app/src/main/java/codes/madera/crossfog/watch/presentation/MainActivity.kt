@@ -46,6 +46,8 @@ import codes.madera.crossfog.watch.core.service.location.policy.navigationRuntim
 import codes.madera.crossfog.watch.data.repository.SettingsRepository
 import codes.madera.crossfog.watch.domain.sensors.resolveCompassHardwareCapability
 import codes.madera.crossfog.watch.domain.sensors.shouldShowCompassHardwareUnavailableNotice
+import codes.madera.crossfog.watch.link.PairingEffect
+import codes.madera.crossfog.watch.link.PairingScreen
 import codes.madera.crossfog.watch.presentation.design.theme.GlanceMapTheme
 import codes.madera.crossfog.watch.presentation.features.download.DownloadScreen
 import codes.madera.crossfog.watch.presentation.features.download.DownloadSettingsScreen
@@ -245,6 +247,7 @@ class MainActivity : ComponentActivity() {
                 val backStackEntry by navController.currentBackStackEntryAsState()
                 val route = backStackEntry?.destination?.route
                 val routeLabel = route ?: WatchRoutes.NAVIGATE
+                PairingEffect(this, route, appContainer.watchPairing)
                 val compositionContext = LocalContext.current
                 codes.madera.crossfog.watch.presentation.features.recording.sensors.AutoPauseStepMonitor(
                     enabled =
@@ -1063,6 +1066,19 @@ class MainActivity : ComponentActivity() {
                                             restoreState = true
                                         }
                                     },
+                                )
+                            }
+                        }
+
+                        composable(WatchRoutes.LINK_PAIRING) {
+                            DismissableScreen(
+                                onDismiss = { navController.popBackStack() },
+                                onSwipeLeftNavigate = navigateViaSwipeLeft,
+                            ) {
+                                PairingScreen(
+                                    pairing = appContainer.watchPairing,
+                                    // By its name, so that a second tap does not leave the settings too.
+                                    onDone = { navController.popBackStack(WatchRoutes.LINK_PAIRING, inclusive = true) },
                                 )
                             }
                         }

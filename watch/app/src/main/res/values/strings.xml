@@ -1971,4 +1971,21 @@
     <string name="settings_link_paired">"Paired"</string>
     <string name="settings_link_walks_not_sent">"Walks not sent: %1$d"</string>
     <string name="settings_link_walks_not_ready">"Walks not ready for the phone: %1$s"</string>
+    <string name="pairing_connecting">"Connecting to Wi-Fi…"</string>
+    <string name="pairing_scan_with_phone">"Scan with phone"</string>
+    <string name="pairing_qr_description">"Pairing QR code"</string>
+    <string name="pairing_running">"Pairing…"</string>
+    <string name="pairing_paired">"Paired. Check that your phone says so too."</string>
+    <string name="pairing_wrong_code">"Wrong code"</string>
+    <string name="pairing_connection_lost">"Connection lost"</string>
+    <string name="pairing_scan_again">"Scan again"</string>
+    <string name="pairing_too_many_tries">"Too many tries. This code no longer works."</string>
+    <string name="pairing_expired">"This code has expired. Your phone and watch must be on the same Wi-Fi."</string>
+    <string name="pairing_no_wifi">"No Wi-Fi. Wear your watch, turn on its Wi-Fi and stay near a saved network."</string>
+    <string name="pairing_failed">"Could not pair."</string>
+    <string name="pairing_new_qr">"Show a new QR"</string>
+    <string name="pairing_key_unusable">"Could not pair. This watch's security key does not work."</string>
+    <string name="pairing_start_over">"Start over"</string>
+    <string name="pairing_remove_question">"Remove the old pairing? Your walks stay on the watch."</string>
+    <string name="pairing_remove">"Remove"</string>
 </resources>

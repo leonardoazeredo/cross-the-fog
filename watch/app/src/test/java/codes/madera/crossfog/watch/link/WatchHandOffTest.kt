@@ -18,6 +18,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
 
 /**
@@ -656,6 +658,67 @@ class WatchHandOffTest {
         rig.awaitIdle()
         assertEquals(listOf("hand-off: IllegalStateException"), rig.logged.toList())
         rig.assertServes(phone, ID_A)
+    }
+
+    /** Calls [after] once its next holder on the hand-off's thread has let go of it. */
+    private class HookedLock(
+        private val after: () -> Unit,
+    ) : ReentrantLock() {
+        private val called = AtomicBoolean()
+
+        override fun unlock() {
+            super.unlock()
+            if (Thread.currentThread().name == "link-hand-off" && !called.getAndSet(true)) after()
+        }
+    }
+
+    /** The old phone is forgotten as the thread looks for what to do, and there is no moment in which it is dialled. */
+    @Test
+    fun noAttemptBeginsBetweenTheLookForAForgetAndTheClear() {
+        rig.hasWifi = false
+        val lock =
+            HookedLock {
+                rig.handOff.forgetPhone()
+                rig.handOff.walkSaved()
+            }
+        for ((name, value) in listOf("lock" to lock, "changed" to lock.newCondition())) {
+            WatchHandOff::class.java
+                .getDeclaredField(name)
+                .apply { isAccessible = true }
+                .set(rig.handOff, value)
+        }
+        rig.handOff.walkSaved()
+        rig.awaitIdle()
+        assertEquals(listOf("thread", "clear", "key?"), rig.steps.take(3))
+        assertEquals(1, rig.count("+net"))
+    }
+
+    /** Its trigger has started no thread, as this one runs. */
+    @Test
+    fun aWalkSavedDuringAClearThatThrowsIsStillTriedFor() {
+        rig.hasWifi = false
+        rig.at["clear"] = {
+            rig.at.remove("clear")
+            rig.handOff.walkSaved()
+            throw IllegalStateException()
+        }
+        rig.handOff.forgetPhone()
+        rig.awaitIdle()
+        assertEquals(1, rig.count("+net"))
+    }
+
+    /** It was left for the old phone. */
+    @Test
+    fun aTriggerRememberedBeforeThePhoneWasForgottenIsForgottenToo() {
+        rig.hasWifi = false
+        val gate = rig.holdAt("-wake")
+        rig.handOff.walkSaved()
+        gate.awaitArrival("the end of the first")
+        rig.handOff.walkSaved()
+        rig.handOff.forgetPhone()
+        gate.open()
+        rig.awaitIdle()
+        assertEquals(1, rig.count("+net"))
     }
 
     @Test

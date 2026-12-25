@@ -84,6 +84,9 @@ timestamp and the error's class, never its message. The site also counts
 visits with [GoatCounter](https://www.goatcounter.com/), a privacy-friendly, cookie-less counter
 (page views only; no personal data, no tracking across sites).
 
+While the watch's pairing screen is open, the watch listens on your Wi-Fi for your phone, at most
+five minutes per code. Nothing goes through a server.
+
 ## Use it
 
 Open **<https://szalapak.github.io/defog/>** in your browser and click

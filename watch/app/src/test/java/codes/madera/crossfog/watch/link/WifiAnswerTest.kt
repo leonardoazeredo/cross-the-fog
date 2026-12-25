@@ -129,17 +129,20 @@ class WifiAnswerTest {
     /** Who hears of it may come back with a release. */
     @Test
     fun itIsToldWithNoLockHeld() {
-        lateinit var own: WifiAnswer<String>
-        own =
-            WifiAnswer(20_000) {
-                val back = thread { own.cancel() }
-                back.join(20_000)
-                assertTrue("the lock is held", !back.isAlive)
-                losses.incrementAndGet()
-            }
-        own.addressesAre("home", listOf(other))
-        own.await()
-        own.lost("home")
-        assertEquals(1, losses.get())
+        val changes = listOf<WifiAnswer<String>.() -> Unit>({ lost("home") }, { addressesAre("home", listOf(own)) })
+        for (change in changes) {
+            lateinit var asked: WifiAnswer<String>
+            asked =
+                WifiAnswer(20_000) {
+                    val back = thread { asked.cancel() }
+                    back.join(20_000)
+                    assertTrue("the lock is held", !back.isAlive)
+                    losses.incrementAndGet()
+                }
+            asked.addressesAre("home", listOf(other))
+            asked.await()
+            asked.change()
+        }
+        assertEquals(2, losses.get())
     }
 }

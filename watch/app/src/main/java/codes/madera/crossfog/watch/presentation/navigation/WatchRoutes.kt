@@ -26,6 +26,7 @@ object WatchRoutes {
     const val TURN_BY_TURN_FEEDBACK_SETTINGS = "turn_by_turn_feedback_settings_screen"
     const val TURN_BY_TURN_BACKGROUND_SETTINGS = "turn_by_turn_background_settings_screen"
     const val TURN_BY_TURN_DASHBOARD_SETTINGS = "turn_by_turn_dashboard_settings_screen"
+    const val LINK_PAIRING = "link_pairing_screen"
     const val DEBUG_SETTINGS = "debug_settings_screen"
     const val GPX_SETTINGS = "gpx_settings_screen"
     const val GPX_APPEARANCE_SETTINGS = "gpx_appearance_settings_screen"

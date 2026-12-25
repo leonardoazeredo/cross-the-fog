@@ -15,6 +15,7 @@ Dieses Dokument behandelt Open-Source-Software und -Ressourcen der Uhr-App (`app
 | OkHttp | `com.squareup.okhttp3:okhttp*` | Apache License 2.0 | https://github.com/square/okhttp |
 | Okio | `com.squareup.okio:okio*` | Apache License 2.0 | https://github.com/square/okio |
 | Gson | `com.google.code.gson:gson` | Apache License 2.0 | https://github.com/google/gson |
+| ZXing | `com.google.zxing:core` | Apache License 2.0 | https://github.com/zxing/zxing |
 | Accompanist | `com.google.accompanist:*` | Apache License 2.0 | https://github.com/google/accompanist |
 | AndroidSVG | `com.caverock:androidsvg` | Apache License 2.0 | https://github.com/BigBadaboom/androidsvg |
 | WorldWind Kotlin | `earth.worldwind:worldwind:2.1.1`, `earth.worldwind:worldwind-assets:1.0.0` | Apache License 2.0; bundled GLU code includes the licence below | https://github.com/WorldWindEarth/WorldWindKotlin |

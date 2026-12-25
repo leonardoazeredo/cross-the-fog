@@ -105,7 +105,13 @@ internal object HandOffKeys {
 internal class ManualClock : Clock {
     private val now = AtomicLong(1_000_000)
 
-    override fun nowMillis() = now.get()
+    /** Before each look at it, on the thread that looks. */
+    @Volatile var onRead: () -> Unit = {}
+
+    override fun nowMillis(): Long {
+        onRead()
+        return now.get()
+    }
 
     fun move(ms: Long) {
         now.addAndGet(ms)
