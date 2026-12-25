@@ -193,7 +193,7 @@ internal fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 // The message never repeats the text: it is key material.
 internal fun databaseKeyFromHex(hex: String): ByteArray {
   require(hex.length == Keys.DATABASE_KEY_BYTES * 2 && hex.all { it in '0'..'9' || it in 'a'..'f' }) {
-    "malformed database key"
+    MALFORMED_KEY
   }
   return ByteArray(Keys.DATABASE_KEY_BYTES) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
 }

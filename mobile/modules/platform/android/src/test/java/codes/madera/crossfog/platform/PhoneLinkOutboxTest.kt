@@ -1,5 +1,6 @@
 package codes.madera.crossfog.platform
 
+import android.system.ErrnoException
 import codes.madera.crossfog.link.ActivityOffer
 import codes.madera.crossfog.link.ActivityOutbox
 import codes.madera.crossfog.link.ByteStream
@@ -63,7 +64,7 @@ class PhoneLinkOutboxTest {
     outboxDir,
     outboxKey,
     StoreKind.OUTBOX,
-    syncDir = { if (syncFails) throw IOException("sync") },
+    syncDir = { if (syncFails) throw ErrnoException("fsync", 5) },
     delete = { it.name.removeSuffix(".bin") !in undeletable && it.delete() },
     beforeRename = { whileStoring() },
   )
@@ -72,7 +73,7 @@ class PhoneLinkOutboxTest {
     staging = stores.forDir(File(tmp.root, "staging"), StoreKind.STAGING, { key }, {}),
     outbox = newOutbox().also { outbox = it },
     linkDir = File(tmp.root, "link"),
-    syncDir = { if (linkSyncFails) throw IOException("sync") },
+    syncDir = { if (linkSyncFails) throw ErrnoException("fsync", 5) },
     identity = noIdentity(),
     log = { logged += it },
   ) { name, payload -> emitted += name to payload }
@@ -264,7 +265,7 @@ class PhoneLinkOutboxTest {
     blockTheMove()
     repeat(3) { session() }
     syncFails = true
-    assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) }
+    assertThrows(ErrnoException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) }
     assertEquals("<gpx>edited</gpx>", link.routes.nextQueued()?.gpx)
     syncFails = false
     restart()
@@ -277,8 +278,8 @@ class PhoneLinkOutboxTest {
     repeat(3) { session() }
   }
 
-  private fun assertQueueFails() =
-    assertThrows(IOException::class.java) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) }
+  private fun assertQueueFails(failure: Class<out Exception>) =
+    assertThrows(failure) { link.routes.queue(a, routeJson(a, "<gpx>edited</gpx>")) }
 
   private fun assertStillGivenUp() {
     assertEquals(emptyList<String>(), session(refuse = emptySet()).offered)
@@ -289,7 +290,7 @@ class PhoneLinkOutboxTest {
   fun aQueueThatStoresNothingLeavesTheRouteGivenUp() {
     giveUp()
     whileStoring = { throw IOException("full") }
-    repeat(2) { assertQueueFails() }
+    repeat(2) { assertQueueFails(IOException::class.java) }
     assertEquals("<gpx>$a</gpx>", queuedGpx())
     assertStillGivenUp()
     restart()
@@ -303,7 +304,7 @@ class PhoneLinkOutboxTest {
       blockCountWrites()
       throw IOException("full")
     }
-    assertQueueFails()
+    assertQueueFails(IOException::class.java)
     assertStillGivenUp()
     unblockCountWrites()
     assertStillGivenUp()
@@ -315,7 +316,7 @@ class PhoneLinkOutboxTest {
   fun aClearThatFailsAfterItsRenameIsUndoneInTheFileAtTheNextOffer() {
     giveUp()
     linkSyncFails = true
-    assertQueueFails()
+    assertQueueFails(ErrnoException::class.java)
     linkSyncFails = false
     assertStillGivenUp()
     restart()
@@ -641,7 +642,7 @@ class PhoneLinkOutboxTest {
     undeletable += a
     deliver()
     whileStoring = { throw IOException("full") }
-    repeat(2) { assertQueueFails() }
+    repeat(2) { assertQueueFails(IOException::class.java) }
     assertEquals("the confirmed copy is not offered again", emptyList<String>(), deliver().offered)
     undeletable.clear()
     assertEquals(emptyList<String>(), deliver().offered)
@@ -657,7 +658,7 @@ class PhoneLinkOutboxTest {
     undeletable.clear()
     emitted.clear()
     syncFails = true
-    assertQueueFails()
+    assertQueueFails(ErrnoException::class.java)
     syncFails = false
     assertEquals(listOf(a), deliver().offered)
     assertEquals(listOf(saved(a, "<gpx>edited</gpx>")), emitted)
@@ -727,7 +728,7 @@ class PhoneLinkOutboxTest {
     syncFails = false
     assertEquals(listOf(b), deliver().offered)
     assertEquals(listOf(notice(a), saved(b)), emitted)
-    assertLogged("route set-aside failed: IOException")
+    assertLogged("route set-aside failed: ErrnoException")
   }
 
   @Test

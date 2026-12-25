@@ -35,6 +35,8 @@ internal fun writeFileAtomically(
   }
   if (!tmp.renameTo(File(dir, name))) throw IOException("cannot rename the file")
   renamed()
+  // Every time: the call that made the directory may have failed to sync its entry.
+  syncDir(dir.parentFile!!)
   syncDir(dir)
 }
 

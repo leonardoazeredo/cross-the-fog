@@ -1,5 +1,6 @@
 package codes.madera.crossfog.platform
 
+import android.system.ErrnoException
 import java.io.IOException
 import java.security.GeneralSecurityException
 
@@ -20,6 +21,9 @@ internal const val INVALID_FRAME = "ERR_INVALID_FRAME"
 internal const val INVALID_ID = "ERR_INVALID_ID"
 internal const val NOT_FOUND = "ERR_NOT_FOUND"
 
+// What databaseKeyFromHex says of a key that is handed in, which only the call that takes a key runs.
+internal const val MALFORMED_KEY = "malformed database key"
+
 /**
  * A failed database-key call. Only a lost key and a refusal say anything about the key's state, and
  * a malformed key, handed in, is the caller's mistake; every other failure (a busy Keystore, a full
@@ -31,9 +35,12 @@ internal fun keyCallFailure(e: Exception): Failure =
     // Both messages are fixed text from Keys.
     is KeyLostException -> Failure(KEY_LOST, e.message ?: "the database key is lost")
     is KeyRefusedException -> Failure(INVALID_STATE, e.message ?: "the call on the key was refused")
-    is IllegalArgumentException -> Failure(INVALID_ARGUMENT, "malformed database key")
-    else -> Failure(KEY_UNAVAILABLE, "cannot reach the database key")
+    // By its message: any other IllegalArgumentException, from any call, says nothing about a key handed in.
+    is IllegalArgumentException -> if (e.message == MALFORMED_KEY) Failure(INVALID_ARGUMENT, MALFORMED_KEY) else keyUnavailable()
+    else -> keyUnavailable()
   }
+
+private fun keyUnavailable() = Failure(KEY_UNAVAILABLE, "cannot reach the database key")
 
 /**
  * A failed staging or outbox call, or null for anything else, which the caller rethrows as itself so
@@ -51,7 +58,8 @@ internal fun stagingCallFailure(e: Exception): Failure? =
     is UnreadableItemException -> Failure(UNREADABLE, "the staged item cannot be read")
     is GeneralSecurityException ->
       if (isUnusableKey(e)) Failure(STAGING_KEY_UNUSABLE, "the staging key cannot be used") else null
-    is IOException -> Failure(STORAGE, "the staging store failed")
+    // ErrnoException is what a folder that cannot be synced throws, and it is no IOException.
+    is IOException, is ErrnoException -> Failure(STORAGE, "the staging store failed")
     // Fixed text from Frames naming a field, never a value.
     is FrameException -> Failure(INVALID_FRAME, e.message ?: "invalid frame")
     is IllegalArgumentException -> Failure(INVALID_ID, "invalid id")

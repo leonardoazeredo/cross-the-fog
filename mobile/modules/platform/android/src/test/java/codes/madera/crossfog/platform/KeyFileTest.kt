@@ -83,7 +83,7 @@ class KeyFileTest {
     onSync = {
       if (it == dir && file.exists()) {
         first()
-        throw IOException("sync of $file")
+        throw ErrnoException("fsync", 5)
       }
     }
   }
@@ -175,11 +175,76 @@ class KeyFileTest {
   @Test
   fun aKeystoreKeyThatCannotBeDroppedDoesNotHideWhyTheWriteFailed() {
     dropFails = true
-    val sync = IOException("sync")
+    val sync = ErrnoException("fsync", 5)
     onSync = { throw sync }
     val failure = assertThrows(IOException::class.java) { keys().databaseKey() }
-    assertSame(sync, failure)
+    assertSame(sync, failure.cause)
     assertTrue(failure.suppressed.single() is KeyStoreException)
+  }
+
+  @Test
+  fun aSyncErrorOutlivesACleanUpThatDropsNeitherHalf() {
+    assumeFalse("root deletes from any folder", System.getProperty("user.name") == "root")
+    val sync = ErrnoException("fsync", 5)
+    onSync = {
+      if (it == dir && file.exists()) {
+        dropFails = true
+        dir.setWritable(false)
+        throw sync
+      }
+    }
+    val failure = assertThrows(IOException::class.java) { keys().databaseKey() }
+    dir.setWritable(true)
+    assertSame(sync, failure.cause)
+    assertTrue(failure.suppressed.single() is KeyStoreException)
+    assertEquals(listOf("new Keystore key not dropped: KeyStoreException", "new key file not dropped"), logged)
+  }
+
+  @Test
+  fun aFailedSyncWithNoDatabaseIsLoggedAndGoesOut() {
+    keys().databaseKey()
+    onSync = { throw ErrnoException("fsync", 5) }
+    assertThrows(IOException::class.java) { keys().databaseKey() }
+    assertEquals(listOf("key folder not synced: ErrnoException"), logged)
+  }
+
+  @Test
+  fun aKeyFileThatCannotBeLookedUpIsAFailureAndNothingIsReplaced() {
+    keys().databaseKey()
+    val bytes = file.readBytes()
+    val kek = entry
+    val calls = mapOf<String, () -> Unit>(
+      "keyPresence" to { keys().keyPresence() },
+      "keyState" to { keys().keyState() },
+      "databaseKey" to { keys().databaseKey() },
+      "resetKeys" to { keys().resetKeys() },
+      "replaceLostDatabaseKey" to { keys().replaceLostDatabaseKey(replacement.copyOf()) },
+    )
+    whileNotSearchable(dir) {
+      for ((name, call) in calls) assertThrows(name, IOException::class.java) { call() }
+    }
+    assertSame(kek, entry)
+    assertArrayEquals(bytes, file.readBytes())
+  }
+
+  @Test
+  fun aDatabaseThatCannotBeLookedUpKeepsItsKeyFromBeingReset() {
+    val old = aLostKey()
+    aDatabase()
+    whileNotSearchable(sqlite) { assertThrows(IOException::class.java) { keys().resetKeys() } }
+    assertArrayEquals(old, file.readBytes())
+  }
+
+  @Test
+  fun aSealedFolderThatCannotBeListedMakesNoStagingKey() {
+    assumeFalse("root lists any folder", System.getProperty("user.name") == "root")
+    val sealed = tmp.newFolder("staging")
+    check(sealed.setReadable(false))
+    try {
+      assertThrows(IOException::class.java) { keys().stagingKey(listOf(sealed)) }
+    } finally {
+      sealed.setReadable(true)
+    }
   }
 
   @Test
@@ -196,16 +261,16 @@ class KeyFileTest {
   }
 
   @Test
-  fun aDatabaseThatIsThereOpensAlsoWhenNoFolderCanBeSynced() {
+  fun aDatabaseThatIsThereOpensAlsoWhenItsKeyFoldersCannotBeSynced() {
     for (name in listOf("crossfog.db", "crossfog.replaced.db")) {
       val key = keys().databaseKey()
       val database = aDatabase(name)
       synced.clear()
       assertArrayEquals(name, key, keys().databaseKey())
       assertEquals(name, setOf(noBackup, dir), synced.toSet())
-      failSyncAfterTheMove()
+      onSync = { throw ErrnoException("fsync", 5) }
       assertArrayEquals(name, key, keys().databaseKey())
-      assertEquals("the class alone", listOf("key folder not synced: IOException"), logged)
+      assertEquals("the class alone", listOf("key folder not synced: ErrnoException"), logged)
       repairSyncAndCleanUp()
       database.delete()
     }

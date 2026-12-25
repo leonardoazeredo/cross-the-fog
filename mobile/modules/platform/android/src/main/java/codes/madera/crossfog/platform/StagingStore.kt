@@ -36,8 +36,7 @@ class StagingStore(
     requireId(id)
     if (!dir.isDirectory) {
       if (!dir.mkdirs()) throw IOException("cannot create the staging directory")
-      // The new directory's own entry lives in its parent; without this a power loss after the
-      // first stage can take the whole directory, and the watch has already deleted its copy.
+      // The new directory's own entry lives in its parent, so it is synced before anything is put in it.
       syncDir(dir.parentFile!!)
     }
     val blob = KeyWrap(key, aadOf(id)).wrap(bytes)
@@ -51,6 +50,14 @@ class StagingStore(
     beforeRename(id)
     if (!tmp.renameTo(File(dir, "$id.bin"))) throw IOException("cannot rename the staged file")
     renamed()
+    sync()
+  }
+
+  /** Makes what the directory lists last through a power cut; throws when it cannot. */
+  @Synchronized
+  fun sync() {
+    // The parent every time: the call that made the directory may have failed to sync its entry.
+    syncDir(dir.parentFile!!)
     syncDir(dir)
   }
 
@@ -135,13 +142,6 @@ class StagingStore(
     }
   }
 
-  // Not exists() alone: that is also false when the question itself fails, as under a folder that cannot be searched.
-  private fun isThere(file: File): Boolean = when {
-    file.exists() -> true
-    Files.notExists(file.toPath()) -> false
-    else -> throw IOException("cannot tell whether a staged file is there")
-  }
-
   private fun aadOf(id: String) = "${kind.aad}:$id"
 
   private fun requireId(id: String) = require(UUID_ID.matches(id)) { "invalid staging id" }
@@ -157,19 +157,28 @@ class StagingStore(
 enum class StoreKind(val aad: String) { STAGING("staging"), OUTBOX("outbox") }
 
 /**
- * The ids of the `<id>.bin` items in `dir`, with no key: the same listing `list` returns. A directory that is
- * there, or cannot be asked about, but cannot be listed throws, so it is not taken for an empty one.
+ * False only for a file that is known to be absent; one that cannot be looked up throws [IOException] with [failure].
+ * Not exists() alone: that is also false when the question itself fails, as under a folder that cannot be searched.
  */
-internal fun stagedIds(dir: File): List<String> {
+internal fun isThere(file: File, failure: String = "cannot tell whether a staged file is there"): Boolean = when {
+  file.exists() -> true
+  Files.notExists(file.toPath()) -> false
+  else -> throw IOException(failure)
+}
+
+/** The files in `dir`, none when it does not exist. One that cannot be listed throws, so it is not taken for empty. */
+internal fun filesIn(dir: File): Array<File> =
   // Not dir.exists(): that is also false when the question itself fails, as under a parent that cannot be searched.
-  val files = dir.listFiles()
-    ?: if (Files.notExists(dir.toPath())) return emptyList() else throw IOException("cannot list the staged items")
-  return files
+  dir.listFiles()
+    ?: if (Files.notExists(dir.toPath())) emptyArray() else throw IOException("cannot list the staged items")
+
+/** The ids of the `<id>.bin` items in `dir`, with no key: the same listing `list` returns. Throws like [filesIn]. */
+internal fun stagedIds(dir: File): List<String> =
+  filesIn(dir)
     .map { it.name }
     .filter { it.endsWith(".bin") && UUID_ID.matches(it.removeSuffix(".bin")) }
     .map { it.removeSuffix(".bin") }
     .sorted()
-}
 
 /**
  * A staged item that is there but can never be read under this key: too large, tampered with, moved

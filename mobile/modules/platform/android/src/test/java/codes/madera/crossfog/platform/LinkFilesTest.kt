@@ -1,5 +1,6 @@
 package codes.madera.crossfog.platform
 
+import android.system.ErrnoException
 import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemLedger
 import java.io.File
@@ -36,14 +37,15 @@ class LinkFilesTest {
   private val old = ByteArray(40) { 1 }
   private val new = ByteArray(60) { 2 }
 
-  /** What `file` holds after a write of [new] over [old] that fails with an IOException, and whether the write said that it was moved. */
+  /** What `file` holds after a write of [new] over [old] that fails with a [failure], and whether the write said that it was moved. */
   private fun afterAFailedWrite(
     syncDir: (File) -> Unit = {},
     open: (File) -> FileOutputStream = ::FileOutputStream,
+    failure: Class<out Exception> = IOException::class.java,
   ): Pair<ByteArray, Boolean> {
     writeFileAtomically(dir, "file", old, {})
     var moved = false
-    assertThrows(IOException::class.java) { writeFileAtomically(dir, "file", new, syncDir, open) { moved = true } }
+    assertThrows(failure) { writeFileAtomically(dir, "file", new, syncDir, open) { moved = true } }
     return File(dir, "file").readBytes() to moved
   }
 
@@ -86,7 +88,7 @@ class LinkFilesTest {
 
   @Test
   fun aWriteWhoseFolderCannotBeSyncedThrowsWithTheNewFileInPlace() {
-    val (bytes, moved) = afterAFailedWrite(syncDir = { throw IOException("sync") })
+    val (bytes, moved) = afterAFailedWrite(syncDir = { throw ErrnoException("fsync", 5) }, failure = ErrnoException::class.java)
     assertArrayEquals(new, bytes)
     assertTrue(moved)
   }
@@ -144,7 +146,7 @@ class LinkFilesTest {
   @Test
   fun clearingWhenNothingWasEverWrittenNeedsNoDirectory() {
     // a directory sync on a directory that does not exist throws, as the real one does
-    val strict = { d: File -> if (!d.isDirectory) throw IOException("no such directory") }
+    val strict = { d: File -> if (!d.isDirectory) throw ErrnoException("open", 2) }
     FilePinStore(dir, strict).clear()
     assertNull(FilePinStore(dir, strict).get())
   }
@@ -189,8 +191,8 @@ class LinkFilesTest {
   fun aPutWhoseDirectorySyncFailsStillNeverReadsAHalfWrittenPin() {
     val store = FilePinStore(dir, {})
     store.put(pin)
-    val failing = FilePinStore(dir, { throw IOException("sync failed") })
-    assertThrows(IOException::class.java) { failing.put(ByteArray(32) { 9 }) }
+    val failing = FilePinStore(dir, { throw ErrnoException("fsync", 5) })
+    assertThrows(ErrnoException::class.java) { failing.put(ByteArray(32) { 9 }) }
     val read = FilePinStore(dir, {}).get()
     assertTrue(read != null && (read.contentEquals(pin) || read.contentEquals(ByteArray(32) { 9 })))
   }
@@ -240,7 +242,23 @@ class LinkFilesTest {
     store.put(pin)
     synced.clear()
     store.put(ByteArray(32) { 9 })
-    assertEquals(listOf(dir), synced)
+    assertEquals(listOf(tmp.root, dir), synced)
+  }
+
+  @Test
+  fun aParentSyncThatFailedIsMadeAgainBeforeALaterWriteEndsWell() {
+    var fails = true
+    val synced = mutableListOf<File>()
+    val store = FilePinStore(dir) {
+      if (fails && it == tmp.root) throw ErrnoException("fsync", 5)
+      synced += it
+    }
+    assertThrows(ErrnoException::class.java) { store.put(pin) }
+    // The folder is there now.
+    assertThrows(ErrnoException::class.java) { store.put(pin) }
+    fails = false
+    store.put(pin)
+    assertTrue(tmp.root in synced)
   }
 
   private val first = "11111111-1111-4111-8111-111111111111"
@@ -293,7 +311,7 @@ class LinkFilesTest {
   fun aCountThatMayHaveReachedTheFileIsStillClearedFromIt() {
     dir.mkdirs()
     var syncFails = true
-    val counts = SetAsideCounts(dir) { if (syncFails) throw IOException("sync") }
+    val counts = SetAsideCounts(dir) { if (syncFails) throw ErrnoException("fsync", 5) }
     // written and renamed, then the directory sync fails
     counts.set(first, 2)
     val block = File(dir, "set-aside.v1.tmp")
@@ -308,7 +326,7 @@ class LinkFilesTest {
 
   @Test
   fun setAsideCountsThatCannotBeWrittenAreKeptInMemory() {
-    val counts = SetAsideCounts(dir, { throw IOException("sync") })
+    val counts = SetAsideCounts(dir, { throw ErrnoException("fsync", 5) })
     counts.set(first, 3)
     assertEquals(3, counts.of(first))
   }

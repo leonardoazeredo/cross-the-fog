@@ -378,6 +378,31 @@ class KeysTest {
   }
 
   @Test
+  fun aFailedSyncBesideADatabaseStillHandsOutTheKey() {
+    val key = keys().databaseKey()
+    File(sqliteDir, "crossfog.db").writeBytes(ByteArray(16))
+    val logged = mutableListOf<String>()
+    val keys = Keys(context, sqliteDir, syncDir = { throw ErrnoException("fsync", OsConstants.EIO) }, log = { logged += it })
+    assertArrayEquals(key, keys.databaseKey())
+    assertEquals(listOf("key folder not synced: ErrnoException"), logged)
+  }
+
+  @Test
+  fun aKeyFileThatCannotBeLookedUpIsNotALostKey() {
+    val keys = keys()
+    val key = keys.databaseKey()
+    val dir = keys.databaseKeyFile.parentFile!!
+    assertTrue(dir.setExecutable(false))
+    try {
+      assertThrows(IOException::class.java) { keys.keyPresence() }
+      assertThrows(IOException::class.java) { keys.resetKeys() }
+    } finally {
+      dir.setExecutable(true)
+    }
+    assertArrayEquals(key, keys.databaseKey())
+  }
+
+  @Test
   fun aReplacementThatFailsBeforeItsMoveLeavesTheOldFile() {
     keys().databaseKey()
     val old = ByteArray(60)

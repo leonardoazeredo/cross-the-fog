@@ -1,5 +1,6 @@
 package codes.madera.crossfog.platform
 
+import android.system.ErrnoException
 import codes.madera.crossfog.link.Framing
 import java.io.File
 import java.io.IOException
@@ -98,13 +99,30 @@ class StagingStoreTest {
     val synced = mutableListOf<String>()
     store(syncDir = { synced += it.name }).stage(a, byteArrayOf(1))
     store(syncDir = { synced += it.name }).stage(b, byteArrayOf(1))
-    assertEquals(listOf(tmp.root.name, "staging", "staging"), synced)
+    val parent = tmp.root.name
+    assertEquals(listOf(parent, parent, "staging", parent, "staging"), synced)
   }
 
   @Test
   fun aFailedDirectorySyncMakesStageFailSoTheWatchIsNotConfirmed() {
-    val s = store(syncDir = { throw IOException("sync failed") })
-    assertThrows(IOException::class.java) { s.stage(a, byteArrayOf(1)) }
+    val s = store(syncDir = { throw ErrnoException("fsync", 5) })
+    assertThrows(ErrnoException::class.java) { s.stage(a, byteArrayOf(1)) }
+  }
+
+  @Test
+  fun aParentSyncThatFailedIsMadeAgainBeforeALaterStageEndsWell() {
+    var fails = true
+    val synced = mutableListOf<File>()
+    val s = store(syncDir = {
+      if (fails && it == tmp.root) throw ErrnoException("fsync", 5)
+      synced += it
+    })
+    assertThrows(ErrnoException::class.java) { s.stage(a, byteArrayOf(1)) }
+    // The folder is there now.
+    assertThrows(ErrnoException::class.java) { s.stage(a, byteArrayOf(1)) }
+    fails = false
+    s.stage(a, byteArrayOf(1))
+    assertTrue(tmp.root in synced)
   }
 
   @Test
