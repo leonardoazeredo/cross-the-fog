@@ -2008,4 +2008,21 @@
     <string name="settings_link_paired">"Associée"</string>
     <string name="settings_link_walks_not_sent">"Parcours non envoyés : %1$d"</string>
     <string name="settings_link_walks_not_ready">"Parcours pas encore prêts pour le téléphone : %1$s"</string>
+    <string name="pairing_connecting">"Connexion au Wi-Fi…"</string>
+    <string name="pairing_scan_with_phone">"Avec le téléphone"</string>
+    <string name="pairing_qr_description">"Code QR d’association"</string>
+    <string name="pairing_running">"Association…"</string>
+    <string name="pairing_paired">"Associée. Vérifiez que le téléphone l’indique aussi."</string>
+    <string name="pairing_wrong_code">"Code incorrect"</string>
+    <string name="pairing_connection_lost">"Connexion perdue"</string>
+    <string name="pairing_scan_again">"Rescannez"</string>
+    <string name="pairing_too_many_tries">"Trop d’essais. Ce code ne fonctionne plus."</string>
+    <string name="pairing_expired">"Ce code a expiré. Le téléphone et la montre doivent être sur le même Wi-Fi."</string>
+    <string name="pairing_no_wifi">"Pas de Wi-Fi. Portez la montre, activez son Wi-Fi et restez près d’un réseau enregistré."</string>
+    <string name="pairing_failed">"Échec de l’association."</string>
+    <string name="pairing_new_qr">"Afficher un nouveau QR"</string>
+    <string name="pairing_key_unusable">"Échec de l’association. La clé de sécurité de cette montre ne fonctionne pas."</string>
+    <string name="pairing_start_over">"Recommencer"</string>
+    <string name="pairing_remove_question">"Retirer l’ancienne association\u00A0? Vos parcours restent sur la montre."</string>
+    <string name="pairing_remove">"Retirer"</string>
 </resources>

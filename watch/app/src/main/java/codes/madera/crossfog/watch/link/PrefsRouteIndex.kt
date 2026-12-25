@@ -1,6 +1,7 @@
 package codes.madera.crossfog.watch.link
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.util.Log
 import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemLedger
@@ -62,6 +63,23 @@ internal fun createWatchLink(
         identityPresent = { WatchKeystoreIdentity.exists() },
     )
 }
+
+/** Builds nothing of the link: [link] is called once the user opens the pairing screen, off the main thread. */
+internal fun createWatchPairing(
+    context: Context,
+    link: () -> WatchLink,
+): WatchPairing =
+    WatchPairing(
+        pins = { link().pins },
+        identity = keystoreIdentity(),
+        requestWifi = { limitMs, onLost ->
+            WifiHold(context.getSystemService(ConnectivityManager::class.java), limitMs, onLost)
+        },
+        // Nothing in the app dials a phone yet, so no address is stored that would have to be forgotten.
+        phoneReplaced = {},
+        clock = ElapsedClock,
+        log = { line -> Log.w(TAG, line) },
+    )
 
 /** The entries of the walks not in the outbox yet, kept beside the link's files and built without the link. */
 internal fun createUnqueuedWalks(

@@ -28,6 +28,14 @@ class WatchKeystoreIdentityTest {
         assertFalse(WatchKeystoreIdentity.exists(alias))
     }
 
+    /** One that did not would be replaced in every pairing, or keep the watch from pairing at all. */
+    @Test
+    fun aSoundKeyPassesItsTrial() {
+        val identity = keystoreIdentity(alias)
+        val made = identity.make().spkiHash()
+        assertTrue("another key", made.contentEquals(identity.loadAndTry().spkiHash()))
+    }
+
     private fun loadedHash() = WatchKeystoreIdentity.load(alias).spkiHash()
 
     @Test
