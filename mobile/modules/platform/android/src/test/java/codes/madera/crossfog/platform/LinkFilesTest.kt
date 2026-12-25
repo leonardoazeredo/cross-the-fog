@@ -146,7 +146,7 @@ class LinkFilesTest {
   @Test
   fun clearingWhenNothingWasEverWrittenNeedsNoDirectory() {
     // a directory sync on a directory that does not exist throws, as the real one does
-    val strict = { d: File -> if (!d.isDirectory) throw IOException("no such directory") }
+    val strict = { d: File -> if (!d.isDirectory) throw ErrnoException("open", 2) }
     FilePinStore(dir, strict).clear()
     assertNull(FilePinStore(dir, strict).get())
   }
