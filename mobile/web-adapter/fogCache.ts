@@ -28,7 +28,7 @@ interface CachedReveal extends RevealStamp {
 // The page sends `ready` only once the open has ended, and asks the phone for the bytes only once the read of its
 // cached copy has, so a store that never answers either would leave an import waiting for good. The same wait as
 // TileStore's (app/src/tileStore.ts): well past what a healthy read of a large copy needs, since giving up on a slow
-// one costs sending it all over the bridge again.
+// one costs sending it all over the bridge again. The reveal calls, which the history sync waits for, take it too.
 const LIMIT_MS = 10_000;
 
 const DB_NAME = "crossfog";
@@ -54,8 +54,7 @@ function openDb(idb: IDBFactory): Promise<IDBDatabase> {
     let gaveUp = false;
     const timer = setTimeout(() => {
       gaveUp = true;
-      console.warn("crossfog: fog cache not opened (timeout)");
-      reject(new Error("timeout"));
+      reject({ name: "timeout" });
     }, LIMIT_MS);
     req.onsuccess = () => {
       clearTimeout(timer);
@@ -72,19 +71,24 @@ function openDb(idb: IDBFactory): Promise<IDBDatabase> {
     req.onblocked = () => {
       clearTimeout(timer);
       gaveUp = true;
-      reject(new Error("blocked"));
+      reject({ name: "blocked" });
     };
   });
+}
+
+function errorName(err: unknown): string {
+  const name = (err as { name?: unknown } | null)?.name;
+  return typeof name === "string" ? name : "unknown";
 }
 
 // Every call resolves to `fallback` on a throw, an error or an abort (a full disk aborts at commit and
 // fires onabort, not onerror), so a broken store never stalls the history sync that awaits it.
 // The failure is logged once, by error name only: a message can carry the key or a file name.
-// With `limitMs` a call that has not answered by then fails as "timeout"; `over()` tells a late answer so.
+// With `onTimeout` a call that has not answered in LIMIT_MS fails as "timeout"; `over()` tells a late answer so.
 function run<T>(
   fallback: T,
   body: (done: (value: T) => void, fail: (err?: unknown) => void, over: () => boolean) => void,
-  limitMs?: number,
+  onTimeout?: () => void,
 ): Promise<T> {
   return new Promise((resolve) => {
     let settled = false;
@@ -93,11 +97,15 @@ function run<T>(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      const name = (err as { name?: unknown } | null)?.name;
-      console.warn(`crossfog: fog cache failed (${typeof name === "string" ? name : "unknown"})`);
+      console.warn(`crossfog: fog cache failed (${errorName(err)})`);
       resolve(fallback);
     };
-    if (limitMs !== undefined) timer = setTimeout(() => fail({ name: "timeout" }), limitMs);
+    if (onTimeout !== undefined) {
+      timer = setTimeout(() => {
+        onTimeout();
+        fail({ name: "timeout" });
+      }, LIMIT_MS);
+    }
     try {
       body(
         (value) => {
@@ -150,8 +158,19 @@ export async function openFogCache(
   let db: IDBDatabase;
   try {
     db = await openDb(idb);
-  } catch {
+  } catch (err) {
+    console.warn(`crossfog: fog cache not opened (${errorName(err)})`);
     return noop;
+  }
+
+  // The history sync makes these calls one after another, so each one tried after a store has stopped answering
+  // would hold the fog back by the limit again.
+  let revealsOff = false;
+  function reveal<T>(fallback: T, body: Parameters<typeof run<T>>[1]): Promise<T> {
+    if (revealsOff) return Promise.resolve(fallback);
+    return run(fallback, body, () => {
+      revealsOff = true;
+    });
   }
 
   return {
@@ -180,7 +199,8 @@ export async function openFogCache(
           req.onerror = () => fail(req.error);
           tx.onabort = () => fail(tx.error);
         },
-        LIMIT_MS,
+        // A slow read of the copy says nothing about the reveal calls, so it switches nothing off.
+        () => {},
       );
     },
 
@@ -209,7 +229,7 @@ export async function openFogCache(
     },
 
     getReveal(activityId) {
-      return run<CachedReveal | null>(null, (done, fail) => {
+      return reveal<CachedReveal | null>(null, (done, fail) => {
         const tx = db.transaction(REVEALS, "readonly");
         const req = tx.objectStore(REVEALS).get(activityId);
         req.onsuccess = guarded(fail, () => {
@@ -233,7 +253,7 @@ export async function openFogCache(
     },
 
     putReveal(activityId, stamp, cells) {
-      return run<void>(undefined, (done, fail) => {
+      return reveal<void>(undefined, (done, fail) => {
         const tx = db.transaction(REVEALS, "readwrite");
         // slice() copies just this view's bytes; `cells.buffer` could be a larger buffer shared with
         // other data, and the caller may reuse the array.
@@ -245,7 +265,7 @@ export async function openFogCache(
     },
 
     deleteReveal(activityId) {
-      return run<void>(undefined, (done, fail) => {
+      return reveal<void>(undefined, (done, fail) => {
         const tx = db.transaction(REVEALS, "readwrite");
         tx.objectStore(REVEALS).delete(activityId);
         tx.oncomplete = () => done();
@@ -255,7 +275,7 @@ export async function openFogCache(
     },
 
     revealIds() {
-      return run<string[]>([], (done, fail) => {
+      return reveal<string[]>([], (done, fail) => {
         const tx = db.transaction(REVEALS, "readonly");
         const req = tx.objectStore(REVEALS).getAllKeys();
         req.onsuccess = guarded(fail, () => done((req.result as IDBValidKey[]).map(String)));
