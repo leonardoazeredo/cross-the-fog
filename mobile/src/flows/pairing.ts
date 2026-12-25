@@ -82,19 +82,25 @@ export function createPairingFlow(link: Pick<WatchLink, "pair" | "cancelPair">):
     }
   }
 
-  async function cancel(): Promise<void> {
-    underWay++;
-    try {
-      await link.cancelPair();
-    } catch (e) {
-      warnClass("pairing", "was not cancelled", e);
-    } finally {
-      settled();
-    }
+  /** A cancel for one reason, which may be made many times: only its first failure is logged. */
+  function canceller(): () => Promise<void> {
+    let logged = false;
+    return async () => {
+      underWay++;
+      try {
+        await link.cancelPair();
+      } catch (e) {
+        if (!logged) warnClass("pairing", "was not cancelled", e);
+        logged = true;
+      } finally {
+        settled();
+      }
+    };
   }
 
   /** More than once, because a cancel does nothing to a `pair` that has not begun on the native side. */
   async function cancelUntilOver(attempt: { over: boolean }): Promise<void> {
+    const cancel = canceller();
     while (!attempt.over) {
       await cancel();
       await sleep(RETRY_MS);
@@ -111,15 +117,26 @@ export function createPairingFlow(link: Pick<WatchLink, "pair" | "cancelPair">):
       function show(next: PairingState): void {
         if (!isOpen()) return;
         state = next;
-        onState(next);
+        try {
+          onState(next);
+        } catch (e) {
+          // The pairing goes on, or the screen would stay at this state.
+          warnClass("pairing", "state was not shown", e);
+        }
+      }
+      function giveUp(why: string): void {
+        if (!isOpen()) return;
+        console.warn(`crossfog: pairing gave up, ${why}`);
+        show({ kind: "failed", reason: "failed" });
       }
 
       async function pairWith(text: string): Promise<void> {
         show({ kind: "pairing" });
         const before = await inTime(quiet(), sleep(WAIT_MS));
-        if (before === LATE) return show({ kind: "failed", reason: "failed" });
+        if (before === LATE) return giveUp("the one before it did not end");
         if (before === text) return show({ kind: "paired" });
 
+        const cancel = canceller();
         let limit: Promise<void> | undefined;
         while (isOpen()) {
           attempt = { over: false };
@@ -131,9 +148,7 @@ export function createPairingFlow(link: Pick<WatchLink, "pair" | "cancelPair">):
           // Nothing of this flow was under way, so it is a pairing from before the app's JS was reloaded.
           limit ??= sleep(WAIT_MS);
           const next = Promise.all([cancel(), sleep(RETRY_MS)]);
-          if ((await inTime(next, limit)) === LATE) {
-            return show({ kind: "failed", reason: "failed" });
-          }
+          if ((await inTime(next, limit)) === LATE) return giveUp("the phone stayed busy");
         }
       }
 

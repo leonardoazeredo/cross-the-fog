@@ -79,13 +79,14 @@ interface PageGlobals {
       revision(): number;
       phone(): unknown;
       onShown: unknown;
-    }): { panel: Panel; send: SendControl };
+    }): { panel: Panel; send: SendControl; linkStatus: SendControl["linkStatus"] };
   };
 }
 
 let sent: WebToNative[];
 let panel: Panel;
 let send: SendControl;
+let linkStatus: SendControl["linkStatus"];
 let route: Route;
 let map: LeafletMap;
 let shown: ReturnType<typeof vi.fn>;
@@ -126,7 +127,7 @@ beforeEach(() => {
   map.setView([51, 13.7], 14);
   route = new w.RouteTool(map, { onChange: () => send.update() });
   installPageApi(window, (msg) => sent.push(msg as WebToNative));
-  ({ panel, send } = w.HistoryPanel.install({
+  ({ panel, send, linkStatus } = w.HistoryPanel.install({
     doc: document,
     map,
     getUnits: () => "metric",
@@ -141,6 +142,71 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("the pairing row", () => {
+  const row = () => {
+    const shown = $("pairRow").style.display !== "none";
+    return shown ? [$("pairStatus").textContent, $("pairBtn").textContent] : null;
+  };
+  const load = () => window.dispatchEvent(new Event("load"));
+
+  it("stays away without a phone", () => {
+    delete window.crossfog;
+    load();
+    linkStatus({ paired: false, reachable: false });
+    expect(row()).toBeNull();
+    click($("pairBtn"));
+    expect(sent).toEqual([]);
+  });
+
+  it("appears once the page has loaded, and says nothing of the pairing until the phone has", () => {
+    expect(row()).toBeNull();
+    load();
+    expect(row()).toEqual(["", "Pair watch"]);
+  });
+
+  it("says whether a watch is paired, and offers the pairing either way", () => {
+    linkStatus({ paired: false, reachable: false });
+    expect(row()).toEqual(["No watch is paired.", "Pair watch"]);
+    linkStatus({ paired: true, reachable: false });
+    expect(row()).toEqual(["Your watch is paired.", "Pair again"]);
+    linkStatus({ paired: false, reachable: false });
+    expect(row()).toEqual(["No watch is paired.", "Pair watch"]);
+  });
+
+  it("leaves the chip beside Send as it was", () => {
+    linkStatus({ paired: false, reachable: false });
+    expect($("sendStatus").textContent).toBe("Not paired");
+    linkStatus({ paired: true, reachable: false, unsentRoutes: 2 });
+    expect($("sendStatus").textContent).toBe("2 routes could not be sent. Send them again.");
+  });
+
+  it("stays away while an activity is open", () => {
+    panel.setActivities([summary(A, "2026-03-01T10:00:00Z")]);
+    linkStatus({ paired: true, reachable: false });
+    click(cards()[0] ?? null);
+    linkStatus({ paired: false, reachable: false });
+    expect(row()).toBeNull();
+    click(document.querySelector(".histBack"));
+    expect(row()).toEqual(["No watch is paired.", "Pair watch"]);
+  });
+
+  // main.js runs only as a whole page, so its wiring is pinned in the source.
+  it("hears the phone through the page, as the chip does", () => {
+    const main = readFileSync(`${APP}/src/main.js`, "utf-8");
+    expect(main).toMatch(/\{[^{}]*\blinkStatus \} = HistoryPanel\.install\(/);
+    expect(main).toMatch(/window\.CrossfogPage = \{[^}]* linkStatus,/);
+  });
+
+  it("sends one message for each tap", () => {
+    load();
+    for (const paired of [false, true]) linkStatus({ paired, reachable: false });
+    for (let taps = 1; taps <= 2; taps++) {
+      click($("pairBtn"));
+      expect(sent).toEqual(Array(taps).fill({ v: 1, type: "openPairing" }));
+    }
+  });
 });
 
 describe("History tab", () => {

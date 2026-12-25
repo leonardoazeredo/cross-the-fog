@@ -26,7 +26,12 @@ android {
 
 dependencies {
   implementation project(':link')
-  // Its licence row is in mobile/scripts/licenses.ts; a test compares the two versions.
+  // The licence rows of these are in mobile/scripts/licenses.ts; a test compares the versions.
+  implementation 'androidx.camera:camera-core:1.6.0'
+  implementation 'androidx.camera:camera-camera2:1.6.0'
+  implementation 'androidx.camera:camera-lifecycle:1.6.0'
+  // No video is made, and camera-video would bring media3, which asks for ACCESS_NETWORK_STATE, and all of Guava.
+  implementation('androidx.camera:camera-view:1.6.0') { exclude group: 'androidx.camera', module: 'camera-video' }
   implementation 'com.google.zxing:core:3.5.4'
   testImplementation 'junit:junit:4.13.2'
   // The Android SDK's org.json is a stub on the JVM; this is the real one.

@@ -36,9 +36,9 @@ internal fun readQr(frame: LumaFrame): String? {
  * being read.
  *
  * Both are called under this scan's monitor, on the thread of [frame], so [stop] waits for one that runs: neither may
- * wait for the thread that stops the scan.
+ * wait for the thread that stops the scan. One that throws is called again for a later frame.
  *
- * @param log gets the class of what the reader threw, at most once, and nothing of what was read.
+ * @param log gets the class of what the reader or a callback threw, at most once, and nothing of what was read.
  */
 internal class QrScan(
   private val onCode: (String) -> Unit,
@@ -65,12 +65,18 @@ internal class QrScan(
     val isOurs = QrPayload.parse(text) != null
     synchronized(this) {
       if (stopped || found) return
-      if (isOurs) {
-        found = true
-        onCode(text)
-      } else if (!otherTold) {
-        otherTold = true
-        onOther()
+      try {
+        if (isOurs) {
+          found = true
+          onCode(text)
+        } else if (!otherTold) {
+          otherTold = true
+          onOther()
+        }
+      } catch (t: Throwable) {
+        // Not reported after all, so the next frame reports it.
+        if (isOurs) found = false else otherTold = false
+        noteFailure(t)
       }
     }
   }

@@ -33,6 +33,9 @@ export const COPY = {
   backupNoSettings: "Backup not made: the page didn't answer. Try again.",
   backupRunning: "A backup or restore is already running.",
   restoreDone: "Restored: history, routes, fog and settings.",
+  restoreDoneFogStays:
+    "Restored: history, routes and settings. This backup has no saved fog, so the fog on this phone stays.",
+  restoreDoneNoFog: "Restored: history, routes and settings. This backup has no saved fog.",
   restoreWrongPassphrase: "Wrong passphrase, or not a backup. Nothing changed.",
   restoreNotABackup: "Not a backup this app can read. Nothing changed.",
   restoreFogNotReplaced: "History restored, but the saved fog is unchanged. Import it again.",
@@ -43,7 +46,7 @@ export const COPY = {
   restoreBusy: "Wait for the import to finish, then try again.",
   restoreConfirmTitle: "Replace everything on this phone with this backup?",
   restoreConfirmMessage:
-    "Your history, routes, saved fog and settings here are replaced. This can't be undone.",
+    "Your history, routes and settings here are replaced, and your saved fog if the backup has one. This can't be undone.",
   replaceEverything: "Replace",
   unencryptedTitle: "Save without encryption?",
   unencryptedWarning: "This file shows where you were and when. Anyone who gets it can read it.",
@@ -62,4 +65,27 @@ export const COPY = {
   noEncryption: "No encryption",
   save: "Save",
   restore: "Restore",
+  pairTitle: "Pair watch",
+  pairScan: "Open the pairing QR on your watch, then point the camera at it.",
+  pairReplaces: "A new pairing replaces the old one.",
+  pairCameraLabel: "Camera view",
+  pairOtherQr: "This QR does not work here. Scan the pairing QR on your watch.",
+  pairCameraDenied:
+    "The app needs the camera to scan the QR. It uses the camera only on this screen.",
+  pairAllowCamera: "Allow camera",
+  pairCameraBlocked: "The app needs the camera to scan the QR. Allow it in the phone's settings.",
+  pairOpenSettings: "Open settings",
+  pairCameraFailed:
+    "The camera could not be opened. If another app is using it, close that app and try again.",
+  pairTryAgain: "Try again",
+  pairing: "Pairing…",
+  paired: "Your watch is paired.",
+  pairDone: "Done",
+  pairUnreachable:
+    "Could not reach your watch. Connect the phone and the watch to the same Wi-Fi. Then show a new QR on your watch and scan it.",
+  pairRefused: "Your watch did not accept this QR. Show a new QR on your watch and scan it.",
+  pairWrongWatch: "A different device answered. Show a new QR on your watch and scan it.",
+  pairTimeout: "Your watch stopped answering. Show a new QR on your watch and scan it.",
+  pairFailed: "Could not pair. Show a new QR on your watch and try again.",
+  pairScanAgain: "Scan again",
 } as const;
