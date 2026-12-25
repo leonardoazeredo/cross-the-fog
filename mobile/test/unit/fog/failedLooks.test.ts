@@ -568,17 +568,26 @@ describe("a start at which a file cannot be deleted", () => {
     await expect(damaged.store.current()).rejects.toThrow("the saved fog could not be read");
   });
 
-  it("speaks of no import beside a pointer whose zip a Clear has deleted, but does beside a damaged one", async () => {
-    for (const [harm, told] of [
-      [(p: Phone) => p.fs.files.delete(zip("a")), false],
-      [(p: Phone) => p.fs.files.set("current-000001.json", new Uint8Array([123])), true],
+  it("speaks of no import beside a pointer whose zip a Clear has deleted, but does beside a damaged one or an older copy", async () => {
+    for (const [harm, told, left] of [
+      [(p: Phone) => p.fs.files.delete(zip("a")), false, []],
+      [(p: Phone) => p.fs.files.set("current-000001.json", new Uint8Array([123])), true, []],
+      // An older pointer whose copy is whole: that one is saved, and unchanged.
+      [
+        (p: Phone) => {
+          p.fs.files.delete(zip("a"));
+          addOlderPointer(p);
+        },
+        true,
+        [zip("old"), "current-000000.json"],
+      ],
     ] as const) {
       const p = phone();
       await save(p, "a");
       await stage(p, "b");
       harm(p);
       expect(await p.store.recover()).toEqual({ discardedPending: told });
-      expect(names(p)).toEqual([]);
+      expect(names(p)).toEqual([...left].sort());
     }
   });
 });

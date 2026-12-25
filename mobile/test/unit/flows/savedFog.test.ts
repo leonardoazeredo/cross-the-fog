@@ -683,7 +683,8 @@ describe("a start", () => {
     const restored = await withoutFog();
     const p = await phone("a");
     p.store.recover = async () => Promise.reject(new TypeError("path detail"));
-    await p.c.start();
+    // Called again it cleans up no second time: an import may be running by then.
+    await Promise.all([p.c.start(), p.c.start()]);
     expect(lines()).toEqual(["crossfog: controller could not clean up the fog folder TypeError"]);
     expect(await settlePage(p)).toBe(sha(A));
     await backup(p);

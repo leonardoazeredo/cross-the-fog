@@ -59,7 +59,6 @@ const copyMetaSchema = z.object({
 });
 
 const PENDING = "pending.json";
-const INCOMING = "incoming.tmp";
 const POINTER_RE = /^current-(\d{6})\.json$/;
 
 interface Pointer {
@@ -177,13 +176,13 @@ export function createFogStore(
 
   /**
    * An import can still be staged that was told as failed, or that no start could tell of. With nothing saved its zip goes
-   * before its record is replaced, or nothing would name it any more. A list with the new file in it is one that worked.
+   * before its record is replaced, or nothing would name it any more.
    */
   async function dropReplacedZip(): Promise<void> {
     try {
       const replaced = await readPending();
       const names = await look();
-      if (!names.includes(INCOMING) || pointersIn(names).length > 0) return;
+      if (pointersIn(names).length > 0) return;
       await removeAll(unneededZips(names, null, replaced));
     } catch (e) {
       warnClass("fog store", "could not clear the import before this one", e);
@@ -226,9 +225,9 @@ export function createFogStore(
     pending: readPending,
 
     async beginImport(file, source) {
-      await fs.remove(INCOMING);
-      await fs.importFrom(file.uri, INCOMING);
-      const bytes = await fs.readBytes(INCOMING);
+      await fs.remove("incoming.tmp");
+      await fs.importFrom(file.uri, "incoming.tmp");
+      const bytes = await fs.readBytes("incoming.tmp");
       const sha256 = await deps.sha256Hex(bytes);
       const zName = `${sha256}.zip`;
       const meta: CopyMeta = {
@@ -242,9 +241,9 @@ export function createFogStore(
       await inTurn(async () => {
         await dropReplacedZip();
         if (await fs.exists(zName)) {
-          await fs.remove(INCOMING);
+          await fs.remove("incoming.tmp");
         } else {
-          await fs.rename(INCOMING, zName);
+          await fs.rename("incoming.tmp", zName);
         }
         try {
           await fs.remove(PENDING);

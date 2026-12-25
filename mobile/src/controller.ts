@@ -194,7 +194,6 @@ export function createController(deps: ControllerDeps): Controller {
     p.ready = true;
     // One that is being ended decides which copy is the saved one.
     await importFlow.ended();
-    if (p.over) return;
     // Asked before the store is: an import that stages its copy during the read is not one whose copy is gone.
     const waiting = importFlow.waiting();
     let staged = true;
