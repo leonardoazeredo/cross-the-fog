@@ -6,6 +6,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
@@ -13,6 +14,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.security.KeyStoreException
+import java.security.UnrecoverableKeyException
 import kotlin.concurrent.thread
 
 class WatchLinkStatusTest {
@@ -27,7 +29,7 @@ class WatchLinkStatusTest {
         WatchLink(
             outbox = box,
             ledger = ledger,
-            routes = WatchRoutes(MemoryIndex(), { _, _ -> "" }, { false }, { true }),
+            routes = WatchRoutes(MemoryIndex(), { _, _ -> "" }, { false }, { true }, {}, {}),
             pins = pins,
             identityPresent = identityPresent,
         )
@@ -66,6 +68,18 @@ class WatchLinkStatusTest {
         assertFalse(link().status().paired)
         assertFalse(link { false }.status().paired)
         assertTrue("it was cleared", file.isDirectory)
+    }
+
+    // The look of the hand-off.
+
+    @Test
+    fun theOtherLookThrowsForAPinWithNoKeyAndLeavesIt() {
+        assertFalse("no pin", link { false }.isPaired())
+        pins.put(pin)
+        assertTrue(link { true }.isPaired())
+        assertThrows(UnrecoverableKeyException::class.java) { link { false }.isPaired() }
+        assertThrows(KeyStoreException::class.java) { link { throw KeyStoreException("busy") }.isPaired() }
+        assertArrayEquals(pin, pins.get())
     }
 
     @Test

@@ -7,11 +7,15 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.SystemClock
 import codes.madera.crossfog.link.Clock
+import codes.madera.crossfog.link.ownAddress
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+
+/** How long a request for Wi-Fi waits. 38 s was measured for a watch with its screen off. */
+internal const val WIFI_LIMIT_MS = 90_000
 
 /** Goes on while the watch sleeps, and does not jump when the time is set. */
 internal object ElapsedClock : Clock {
@@ -79,12 +83,6 @@ internal class WifiAnswer<N : Any>(
             changed.signalAll()
         }
 }
-
-/** The first IPv4 address another device on the network can reach, which is all the pairing code has room for. */
-internal fun ownAddress(addresses: List<InetAddress>): Inet4Address? =
-    addresses.filterIsInstance<Inet4Address>().firstOrNull {
-        !it.isLoopbackAddress && !it.isLinkLocalAddress && !it.isAnyLocalAddress
-    }
 
 /**
  * Holds Wi-Fi from its making until [release]. It asks for a Wi-Fi network and nothing more: one without internet will

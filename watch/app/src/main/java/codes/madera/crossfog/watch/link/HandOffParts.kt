@@ -15,8 +15,8 @@ import java.net.Socket
 /** One request for Wi-Fi, made by asking for it. */
 internal interface WifiRequest {
     /**
-     * The network, or null when none came within the limit the request was made with, and not sooner. One that comes
-     * later is nobody's: [release] gives it back too.
+     * The network, or null when none came within the limit the request was made with, or Android said before its end
+     * that there will be none. One that comes later is nobody's: [release] gives it back too.
      */
     fun await(): WifiNetwork?
 

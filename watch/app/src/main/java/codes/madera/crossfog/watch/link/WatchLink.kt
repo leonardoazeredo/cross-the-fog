@@ -4,6 +4,7 @@ package codes.madera.crossfog.watch.link
 
 import codes.madera.crossfog.link.ItemLedger
 import codes.madera.crossfog.link.PinStore
+import java.security.UnrecoverableKeyException
 import java.util.UUID
 
 /** What the settings row says. */
@@ -17,12 +18,14 @@ internal data class WatchLinkStatus(
  * whatever goes wrong here (a full disk, a bug) is logged by class and goes no further: saving a walk
  * must never fail on the link. The walk is written down under its id before the first try, so that a
  * retry sends it under the same one. [outbox] is where the link is first built, so a failure there is
- * contained as well.
+ * contained as well. [onQueued] is called once the walk is in it, and its failure too is contained: the walk
+ * is queued all the same.
  */
 internal class RecordingOutboxHook(
     private val walks: UnqueuedWalks,
     private val outbox: () -> WatchOutbox,
     encoderVersion: String,
+    private val onQueued: () -> Unit,
     private val log: (String) -> Unit,
 ) {
     // The offer takes at most 64 characters, and a build with no name is still a walk worth sending.
@@ -46,7 +49,10 @@ internal class RecordingOutboxHook(
         }
         // An add can throw with the walk already in: the folder is synced after the rename.
         if (!queued) guarded { queued = outbox().holds(id) }
-        if (queued) walk?.let { guarded { walks.remove(it) } }
+        if (queued) {
+            walk?.let { guarded { walks.remove(it) } }
+            guarded(onQueued)
+        }
         return queued
     }
 
@@ -76,7 +82,7 @@ internal class WatchLink(
     val events = WatchLinkEvents(ledger, outbox)
 
     /** Paired is a pin together with the Keystore key it was made for; a pin whose key is gone is cleared. */
-    fun status(): WatchLinkStatus = WatchLinkStatus(paired = paired(), asideWalks = asideWalks())
+    fun status(): WatchLinkStatus = WatchLinkStatus(paired = pairedAsFarAsKnown(), asideWalks = asideWalks())
 
     private fun asideWalks(): Int =
         try {
@@ -85,7 +91,19 @@ internal class WatchLink(
             0
         }
 
-    private fun paired(): Boolean =
+    /**
+     * For a caller to whom a failure must not read as "not paired", as it does in [status]: it throws when the pin or
+     * the key cannot be looked at. It throws for a pin with no key too, and unlike [status] leaves the pin where it is.
+     */
+    fun isPaired(): Boolean =
+        when {
+            pins.get() == null -> false
+            identityPresent() -> true
+            // On Android 10 and 11 a Keystore that cannot be reached answers like one without the key.
+            else -> throw UnrecoverableKeyException("the key of the pairing is not there")
+        }
+
+    private fun pairedAsFarAsKnown(): Boolean =
         try {
             when {
                 pins.get() == null -> false

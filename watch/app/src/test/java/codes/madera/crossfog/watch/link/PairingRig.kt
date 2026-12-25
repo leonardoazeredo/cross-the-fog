@@ -208,9 +208,10 @@ internal class TlsOnlyHost(
 internal class PairingRig(
     dir: File,
     val clock: Clock = ManualClock(),
-    config: LinkConfig = ENDLESS,
-    acceptMs: Int = 20,
+    private val config: LinkConfig = ENDLESS,
+    private val acceptMs: Int = 20,
     keys: LinkIdentity? = null,
+    joined: ((phoneReplaced: () -> Unit) -> WatchPairing) -> WatchPairing = { build -> build {} },
 ) : AutoCloseable {
     val steps = CopyOnWriteArrayList<String>()
     val at = ConcurrentHashMap<String, () -> Unit>()
@@ -334,7 +335,9 @@ internal class PairingRig(
 
     private val keys = keys ?: HandOffKeys.watch.let { key -> LinkIdentity({ hasKey }, { key }, { key }, { key }) }
 
-    val pairing: WatchPairing =
+    val pairing: WatchPairing = joined(::build)
+
+    private fun build(phoneReplaced: () -> Unit): WatchPairing =
         WatchPairing(
             pins = {
                 begun.incrementAndGet()
@@ -365,7 +368,10 @@ internal class PairingRig(
                 step("wifi")
                 FakeWifi(onLost).also { requests += it }
             },
-            phoneReplaced = { step("replaced") },
+            phoneReplaced = {
+                step("replaced")
+                phoneReplaced()
+            },
             clock = clock,
             log = {
                 noted("log")

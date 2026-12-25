@@ -9,11 +9,15 @@ import codes.madera.crossfog.watch.data.repository.maps.theme.ExternalThemeStore
 import codes.madera.crossfog.watch.data.repository.maps.theme.ThemeRepository
 import codes.madera.crossfog.watch.data.repository.maps.theme.ThemeRepositoryImpl
 import codes.madera.crossfog.watch.domain.sensors.CompassViewModel
+import codes.madera.crossfog.watch.link.AppInFront
+import codes.madera.crossfog.watch.link.HandOffJoin
 import codes.madera.crossfog.watch.link.UnqueuedWalks
+import codes.madera.crossfog.watch.link.WatchHandOff
 import codes.madera.crossfog.watch.link.WatchLink
 import codes.madera.crossfog.watch.link.WatchPairing
 import codes.madera.crossfog.watch.link.createRecordingHook
 import codes.madera.crossfog.watch.link.createUnqueuedWalks
+import codes.madera.crossfog.watch.link.createWatchHandOff
 import codes.madera.crossfog.watch.link.createWatchLink
 import codes.madera.crossfog.watch.link.createWatchPairing
 import codes.madera.crossfog.watch.presentation.SyncManager
@@ -67,19 +71,30 @@ class AppContainer(
     }
 
     internal val watchLink: WatchLink by lazy {
-        createWatchLink(applicationContext, gpxRepository)
+        createWatchLink(applicationContext, gpxRepository, onRouteSaved = { syncManager.requestGpxSync() })
     }
+
+    private val handOffJoin = HandOffJoin(coroutineScope) { watchHandOff }
 
     /** Made at every start of the app, on the main thread, so it must not build the link. */
     internal val watchPairing: WatchPairing by lazy {
-        createWatchPairing(applicationContext) { watchLink }
+        handOffJoin.pairing { phoneReplaced -> createWatchPairing(applicationContext, phoneReplaced) { watchLink } }
+    }
+
+    internal val appInFront = AppInFront(onOpened = { watchHandOff.appOpened() }, onLeft = { watchHandOff.left() })
+
+    /** As [watchPairing]. It must not build the recorder either, on its own thread. */
+    internal val watchHandOff: WatchHandOff by lazy {
+        createWatchHandOff(applicationContext, recording = appInFront::mayBeRecording) { watchLink }
     }
 
     internal val unqueuedWalks: UnqueuedWalks by lazy {
         createUnqueuedWalks(applicationContext, gpxRepository)
     }
 
-    private val recordingOutboxHook by lazy { createRecordingHook(unqueuedWalks) { watchLink } }
+    private val recordingOutboxHook by lazy {
+        handOffJoin.recordingHook { onQueued -> createRecordingHook(unqueuedWalks, onQueued) { watchLink } }
+    }
 
     val mapRepository: MapRepositoryImpl by lazy {
         MapRepositoryImpl(applicationContext)
@@ -184,6 +199,7 @@ class AppContainer(
                             locationViewModel.requestImmediateLocation(source = source)
                         },
                     ),
+                onDraftRead = appInFront::draftRead,
             )
         startRecordingLocationBridge(viewModel)
         viewModel

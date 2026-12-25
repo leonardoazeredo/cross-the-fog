@@ -2,6 +2,7 @@ package codes.madera.crossfog.watch.link
 
 import codes.madera.crossfog.link.ActivityOffer
 import codes.madera.crossfog.link.ActivitySink
+import codes.madera.crossfog.link.ByteStream
 import codes.madera.crossfog.link.Clock
 import codes.madera.crossfog.link.CloseInfo
 import codes.madera.crossfog.link.CloseReason
@@ -23,13 +24,16 @@ import codes.madera.crossfog.link.Sessions
 import codes.madera.crossfog.link.spkiHash
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.rules.ExternalResource
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.FilterInputStream
+import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.ConnectException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -53,6 +57,9 @@ private const val WAIT_S = 20L
 
 /** Limits no test reaches unless it moves its clock. */
 internal val PATIENT = LinkConfig(60_000, 60_000, 60_000, silenceTimeoutMs = 60_000, closeTimeoutMs = 60_000)
+
+/** The length of a walk that is far more than what the sockets take without a reader, also where they grow. A frame holds it. */
+internal const val LONG_WALK = 14_000_000
 
 internal val LOOPBACK: InetAddress = InetAddress.getByName("127.0.0.1")
 
@@ -214,6 +221,34 @@ internal class TestPhone(
     /** Before the phone ends its output, for which the watch's driver waits. */
     @Volatile var beforeEnd: () -> Unit = {}
 
+    /** Before the read that follows so many bytes of a session, and only that one. */
+    @Volatile private var stall: Pair<Int, Gate>? = null
+
+    fun stallAt(
+        bytes: Int,
+        gate: Gate,
+    ) {
+        stall = bytes to gate
+    }
+
+    private inner class Input(
+        socket: Socket,
+    ) : FilterInputStream(socket.getInputStream()) {
+        private var taken = 0
+
+        override fun read(
+            b: ByteArray,
+            off: Int,
+            len: Int,
+        ): Int {
+            stall?.takeIf { taken >= it.first }?.let {
+                stall = null
+                it.second.hold()
+            }
+            return super.read(b, off, len).also { taken += it }
+        }
+    }
+
     @Volatile private var driver: SessionDriver? = null
     private val stores =
         object : PinStore, PhoneRouteStore, ActivitySink {
@@ -267,7 +302,7 @@ internal class TestPhone(
             }
             val session =
                 SessionDriver(
-                    socket.getInputStream(),
+                    Input(socket),
                     socket.getOutputStream(),
                     endOutput,
                     socket::close,
@@ -328,10 +363,15 @@ internal class HandOffRig(
 
     @Volatile var hasWifi = true
 
+    /** When Android says that there is none, if not at the limit. */
+    @Volatile var noWifiAfterMs: Long? = null
+
     @Volatile var isRecording = false
 
     @Volatile var address: InetSocketAddress? = null
     val stored = CopyOnWriteArrayList<InetSocketAddress>()
+
+    @Volatile var canReadPin = true
 
     /** What discovery is still to find. With nothing left it moves the clock by the limit it was given. */
     val found = CopyOnWriteArrayList<InetSocketAddress>()
@@ -401,7 +441,7 @@ internal class HandOffRig(
 
         override fun await(): WifiNetwork? {
             limits += "await" to limitMs.toLong()
-            val until = clock.nowMillis() + limitMs
+            val until = clock.nowMillis() + (noWifiAfterMs ?: limitMs.toLong())
             step("await")
             // The test may have moved the clock meanwhile, or ended the wait.
             if (!hasWifi && cancelled.count != 0L) (clock as ManualClock).move(until - clock.nowMillis())
@@ -445,6 +485,12 @@ internal class HandOffRig(
     inner class HookedSocket : LoopbackSocket() {
         val closed = CountDownLatch(1)
 
+        /** Whether the close that counted, the first, was a reset. */
+        @Volatile var wasReset = false
+
+        /** How many bytes it was given. */
+        val written = AtomicInteger()
+
         override fun connect(
             endpoint: SocketAddress,
             timeout: Int,
@@ -470,8 +516,22 @@ internal class HandOffRig(
             }
         }
 
+        override fun getOutputStream(): OutputStream =
+            object : FilterOutputStream(super.getOutputStream()) {
+                override fun write(
+                    b: ByteArray,
+                    off: Int,
+                    len: Int,
+                ) {
+                    written.addAndGet(len)
+                    out.write(b, off, len)
+                }
+            }
+
         override fun close() {
             noted("close")
+            // A socket that is closed has no such option any more.
+            if (runCatching { soLinger == 0 }.getOrDefault(false)) wasReset = true
             super.close()
             closed.countDown()
         }
@@ -517,10 +577,13 @@ internal class HandOffRig(
                     },
                     fileExists = { false },
                     isReadable = { true },
+                    onSaved = {},
+                    log = {},
                 ),
             pins =
                 object : PinStore by filePins {
                     override fun get(): ByteArray? {
+                        check(canReadPin)
                         val pin = filePins.get()
                         // The session's look at it, in the handshake. The status looks too.
                         if (Thread.currentThread().name == "link-session") step("pin")
@@ -581,6 +644,13 @@ internal class HandOffRig(
             config = config,
             newSession = { raw, identity, pins, routes, outbox, clock, config, events ->
                 step("session")
+                val stream =
+                    object : ByteStream by raw {
+                        override fun write(bytes: ByteArray) {
+                            at["write"]?.invoke()
+                            raw.write(bytes)
+                        }
+                    }
                 val hooked =
                     object : LinkEvents by events {
                         override fun ready() {
@@ -596,7 +666,7 @@ internal class HandOffRig(
                             step("closed")
                         }
                     }
-                Sessions.normalWatch(raw, identity, pins, routes, outbox, clock, config, hooked)
+                Sessions.normalWatch(stream, identity, pins, routes, outbox, clock, config, hooked)
             },
             startDriver = {
                 step("start")
@@ -630,7 +700,24 @@ internal class HandOffRig(
         return gate
     }
 
-    fun walk(id: String) = link.outbox.add("<gpx/>".toByteArray(), "1", newId = { id })
+    fun walk(
+        id: String,
+        gpx: String = "<gpx/>",
+    ) = link.outbox.add(gpx.toByteArray(), "1", newId = { id })
+
+    /** Has [phone] stop in the middle of a walk, until the gate is opened. */
+    fun stopHalfway(
+        phone: TestPhone,
+        id: String,
+    ): Gate {
+        val gate = gate()
+        phone.stallAt(300_000, gate)
+        address = phone.address
+        walk(id, "g".repeat(LONG_WALK))
+        handOff.walkSaved()
+        gate.awaitArrival("the middle of the walk")
+        return gate
+    }
 
     /** Whether the walk still waits. */
     fun isQueued(id: String) = link.outbox.holds(id) && link.outbox.asideCount() == 0
@@ -674,12 +761,12 @@ internal class HandOffRig(
         assertEquals("faults", emptyList<String>(), faults.toList())
         // Whatever else let the test pass, a hook that ran out of its time was not held as long as the test says.
         assertEquals("hooks that were let go by the time limit", 0, logged.count { "AssertionError" in it })
-        assertFalse("an attempt is said to look for the phone", handOff.isLooking.value)
+        assertNull("an attempt is said to look for the phone", handOff.look.value)
         val fixed = END_LINES + "link session: ended with something unsent"
         val classes = logged.filterNot { it in fixed }
         val classOnly = Regex("(hand-off|link (session|reader|writer)): [A-Z][A-Za-z]+")
         assertEquals("log lines that say more than they may", 0, classes.count { !classOnly.matches(it) })
-        // Only an attempt of a paired watch asks for the key. Of a class nobody can tell here whether it was the end.
+        // Only an attempt of a paired watch loads the key. Of a class nobody can tell here whether it was the end.
         val attempts = count("load")
         val ended = logged.count { it in END_LINES }
         val mayBeLess = classes.any { it.startsWith("hand-off") }

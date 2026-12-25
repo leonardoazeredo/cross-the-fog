@@ -32,12 +32,16 @@ internal interface RouteIndex {
  * A route [isReadable] says the watch cannot read is refused for its content ([ItemRefusedException]) before
  * anything is written, so the phone sets it aside instead of resending it for ever; a check that cannot run
  * throws as any store failure does and the route is kept and retried. A resend of the revision already held, with its file still there, is answered before the check runs.
+ * [onSaved] hears of each route that was written, for a list of routes that is open; of a failure in it [log] gets the
+ * class.
  */
 internal class WatchRoutes(
     private val index: RouteIndex,
     private val write: (fileName: String, bytes: ByteArray) -> String?,
     private val fileExists: (fileName: String) -> Boolean,
     private val isReadable: (gpx: ByteArray) -> Boolean,
+    private val onSaved: () -> Unit,
+    private val log: (String) -> Unit,
 ) : WatchRouteStore {
     @Synchronized
     override fun save(offer: RouteOffer): SaveResult {
@@ -50,6 +54,12 @@ internal class WatchRoutes(
         val hash = write(fileName, bytes)
         if (hash == null || !hash.equals(offer.revision, ignoreCase = true)) throw IOException("route written does not match its revision")
         index.put(offer.routeId, RouteEntry(offer.revision, fileName))
+        try {
+            onSaved()
+        } catch (e: Exception) {
+            // The route is held. A throw from here would have the phone told that it is not.
+            log(e.javaClass.simpleName)
+        }
         return SaveResult.SAVED
     }
 }

@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -107,6 +108,7 @@ class TraceRecordingViewModel(
     private val draftStore: TraceRecordingDraftStore,
     private val runtimeDependencies: RecordingRuntimeDependencies = RecordingRuntimeDependencies(),
     private val onRecordingSaved: (fileName: String, gpx: ByteArray, sha256: String?) -> Boolean = { _, _, _ -> true },
+    private val onDraftRead: (isRecording: () -> Boolean) -> Unit = {},
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(TraceRecordingUiState())
     val uiState: StateFlow<TraceRecordingUiState> = _uiState.asStateFlow()
@@ -2257,6 +2259,8 @@ class TraceRecordingViewModel(
     @Suppress("LongMethod")
     private fun restoreDraftIfPresent() {
         viewModelScope.launch {
+            // Here, so that no way out can miss it. Before it nobody knows whether a walk is being recorded.
+            coroutineContext.job.invokeOnCompletion { onDraftRead { _uiState.value.run { active || saving } } }
             val draft = draftStore.load() ?: return@launch
             if (!draft.active || draft.points.isEmpty()) {
                 clearDraft(reason = "not_restorable")

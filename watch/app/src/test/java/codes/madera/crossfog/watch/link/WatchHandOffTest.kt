@@ -19,6 +19,7 @@ import org.junit.rules.TemporaryFolder
 import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
 
@@ -89,12 +90,34 @@ class WatchHandOffTest {
     }
 
     @Test
-    fun aPinWhoseKeyIsGoneIsClearedAndNoKeyIsAskedFor() {
+    fun aPinWhoseKeyIsGoneStaysUntilTheLinkRowLooksAndNothingIsAskedFor() {
         rig.hasKey = false
         attempt()
-        assertEquals(0, rig.count("load"))
-        assertEquals(emptyList<String>(), taken(rig.steps))
+        assertEquals(listOf("thread", "key?"), rig.steps.toList())
+        assertEquals(listOf("hand-off: UnrecoverableKeyException"), rig.logged.toList())
+        assertPinIsThere()
+        assertFalse(rig.link.status().paired)
         assertNull(rig.link.pins.get())
+        attempt()
+        assertEquals("not paired, so no line", 1, rig.logged.size)
+    }
+
+    @Test
+    fun aKeyThatReadsAsGoneOnceCostsOneAttemptAndNotThePairing() {
+        rig.address = phone.address
+        rig.walk(ID_A)
+        rig.hasKey = false
+        rig.handOff.appOpened()
+        rig.awaitIdle()
+        assertEquals(emptyList<String>(), taken(rig.steps))
+        assertPinIsThere()
+        rig.hasKey = true
+        clock.move(15_000)
+        rig.handOff.appOpened()
+        eventually("the walk at the phone") { ID_A in phone.stored }
+        phone.hangUp()
+        rig.awaitIdle()
+        assertFalse(rig.isQueued(ID_A))
     }
 
     @Test
@@ -429,6 +452,65 @@ class WatchHandOffTest {
             assertEquals("nothing counts against the walk", emptyList<String>(), rig.ledgerTexts.toList())
             assertEquals(listOf("hand-off: closed LOCAL"), rig.logged.toList())
         }
+
+    /** Only a pairing with another phone, or a start over, does. */
+    @Test
+    fun aStopAndALostNetworkDoNotCutARunningSession() =
+        forEach(ends) { end ->
+            val goOn = rig.stopHalfway(phone, ID_A)
+            end.now()
+            rig.awaitStep("closed")
+            assertFalse("cut", rig.sockets.single().isClosed)
+            goOn.open()
+            rig.awaitIdle()
+            assertFalse("a reset", rig.sockets.single().wasReset)
+            assertEquals(CloseReason.LOCAL, rig.reasons.single().reason)
+        }
+
+    /** The session takes the write that fails for a connection that broke, which would count against the walk. */
+    @Test
+    fun aCutInTheMiddleOfAWriteDoesNotCountAgainstTheWalk() {
+        val gate = rig.gate()
+        val writes = AtomicInteger()
+        rig.at["write"] = {
+            when (writes.incrementAndGet()) {
+                100 -> gate.hold()
+                // The one before went to a socket that was closed by then.
+                101 -> eventually("a write that fails") { rig.logged.any { it.startsWith("link writer: ") } }
+            }
+        }
+        rig.address = phone.address
+        rig.walk(ID_A, "g".repeat(LONG_WALK))
+        rig.handOff.walkSaved()
+        gate.awaitArrival("the middle of the write")
+        rig.handOff.forgetPhone()
+        gate.open()
+        rig.awaitIdle()
+        // A reset can get lost, and then the phone waits on.
+        phone.hangUp()
+        assertEquals("the case that is meant", CloseReason.WRITE_FAILED, rig.reasons.single().reason)
+        assertEquals("nothing counts against the walk", emptyList<String>(), rig.ledgerTexts.toList())
+        assertTrue(rig.isQueued(ID_A))
+        assertEquals(listOf("hand-off: closed LOCAL"), rig.loggedByHandOff)
+    }
+
+    /** The link's part of it is over by then. */
+    @Test
+    fun forgettingThePhoneEndsAtOnceAlsoASessionThatWaitsForThePhonesEnd() {
+        val phonesEnd = rig.gate()
+        phone.beforeEnd = phonesEnd::hold
+        rig.address = phone.address
+        rig.handOff.walkSaved()
+        rig.awaitStep("ready")
+        phone.hangUp()
+        rig.awaitStep("closed")
+        phonesEnd.awaitArrival("the phone's end")
+        rig.handOff.forgetPhone()
+        rig.awaitIdle()
+        assertTrue("a reset", rig.sockets.single().wasReset)
+        assertEquals(listOf("hand-off: closed PEER_CLOSED"), rig.loggedByHandOff)
+        phonesEnd.open()
+    }
 
     /** It was cut, and still turns ready from bytes that had arrived. */
     @Test

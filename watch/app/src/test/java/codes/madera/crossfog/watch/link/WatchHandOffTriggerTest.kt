@@ -361,6 +361,29 @@ class WatchHandOffTriggerTest {
         assertAppOpens("a moment too soon", false)
     }
 
+    /**
+     * An opening looks for the phone with an empty queue too, for the routes it may have. A walk that no session can
+     * send asks for nothing beyond that, neither Wi-Fi nor a dial.
+     */
+    @Test
+    fun aDamagedWalkAloneStartsNoLookForThePhone() {
+        rig.walk(ID_A)
+        val file = tmp.root.walk().single { it.name == "$ID_A.json" }
+        file.writeBytes(file.readBytes().copyOf(20))
+        rig.handOff.appOpened()
+        rig.awaitStep("ready")
+        rig.handOff.walkSaved()
+        rig.handOff.appOpened()
+        phone.hangUp()
+        rig.awaitIdle()
+        clock.move(59_999)
+        rig.handOff.appOpened()
+        rig.awaitIdle()
+        assertEquals("asked for Wi-Fi", 1, rig.requests.size)
+        assertEquals("dialled", 1, rig.dialled.size)
+        assertTrue("no longer queued", file.isFile)
+    }
+
     // After a stop.
 
     @Test

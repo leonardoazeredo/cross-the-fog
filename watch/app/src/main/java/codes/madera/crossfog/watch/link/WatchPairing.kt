@@ -278,7 +278,7 @@ internal class WatchPairing(
             goOn()
             if (key == null) return PairingState.KeyUnusable(again = keyWasUnusable)
             val wifi =
-                requestWifi(NETWORK_MS) {
+                requestWifi(WIFI_LIMIT_MS) {
                     lock.withLock {
                         lost = true
                         changed.signalAll()
@@ -555,8 +555,6 @@ internal class WatchPairing(
                 closeTimeoutMs = 5_000,
             )
 
-        /** 38 s was measured for a watch with its screen off. */
-        const val NETWORK_MS = 90_000
         const val ACCEPT_MS = 1_000
         const val BACKLOG = 4
     }

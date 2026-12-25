@@ -30,7 +30,7 @@ class LinkRowValuesTest {
                 WatchLink(
                     WatchOutbox(tmp.newFolder(), ledger, {}),
                     ledger,
-                    WatchRoutes(MemoryIndex(), { _, _ -> "" }, { false }, { true }),
+                    WatchRoutes(MemoryIndex(), { _, _ -> "" }, { false }, { true }, {}, {}),
                     rig.stored,
                     { rig.hasKey },
                 )
