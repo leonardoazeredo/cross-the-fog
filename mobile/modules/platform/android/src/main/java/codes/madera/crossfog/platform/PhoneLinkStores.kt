@@ -248,8 +248,9 @@ internal class OutboxRoutes(
 
 /**
  * Where an activity the watch sent is kept until the page hands it off. It answers [SaveResult.ALREADY_HELD]
- * only for an activity still staged and readable: one the page already released is staged again, and the page's own
- * store, which ignores an id it holds, keeps it from becoming a second walk.
+ * only for an activity still staged and readable, and only once [StagingStore.sync] has worked. One the page already
+ * released is staged again, and the page's own store, which ignores an id it holds, keeps it from becoming a second
+ * walk.
  */
 internal class StagingSink(
   private val store: StagingStore,

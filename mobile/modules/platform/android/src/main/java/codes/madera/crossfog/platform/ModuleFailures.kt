@@ -22,7 +22,7 @@ internal const val INVALID_ID = "ERR_INVALID_ID"
 internal const val NOT_FOUND = "ERR_NOT_FOUND"
 
 // What databaseKeyFromHex says of a key that is handed in, which only the call that takes a key runs.
-private const val MALFORMED_KEY = "malformed database key"
+internal const val MALFORMED_KEY = "malformed database key"
 
 /**
  * A failed database-key call. Only a lost key and a refusal say anything about the key's state, and

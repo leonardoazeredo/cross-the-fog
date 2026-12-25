@@ -36,8 +36,7 @@ class StagingStore(
     requireId(id)
     if (!dir.isDirectory) {
       if (!dir.mkdirs()) throw IOException("cannot create the staging directory")
-      // The new directory's own entry lives in its parent; without this a power loss after the
-      // first stage can take the whole directory, and the watch has already deleted its copy.
+      // The new directory's own entry lives in its parent, so it is synced before anything is put in it.
       syncDir(dir.parentFile!!)
     }
     val blob = KeyWrap(key, aadOf(id)).wrap(bytes)

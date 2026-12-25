@@ -96,6 +96,8 @@ class Keys(
    * key says what is wrong; with no file the failure goes out, here and from `keyState()` and `databaseKey()`. On
    * Android 10 and 11 that is not certain: `getKey` answers null there also when its lookup fails, which cannot be told
    * from a key that is gone, so such a moment still reads LOST beside the file and FRESH without it. From 12 on it throws.
+   *
+   * A key file that cannot be looked up throws IOException, here and from every other call on the database key.
    */
   fun keyPresence(): KeyState = synchronized(LOCK) { presence() }
 
@@ -150,6 +152,7 @@ class Keys(
    * while a database file exists, which only the old key may open, and refuses a key that still
    * works or may work on a later read. A fresh state is accepted and only loses what a write left under a
    * temporary name.
+   * A key file or database file that cannot be looked up before the drop throws, and nothing is dropped.
    * Throws when the Keystore key or its file survives, or when the Keystore cannot say so, since the
    * state would then not read fresh; JS gets that as an unavailable key.
    */
