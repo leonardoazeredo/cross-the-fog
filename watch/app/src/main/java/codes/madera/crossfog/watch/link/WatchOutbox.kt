@@ -34,6 +34,9 @@ private fun isThere(file: File): Boolean =
  * A walk that was to be moved aside and cannot be is left where it is and not offered, or it would hold up the
  * walks behind it. That is remembered in memory only, until a later move works, the file is certainly gone,
  * the phone confirms it or [add] replaces it.
+ *
+ * A walk whose file was read and does not hold its offer is damaged. It is not offered, stays where it is and counts
+ * as not sent. That is found only when [next] reads it, so it too is remembered in memory only.
  */
 internal class WatchOutbox(
     private val dir: File,
@@ -50,6 +53,12 @@ internal class WatchOutbox(
 
     /** Walks to be set aside that may still be in the queue's folder. */
     private val unmoved = mutableSetOf<String>()
+
+    /** Walks whose file was read and does not hold their offer. */
+    private val damaged = mutableSetOf<String>()
+
+    /** Walks already logged as not read or damaged. */
+    private val logged = mutableSetOf<String>()
 
     /**
      * Queues a recording under the id [newId] gives and returns it. A new id per save is what keeps a
@@ -71,6 +80,8 @@ internal class WatchOutbox(
         writeFileAtomically(dir, "$id$SUFFIX", Messages.encode(offer), syncDir) {
             undeleted -= id
             unmoved -= id
+            damaged -= id
+            logged -= id
         }
         return id
     }
@@ -95,6 +106,7 @@ internal class WatchOutbox(
     override fun delete(activityId: String) {
         // The phone has it, so it is no longer a walk that was not sent.
         unmoved -= activityId
+        damaged -= activityId
         deleteConfirmed(activityId)
         ledger.confirmed(activityId)
     }
@@ -155,9 +167,12 @@ internal class WatchOutbox(
     @Synchronized
     fun queuedCount(): Int = queuedIds().size
 
-    /** The walks not sent: those set aside and those still to be moved there, each id once. */
+    /** The walks not sent: those set aside, those still to be moved there and the damaged ones, each id once. */
     @Synchronized
-    fun asideCount(): Int = (idsIn(asideDir) + unmoved).toSet().size
+    fun asideCount(): Int {
+        val stillThere = damaged.filterNot { Files.notExists(File(dir, "$it$SUFFIX").toPath()) }
+        return (idsIn(asideDir) + unmoved + stillThere).toSet().size
+    }
 
     private fun queuedIds(): List<String> =
         (idsIn(dir) - undeleted - unmoved).sortedWith(compareBy({ File(dir, "$it$SUFFIX").lastModified() }, { it }))
@@ -172,16 +187,30 @@ internal class WatchOutbox(
     private fun readOffer(
         file: File,
         id: String,
-    ): ActivityOffer? =
-        try {
-            (Messages.parse(readFile(file)) as? ActivityOffer)?.takeIf { it.activityId == id }
-        } catch (e: Exception) {
-            null
-        } catch (e: OutOfMemoryError) {
-            // Lack of memory can pass, so the walk stays queued as it is; thrown, it would be first again every session.
-            log("a queued walk was not read: ${e.javaClass.simpleName}")
-            null
-        }
+    ): ActivityOffer? {
+        val line =
+            try {
+                val bytes = readFile(file)
+                try {
+                    val offer = Messages.parse(bytes) as? ActivityOffer
+                    if (offer?.activityId == id) return offer
+                    damaged += id
+                    "a queued walk is damaged: not its own offer"
+                } catch (e: Exception) {
+                    damaged += id
+                    "a queued walk is damaged: ${e.javaClass.simpleName}"
+                }
+            } catch (e: Exception) {
+                // A read that failed says nothing about what the file holds.
+                "a queued walk was not read: ${e.javaClass.simpleName}"
+            } catch (e: OutOfMemoryError) {
+                // Lack of memory can pass, so the walk stays queued as it is;
+                // thrown, it would be first again every session.
+                "a queued walk was not read: ${e.javaClass.simpleName}"
+            }
+        if (logged.add(id)) log(line)
+        return null
+    }
 
     internal companion object {
         private const val SUFFIX = ".json"

@@ -3,6 +3,8 @@ package codes.madera.crossfog.watch.link
 import codes.madera.crossfog.link.ItemKind
 import codes.madera.crossfog.link.ItemLedger
 import codes.madera.crossfog.link.Messages
+import codes.madera.crossfog.link.Ping
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -14,6 +16,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 
 class WatchOutboxTest {
     @get:Rule
@@ -29,7 +32,8 @@ class WatchOutboxTest {
         ledger: ItemLedger = ledger(),
         deleteFile: (File) -> Boolean = File::delete,
         log: (String) -> Unit = {},
-    ) = WatchOutbox(dir, ledger, syncDir, deleteFile, log)
+        readFile: (File) -> ByteArray = File::readBytes,
+    ) = WatchOutbox(dir, ledger, syncDir, deleteFile, log, readFile)
 
     private fun gpx(n: Int = 1) = "<gpx>walk $n</gpx>".toByteArray()
 
@@ -222,6 +226,168 @@ class WatchOutboxTest {
         val box = outbox()
         box.add(gpx(), "v", newId = ids(ID_A))
         File(dir, "$ID_A.json").renameTo(File(dir, "$ID_B.json"))
+        assertNull(box.next())
+    }
+
+    /** Queues two walks and leaves the older one, [ID_A], with its file cut short. */
+    private fun cutOldestWalk() {
+        val box = outbox()
+        box.add(gpx(1), "v", newId = ids(ID_A))
+        box.add(gpx(2), "v", newId = ids(ID_B))
+        val file = File(dir, "$ID_A.json")
+        file.writeBytes(file.readBytes().copyOf(20))
+        file.setLastModified(1_000_000)
+        File(dir, "$ID_B.json").setLastModified(2_000_000)
+    }
+
+    @Test
+    fun aCutFileIsCountedAsNotSentLoggedOnceAndKept() {
+        cutOldestWalk()
+        val cut = File(dir, "$ID_A.json").readBytes()
+        val lines = mutableListOf<String>()
+        val box = outbox(log = { lines += it })
+        repeat(3) { assertEquals(ID_B, box.next()!!.activityId) }
+        assertEquals(1, box.asideCount())
+        assertEquals(listOf("a queued walk is damaged: ProtocolException"), lines)
+        assertArrayEquals(cut, File(dir, "$ID_A.json").readBytes())
+    }
+
+    @Test
+    fun aWalkFiledUnderAnotherIdIsCountedAsNotSentAndKept() {
+        outbox().add(gpx(), "v", newId = ids(ID_A))
+        File(dir, "$ID_A.json").renameTo(File(dir, "$ID_B.json"))
+        val lines = mutableListOf<String>()
+        val box = outbox(log = { lines += it })
+        repeat(2) { assertNull(box.next()) }
+        assertEquals(1, box.asideCount())
+        assertEquals(listOf("a queued walk is damaged: not its own offer"), lines)
+        assertTrue(File(dir, "$ID_B.json").isFile)
+    }
+
+    @Test
+    fun aFileThatHoldsAnotherMessageIsCountedAsNotSent() {
+        dir.mkdirs()
+        File(dir, "$ID_A.json").writeBytes(Messages.encode(Ping))
+        val box = outbox()
+        assertNull(box.next())
+        assertEquals(1, box.asideCount())
+    }
+
+    @Test
+    fun aReadThatThrowsIsLoggedOnceByClassAndNotCounted() {
+        outbox().add(gpx(), "v", newId = ids(ID_A))
+        var fails = true
+        val lines = mutableListOf<String>()
+        val box =
+            outbox(
+                log = { lines += it },
+                readFile = { if (fails) throw IOException(it.path) else it.readBytes() },
+            )
+        repeat(3) { assertNull(box.next()) }
+        assertEquals(0, box.asideCount())
+        assertEquals(listOf("a queued walk was not read: IOException"), lines)
+        fails = false
+        assertEquals(ID_A, box.next()!!.activityId)
+    }
+
+    @Test
+    fun runningOutOfMemoryIsLoggedOnceByClassAndNotCounted() {
+        outbox().add(gpx(), "v", newId = ids(ID_A))
+        var fails = true
+        val lines = mutableListOf<String>()
+        val box =
+            outbox(
+                log = { lines += it },
+                readFile = { if (fails) throw OutOfMemoryError(it.path) else it.readBytes() },
+            )
+        repeat(3) { assertNull(box.next()) }
+        assertEquals(0, box.asideCount())
+        assertEquals(listOf("a queued walk was not read: OutOfMemoryError"), lines)
+        fails = false
+        assertEquals(ID_A, box.next()!!.activityId)
+    }
+
+    @Test
+    fun countingReadsNoWalk() {
+        cutOldestWalk()
+        var reads = 0
+        val box =
+            outbox(readFile = {
+                reads++
+                it.readBytes()
+            })
+        assertEquals(0, box.asideCount())
+        box.queuedCount()
+        box.holds(ID_A)
+        assertEquals(0, reads)
+    }
+
+    @Test
+    fun anotherRunLogsADamagedWalkAgain() {
+        cutOldestWalk()
+        val lines = mutableListOf<String>()
+        outbox(log = { lines += it }).next()
+        outbox(log = { lines += it }).next()
+        assertEquals(2, lines.size)
+    }
+
+    @Test
+    fun aNewCopyUnderTheIdOfADamagedWalkIsNotCountedAndIsLoggedIfDamagedToo() {
+        cutOldestWalk()
+        val lines = mutableListOf<String>()
+        val box = outbox(log = { lines += it })
+        box.next()
+        box.add(gpx(3), "v", newId = ids(ID_A))
+        assertEquals(0, box.asideCount())
+        File(dir, "$ID_A.json").writeText("not a message")
+        File(dir, "$ID_A.json").setLastModified(1_000_000)
+        box.next()
+        assertEquals(2, lines.size)
+    }
+
+    @Test
+    fun aDamagedWalkThatIsConfirmedIsNoLongerCounted() {
+        cutOldestWalk()
+        val box = outbox(deleteFile = { false })
+        box.next()
+        box.delete(ID_A)
+        assertEquals(0, box.asideCount())
+    }
+
+    @Test
+    fun aDamagedWalkThatCannotBeSetAsideIsCountedOnce() {
+        cutOldestWalk()
+        // a file where the folder for set-aside walks would be, so the move fails
+        File(dir, "aside").writeText("")
+        val box = outbox()
+        box.next()
+        box.setAside(ID_A)
+        assertEquals(1, box.asideCount())
+    }
+
+    @Test
+    fun aDamagedWalkWhoseFileIsCertainlyGoneIsNotCounted() {
+        cutOldestWalk()
+        val box = outbox()
+        box.next()
+        File(dir, "$ID_A.json").delete()
+        assertEquals(0, box.asideCount())
+    }
+
+    @Test
+    fun aConfirmedWalkWhoseFileCannotBeLookedUpStaysRemembered() {
+        val box = outbox(deleteFile = { false })
+        box.add(gpx(), "v", newId = ids(ID_A))
+        box.delete(ID_A)
+        val file = File(dir, "$ID_A.json")
+        try {
+            dir.setExecutable(false)
+            // Root looks it up all the same.
+            assumeTrue(!file.exists() && !Files.notExists(file.toPath()))
+            assertNull(box.next())
+        } finally {
+            dir.setExecutable(true)
+        }
         assertNull(box.next())
     }
 
