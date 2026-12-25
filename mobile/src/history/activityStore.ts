@@ -36,7 +36,12 @@ function toSummary(
   };
 }
 
-export function createActivityStore(db: SqlDriver): ActivityStore {
+/** An `ActivityStore` but for `provisional`: only the one that opened the file knows that. */
+type FileActivityStore = Omit<ActivityStore, "add"> & {
+  add(activity: Parameters<ActivityStore["add"]>[0]): Promise<{ stored: boolean }>;
+};
+
+export function createActivityStore(db: SqlDriver): FileActivityStore {
   return {
     async add(a) {
       const { changes } = await db.run(

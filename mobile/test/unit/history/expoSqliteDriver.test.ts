@@ -8,6 +8,9 @@ import {
   type ExpoDb,
 } from "../../../src/platform/expoSqliteDriver.js";
 
+const openDatabaseAsync = vi.hoisted(() => vi.fn());
+vi.mock("expo-sqlite", () => ({ openDatabaseAsync }));
+
 const KEY = checkedKeyHex("ab".repeat(32));
 const PRAGMA = `PRAGMA key = "x'${KEY}'"`;
 
@@ -43,6 +46,13 @@ describe("expo sqlite driver", () => {
     await createExpoSqliteDriver({ name: "x.db", keyHex: KEY, open: async () => fakeDb(log) });
     expect(log[0]?.[0]).toBe(PRAGMA);
     expect(log[0]).toContain("PRAGMA journal_mode = WAL");
+  });
+
+  it("takes the connection that Expo has for the file, or a new one when it is told so", async () => {
+    openDatabaseAsync.mockImplementation(async () => fakeDb([]));
+    await createExpoSqliteDriver({ name: "x.db", keyHex: KEY });
+    await createExpoSqliteDriver({ name: "x.db", keyHex: KEY, newConnection: true });
+    expect(openDatabaseAsync.mock.calls).toEqual([["x.db"], ["x.db", { useNewConnection: true }]]);
   });
 
   it("keys the exclusive transaction's own connection before the callback's first statement", async () => {

@@ -7,7 +7,8 @@ import {
   closeDatabase,
   createDatabase,
   historyGate,
-  markSwapped,
+  prepareRestore,
+  settleRestored,
 } from "./database.js";
 import { createExpoSqliteDriver } from "./expoSqliteDriver.js";
 import {
@@ -21,9 +22,9 @@ export const replaceDatabase = createDatabaseReplacer({
   files: createDatabaseFiles(),
   exclusive: historyGate.exclusive,
   closeLive: closeDatabase,
-  markSwapped,
-  async reopen() {
-    const history = await createDatabase();
+  prepare: prepareRestore,
+  async reopen(swappedIn) {
+    const history = await createDatabase(swappedIn);
     if (history.kind !== "ready") throw new Error("history is unavailable");
   },
   databaseKeyHex: getDatabaseKeyHex,
@@ -33,4 +34,5 @@ export const replaceDatabase = createDatabaseReplacer({
   isKeyLost: (e) => e instanceof KeyLostError,
   openFile: (name, keyHex) => createExpoSqliteDriver({ name, keyHex }),
   verifyLive: () => checkLiveFile(),
+  settle: settleRestored,
 });

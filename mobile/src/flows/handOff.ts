@@ -93,16 +93,17 @@ export function createHandOffFlow(deps: HandOffDeps): HandOffFlow {
     }
 
     let stored: boolean;
+    let provisional: boolean | undefined;
     try {
-      stored = (await activities.add(activity)).stored;
+      ({ stored, provisional } = await activities.add(activity));
     } catch (e) {
       warn("could not store an activity", e);
       return null;
     }
 
-    // A restore may have replaced the database this commit went to; the staged copy stays, so the
-    // run after the restore stores the activity wherever it is missing and releases it.
-    if (held > 0) return { stored, released: false };
+    // A restore may have replaced the database this commit went to, or a start still can when a restore was left
+    // unfinished; the staged copy stays, so a later run stores the activity wherever it is missing and releases it.
+    if (held > 0 || provisional) return { stored, released: false };
     // Only after the commit: a crash from here on leaves the copy staged, and the next run finds the
     // activity known, stores nothing and releases.
     try {

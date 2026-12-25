@@ -17,9 +17,9 @@ export function createMemoryActivityStore(): ActivityStore {
   const byId = new Map<string, Activity>();
   return {
     async add(a) {
-      if (byId.has(a.id)) return { stored: false };
+      if (byId.has(a.id)) return { stored: false, provisional: false };
       byId.set(a.id, copy(a));
-      return { stored: true };
+      return { stored: true, provisional: false };
     },
     async listReadable() {
       return { items: await this.list(), unreadable: 0 };

@@ -25,7 +25,7 @@ function standIn() {
   return {
     owner,
     shown,
-    /** A question by its title, a result by its message. */
+    /** A question by its title, a result or a notice by its message. */
     texts: () => shown.map((s) => s.title || s.message),
     leave() {
       active = false;
@@ -321,4 +321,139 @@ describe("alert owner", () => {
       expect(t.texts()).toEqual(["R"]);
     },
   );
+
+  describe("a notice", () => {
+    const due = () => true;
+
+    it("is read when its button is pressed, once, and not when Android dismisses it", () => {
+      const t = standIn();
+      let reads = 0;
+      t.owner.shell().notice("N", () => reads++, due);
+      expect(t.texts()).toEqual(["N"]);
+      t.shown[0]?.dismiss();
+      expect(reads).toBe(0);
+      press(t.shown[0], "OK");
+      press(t.shown[0], "OK");
+      expect(reads).toBe(1);
+    });
+
+    it("is the message, since Android cuts a title after two lines", () => {
+      const t = standIn();
+      t.owner.shell().notice("N", () => {}, due);
+      expect(t.shown[0]).toMatchObject({ title: "", message: "N" });
+    });
+
+    it("waits for an open question instead of refusing it", async () => {
+      const t = standIn();
+      const shell = t.owner.shell();
+      const a = ask(shell, "A");
+      let reads = 0;
+      shell.notice("N", () => reads++, due);
+      await flush();
+      expect(a).toEqual([]);
+      expect(t.texts()).toEqual(["A"]);
+
+      press(t.shown[0], "Yes");
+      await flush();
+      expect(a).toEqual([true]);
+      expect(t.texts()).toEqual(["A", "N"]);
+      press(t.shown[1], "OK");
+      expect(reads).toBe(1);
+    });
+
+    it("comes back after a question that took its place, also when the screen ends that one", () => {
+      const t = standIn();
+      const shell = t.owner.shell();
+      let reads = 0;
+      shell.notice("N", () => reads++, due);
+      ask(shell, "A");
+      press(t.shown[1], "Cancel");
+      expect(t.texts()).toEqual(["N", "A", "N"]);
+      ask(shell, "B");
+      shell.end();
+      expect(t.texts()).toEqual(["N", "A", "N", "B", "N"]);
+      press(t.shown[4], "OK");
+      expect(reads).toBe(1);
+      ask(t.owner.shell(), "C");
+      press(t.shown[5], "Yes");
+      expect(t.texts()).toEqual(["N", "A", "N", "B", "N", "C"]);
+    });
+
+    it("is shown once when the app comes to the front", () => {
+      const t = standIn();
+      t.leave();
+      let reads = 0;
+      t.owner.shell().notice("N", () => reads++, due);
+      expect(t.shown).toHaveLength(0);
+      t.back();
+      t.leave();
+      t.back();
+      expect(t.texts()).toEqual(["N"]);
+      press(t.shown[0], "OK");
+      expect(reads).toBe(1);
+    });
+
+    it("comes back after a result that took its place, once a later question is answered", () => {
+      const t = standIn();
+      const shell = t.owner.shell();
+      shell.notice("N", () => {}, due);
+      shell.result("R");
+      ask(shell, "A");
+      press(t.shown[2], "Yes");
+      expect(t.texts()).toEqual(["N", "R", "A", "N"]);
+    });
+
+    it("does not come back when what it says is no longer so", () => {
+      const t = standIn();
+      const shell = t.owner.shell();
+      let still = true;
+      shell.notice(
+        "N",
+        () => {},
+        () => still,
+      );
+      // As a restore that works: its question, and its result in the place of the notice.
+      ask(shell, "restore?");
+      press(t.shown[1], "Yes");
+      still = false;
+      shell.result("restored");
+      ask(shell, "B");
+      press(t.shown[4], "Yes");
+      expect(t.texts()).toEqual(["N", "restore?", "N", "restored", "B"]);
+    });
+
+    it.each(["at once", "after a question", "when the app comes to the front"])(
+      "is not shown %s when it is not due by then",
+      (when) => {
+        const t = standIn();
+        const shell = t.owner.shell();
+        let still = when !== "at once";
+        if (when === "after a question") ask(shell, "A");
+        if (when === "when the app comes to the front") t.leave();
+        shell.notice(
+          "N",
+          () => {},
+          () => still,
+        );
+        still = false;
+        if (when === "after a question") press(t.shown[0], "Yes");
+        if (when === "when the app comes to the front") t.back();
+        expect(t.texts()).not.toContain("N");
+        // It is in nobody's way.
+        shell.result("R");
+        expect(t.texts().at(-1)).toBe("R");
+      },
+    );
+
+    it("gives way to the same notice of a screen that was built anew, and does not come back after it", () => {
+      const t = standIn();
+      const reads: string[] = [];
+      t.owner.shell().notice("N", () => reads.push("old"), due);
+      t.owner.shell().notice("N", () => reads.push("new"), due);
+      press(t.shown[0], "OK");
+      press(t.shown[1], "OK");
+      expect(reads).toEqual(["new"]);
+      expect(t.texts()).toEqual(["N", "N"]);
+    });
+  });
 });
