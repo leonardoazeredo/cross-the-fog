@@ -194,22 +194,28 @@ describe("expo sqlite driver", () => {
 
 describe("expo sqlite driver export", () => {
   // Records statements with their bound parameters on one connection.
-  function exportDb(opts: { failExport?: boolean } = {}) {
+  function exportDb(opts: { fails?: Record<string, Error>; noVersionRow?: boolean } = {}) {
     const calls: { sql: string; params?: unknown[] }[] = [];
     const db = fakeDb([]);
+    // `fails` is keyed by how a statement starts.
+    const record = (sql: string, params?: unknown[]) => {
+      calls.push(params ? { sql, params } : { sql });
+      const failure = Object.entries(opts.fails ?? {}).find(([start]) => sql.startsWith(start));
+      if (failure) throw failure[1];
+    };
     const wrapped: ExpoDb = {
       ...db,
       async execAsync(sql) {
-        calls.push({ sql });
+        record(sql);
       },
       async runAsync(sql, params) {
-        calls.push({ sql, params });
+        record(sql, params);
         return { changes: 0 };
       },
       async getAllAsync<T>(sql: string, params: unknown[]) {
-        calls.push({ sql, params });
-        if (sql.startsWith("SELECT sqlcipher_export") && opts.failExport) throw new Error("boom");
-        return (sql.includes("user_version") ? [{ user_version: 1 }] : [{}]) as T[];
+        record(sql, params);
+        if (!sql.includes("user_version")) return [{}] as T[];
+        return (opts.noVersionRow ? [] : [{ user_version: 1 }]) as T[];
       },
     };
     return { calls, wrapped };
@@ -246,7 +252,9 @@ describe("expo sqlite driver export", () => {
   });
 
   it("detaches even when the export fails", async () => {
-    const { calls, wrapped } = exportDb({ failExport: true });
+    const { calls, wrapped } = exportDb({
+      fails: { "SELECT sqlcipher_export": new Error("boom") },
+    });
     const driver = await createExpoSqliteDriver({
       name: "x.db",
       keyHex: KEY,
@@ -254,6 +262,162 @@ describe("expo sqlite driver export", () => {
     });
     await expect(driver.exportTo("/cache/b.db", "k")).rejects.toThrow("boom");
     expect(calls.at(-1)?.sql).toBe("DETACH DATABASE backup");
+  });
+
+  type Opens = (db: ExpoDb) => Promise<{ exportTo(path: string, key: null): Promise<void> }>;
+
+  // Both callers of the export: the live database, and an attached backup.
+  const EXPORTERS = [
+    [
+      "the driver",
+      "main",
+      async (db: ExpoDb) =>
+        createExpoSqliteDriver({ name: "x.db", keyHex: KEY, open: async () => db }),
+    ],
+    [
+      "an opened backup",
+      "backup",
+      async (db: ExpoDb) => createOpenBackup(async () => db)("/b", "k"),
+    ],
+  ] as const;
+
+  const STAGES = [
+    ["reading the version", "PRAGMA main.user_version", "PRAGMA backup.user_version"],
+    ["copying", "SELECT sqlcipher_export", "SELECT sqlcipher_export"],
+    ["writing the version", "PRAGMA backup.user_version =", "PRAGMA out.user_version ="],
+  ] as const;
+
+  async function exportError(opens: Opens, opts: Parameters<typeof exportDb>[0]) {
+    const { calls, wrapped } = exportDb(opts);
+    const source = await opens(wrapped);
+    calls.length = 0;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const error = await source.exportTo("/cache/c.db", null).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      return { error, sent: calls.map((c) => c.sql), warned: [...warn.mock.calls] };
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  const detachFails = () => ({ DETACH: new TypeError("cannot detach /data/x") });
+  const DETACH_LOG = [["crossfog: database detach failed", "TypeError"]];
+
+  describe.each(EXPORTERS)("by %s", (_, from, opens: Opens) => {
+    const version = `PRAGMA ${from}.user_version`;
+
+    it.each(STAGES)("hands on the error of %s and detaches", async (_, live, attached) => {
+      const boom = new Error("boom");
+      const statement = from === "main" ? live : attached;
+      const { error, sent, warned } = await exportError(opens, { fails: { [statement]: boom } });
+      expect(error).toBe(boom);
+      expect(sent.at(-1)).toMatch(/^DETACH/);
+      expect(warned).toEqual([]);
+    });
+
+    it.each(STAGES)(
+      "hands on the error of %s when the detach fails too, and logs the detach by class",
+      async (_, live, attached) => {
+        const boom = new Error("boom");
+        const statement = from === "main" ? live : attached;
+        const { error, warned } = await exportError(opens, {
+          fails: { [statement]: boom, ...detachFails() },
+        });
+        expect(error).toBe(boom);
+        expect(warned).toEqual(DETACH_LOG);
+      },
+    );
+
+    it("fails when only the detach fails", async () => {
+      const fails = detachFails();
+      const { error, warned } = await exportError(opens, { fails });
+      expect(error).toBe(fails.DETACH);
+      expect(warned).toEqual([]);
+    });
+
+    it("sends no detach when the attach fails", async () => {
+      const boom = new Error("boom");
+      // Opening a backup attaches too, so only the export's own attach fails.
+      const statement = `ATTACH DATABASE ? AS ${from === "main" ? "backup" : "out"}`;
+      const { calls, wrapped } = exportDb();
+      const source = await opens({
+        ...wrapped,
+        async runAsync(sql, params) {
+          if (sql.startsWith(statement)) throw boom;
+          return wrapped.runAsync(sql, params);
+        },
+      });
+      calls.length = 0;
+      await expect(source.exportTo("/cache/c.db", null)).rejects.toBe(boom);
+      expect(calls).toEqual([]);
+    });
+
+    it("fails on a missing user_version row, before it copies", async () => {
+      const { error, sent } = await exportError(opens, { noVersionRow: true });
+      expect((error as Error).message).toBe("no user_version row");
+      expect(sent).toEqual([
+        expect.stringMatching(/^ATTACH/),
+        version,
+        expect.stringMatching(/^DETACH/),
+      ]);
+    });
+
+    it("says the row is missing when the detach fails too", async () => {
+      const { error, warned } = await exportError(opens, {
+        noVersionRow: true,
+        fails: detachFails(),
+      });
+      expect((error as Error).message).toBe("no user_version row");
+      expect(warned).toEqual(DETACH_LOG);
+    });
+  });
+
+  it.each([
+    ["a wrong key", "Error code 26: file is not a database", "NotADatabaseError"],
+    ["another failure", "disk I/O error", "Error"],
+  ])(
+    "keeps the error of %s when the close of a backup fails, and logs the close by class",
+    async (_, message, name) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const open = createOpenBackup(async () => ({
+          ...fakeDb([]),
+          async runAsync() {
+            throw new Error(message);
+          },
+          async closeAsync() {
+            throw new RangeError("cannot close /data/x");
+          },
+        }));
+        await expect(open("/cache/b.db", "k")).rejects.toMatchObject({ name });
+        expect(warn.mock.calls).toEqual([["crossfog: database close failed", "RangeError"]]);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
+  it("keeps the error of a failed open when the close fails too, and logs the close by class", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const busy = new Error("database is locked");
+    try {
+      const open = async () => ({
+        ...fakeDb([]),
+        async execAsync() {
+          throw busy;
+        },
+        async closeAsync() {
+          throw new RangeError("cannot close /data/x");
+        },
+      });
+      await expect(createExpoSqliteDriver({ name: "x.db", keyHex: KEY, open })).rejects.toBe(busy);
+      expect(warn.mock.calls).toEqual([["crossfog: database close failed", "RangeError"]]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("maps SQLite's 'not a database' to NotADatabaseError and closes the connection", async () => {
@@ -443,6 +607,19 @@ describe("expo sqlite driver plain queries beside a transaction", () => {
     await db.close();
     await run;
     expect(events).toEqual(["SLOW", "close"]);
+  });
+
+  it("waits for a running transaction before closing", async () => {
+    const { db, events } = await setup();
+    let closing: Promise<void> | undefined;
+    await db.transaction(async (tx) => {
+      closing = db.close();
+      // Longer than the fake's close takes.
+      await new Promise((r) => setTimeout(r, 30));
+      await tx.run("INSERT");
+    });
+    await closing;
+    expect(events).toEqual(["begin", `tx ${PRAGMA}`, "tx INSERT", "commit", "close"]);
   });
 
   it("rejects a query made after close instead of running it on the closing database", async () => {
