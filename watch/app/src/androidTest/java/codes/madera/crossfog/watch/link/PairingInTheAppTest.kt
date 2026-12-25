@@ -39,6 +39,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * When the pairing begins and ends in the real app: the real activity with its own navigation and ambient mode, driven
@@ -100,13 +101,7 @@ class PairingInTheAppTest {
     private val pairing =
         WatchPairing(
             pins = { noPin },
-            identity =
-                LinkIdentity(
-                    isPresent = { WatchKeystoreIdentity.exists(alias) },
-                    load = { WatchKeystoreIdentity.load(alias) },
-                    make = { WatchKeystoreIdentity.loadOrCreate(alias) },
-                    replace = { WatchKeystoreIdentity.replace(alias) },
-                ),
+            identity = keystoreIdentity(alias),
             requestWifi = { _, _ -> FakeWifi().also { requests += it } },
             phoneReplaced = {},
             clock = ElapsedClock,
@@ -245,6 +240,13 @@ class PairingInTheAppTest {
         }
     }
 
+    /** Asked of the system first: the code is also gone from the screen when the pairing has ended. */
+    private fun fallAsleep() {
+        press(KeyEvent.KEYCODE_SLEEP)
+        eventually("sleep") { !context.getSystemService(PowerManager::class.java).isInteractive }
+        eventually("ambient mode") { node(R.string.pairing_qr_description) == null }
+    }
+
     // What the pairing does.
 
     private fun openToCode(): PairingCode {
@@ -281,9 +283,7 @@ class PairingInTheAppTest {
     @Test
     fun ambientAndBackShowsTheSameCodeWithItsListenerAlive() {
         val code = openToCode()
-        press(KeyEvent.KEYCODE_SLEEP)
-        eventually("ambient mode") { node(R.string.pairing_qr_description) == null }
-        assertFalse(context.getSystemService(PowerManager::class.java).isInteractive)
+        fallAsleep()
         assertRunsOn(code)
         press(KeyEvent.KEYCODE_WAKEUP)
         awaitNode(R.string.pairing_qr_description)
@@ -363,7 +363,7 @@ class PairingInTheAppTest {
         val goOn = CountDownLatch(1)
         onStore = {
             asked.countDown()
-            goOn.await()
+            check(goOn.await(WAIT_MS, TimeUnit.MILLISECONDS))
             pins.put(it)
         }
         phonePairs = true
@@ -371,17 +371,25 @@ class PairingInTheAppTest {
             WatchKeystoreIdentity.loadOrCreate()
             openToCode()
             dial()
-            asked.await()
+            assertTrue("no store was asked", asked.await(WAIT_MS, TimeUnit.MILLISECONDS))
             swipeBack()
             awaitNode(R.string.settings_link_not_paired)
             assertEquals(PairingState.Idle, pairing.state.value)
             goOn.countDown()
             awaitNode(R.string.settings_link_paired)
         } finally {
+            // What is stored here is the real app's, and would make every later run skip this test.
+            pairing.leave()
             goOn.countDown()
-            eventually("end of the pairing") { pairing.attemptsOver.value == requests.size }
-            pins.clear()
-            WatchKeystoreIdentity.delete()
+            try {
+                eventually("end of the pairing") { pairing.attemptsOver.value >= requests.size }
+            } finally {
+                try {
+                    pins.clear()
+                } finally {
+                    WatchKeystoreIdentity.delete()
+                }
+            }
         }
     }
 
@@ -413,9 +421,9 @@ class PairingInTheAppTest {
     /** Ambient mode has taken the screen away by then, so only what stands above it can hear of this. */
     @Test
     fun theWatchFaceEndsItOutOfAmbientModeToo() {
-        openToCode()
-        press(KeyEvent.KEYCODE_SLEEP)
-        eventually("ambient mode") { node(R.string.pairing_qr_description) == null }
+        val code = openToCode()
+        fallAsleep()
+        assertRunsOn(code)
         leaveTheApp()
         eventually("end of the pairing") { pairing.state.value == PairingState.Idle }
         assertGaveEverythingBack()

@@ -146,7 +146,7 @@ private fun RemoveQuestion(
  */
 private const val REMOVE_WAITS_MS = 500L
 
-/** Black on white in any theme, as a scanner wants it, with a line above the code and one below. */
+/** Black on white in any theme, as a scanner wants it, with a line above the code and, with a notice, one below. */
 @Composable
 private fun PairingQr(state: PairingState.Showing) {
     val grid = remember(state.code) { QrGrid.of(state.code.text) }

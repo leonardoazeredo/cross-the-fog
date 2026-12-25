@@ -22,6 +22,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -33,6 +34,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import codes.madera.crossfog.link.Identity
+import codes.madera.crossfog.link.PinStore
 import codes.madera.crossfog.watch.R
 import codes.madera.crossfog.watch.presentation.design.theme.GlanceMapTheme
 import org.junit.Assert.assertEquals
@@ -41,7 +44,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.net.Inet4Address
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -195,6 +200,75 @@ class PairingScreenTest {
         assertEquals(listOf("start over"), called)
     }
 
+    /** The real screen over a real pairing. Its parts are made up: a key that does not load, and no Wi-Fi. */
+    @Test
+    fun theButtonsAskThePairingForWhatTheySay() {
+        val pins = OnePin()
+        val requests = AtomicInteger()
+        val pairing =
+            WatchPairing(
+                pins = { pins },
+                identity = LinkIdentity({ true }, { error("broken") }, { error("not asked for") }, { NewKey }),
+                requestWifi = { _, _ -> NoWifi.also { requests.incrementAndGet() } },
+                phoneReplaced = {},
+                clock = ElapsedClock,
+                log = {},
+            )
+        compose.setContent { GlanceMapTheme { PairingScreen(pairing) { called += "done" } } }
+        try {
+            pairing.open()
+            awaitNode(R.string.pairing_failed)
+            tap(R.string.pairing_new_qr)
+            awaitNode(R.string.pairing_key_unusable)
+            assertEquals("removed unasked", 0, pins.removals.get())
+            tap(R.string.pairing_start_over)
+            node(R.string.pairing_remove).performScrollTo().assertIsDisplayed()
+            assertEquals("removed unasked", 0, pins.removals.get())
+            compose.mainClock.advanceTimeBy(500)
+            tap(R.string.pairing_remove)
+            awaitNode(R.string.pairing_no_wifi)
+            assertEquals(1, pins.removals.get())
+            tap(R.string.common_retry)
+            compose.waitUntil("another attempt", WAIT_MS) { requests.get() == 2 }
+        } finally {
+            pairing.leave()
+        }
+    }
+
+    private fun awaitNode(id: Int) =
+        compose.waitUntil("\"${text(id)}\"", WAIT_MS) { compose.onAllNodesWithText(text(id)).fetchSemanticsNodes().isNotEmpty() }
+
+    private class OnePin : PinStore {
+        val removals = AtomicInteger()
+
+        @Volatile private var pin: ByteArray? = ByteArray(32)
+
+        override fun get() = pin
+
+        override fun put(pin: ByteArray) = error("no phone is here")
+
+        override fun clear() {
+            pin = null
+            removals.incrementAndGet()
+        }
+
+        override fun clearIfStale(keyIsGone: () -> Boolean) = keyIsGone().also { check(!it) }
+    }
+
+    /** Without Wi-Fi nothing asks for what it holds. */
+    private object NewKey : Identity {
+        override val chain get() = error("not asked for")
+        override val key get() = error("not asked for")
+    }
+
+    private object NoWifi : PairingWifi {
+        override fun await(): Inet4Address? = null
+
+        override fun cancel() = Unit
+
+        override fun release() = Unit
+    }
+
     /** "Remove" comes up in the place of "Start over". */
     @Test
     fun aSecondQuickTapInTheSamePlaceRemovesNothing() {
@@ -232,7 +306,8 @@ class PairingScreenTest {
 
     /**
      * The texts that scroll, in every language and at the largest font too: each of their lines is whole and can be
-     * brought where the round screen is wide enough for it, and so can each button.
+     * brought where the round screen is wide enough for it. Each button can be scrolled to; whether the round screen
+     * shows all of it is not looked at.
      */
     @Test
     fun longTextsCanBeReadToTheirEnd() {
@@ -298,6 +373,7 @@ class PairingScreenTest {
     }
 
     private companion object {
+        const val WAIT_MS = 60_000L
         val WAITING =
             listOf(
                 PairingState.Starting to R.string.pairing_connecting,

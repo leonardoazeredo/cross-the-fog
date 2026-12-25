@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.Inet4Address
+import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 
@@ -68,7 +69,13 @@ class WatchPairingDefaultsTest {
     /** How long Wi-Fi may stay on for nobody, and how many may wait behind one that says nothing. */
     @Test
     fun aLeaveIsSeenWithinASecondAndFourHostsCanWait() {
-        assertTrue(WatchPairing.ACCEPT_MS in 1..1_000)
+        lateinit var server: ServerSocket
+        pairing =
+            WatchPairing({ pins }, identity, { _, _ -> wifi }, {}, clock, {}, listen = { address ->
+                ServerSocket(0, 1, address).also { server = it }
+            })
+        openToCode()
+        assertTrue("it waits longer, or for ever", server.soTimeout in 1..1_000)
         assertEquals(4, WatchPairing.BACKLOG)
     }
 

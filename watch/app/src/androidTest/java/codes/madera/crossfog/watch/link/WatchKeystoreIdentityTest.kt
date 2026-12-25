@@ -31,10 +31,9 @@ class WatchKeystoreIdentityTest {
     /** One that did not would be replaced in every pairing, or keep the watch from pairing at all. */
     @Test
     fun aSoundKeyPassesItsTrial() {
-        val made = WatchKeystoreIdentity.loadOrCreate(alias).spkiHash()
-        val unused = { error("not asked for") }
-        val tried = LinkIdentity({ true }, { WatchKeystoreIdentity.load(alias) }, unused, unused).loadAndTry()
-        assertTrue("another key", made.contentEquals(tried.spkiHash()))
+        val identity = keystoreIdentity(alias)
+        val made = identity.make().spkiHash()
+        assertTrue("another key", made.contentEquals(identity.loadAndTry().spkiHash()))
     }
 
     private fun loadedHash() = WatchKeystoreIdentity.load(alias).spkiHash()

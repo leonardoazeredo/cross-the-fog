@@ -209,17 +209,12 @@ class WatchPairingStartOverTest {
         var key = broken
         rig.close()
         withKeystore({ key() }, HandOffKeys.watch.chain.toTypedArray()) {
-            val keys =
-                LinkIdentity(
-                    isPresent = { WatchKeystoreIdentity.exists() },
-                    load = { WatchKeystoreIdentity.load() },
-                    make = { WatchKeystoreIdentity.loadOrCreate() },
-                    replace = {
-                        key = { HandOffKeys.watch.key }
-                        WatchKeystoreIdentity.load()
-                    },
-                )
-            rig = PairingRig(dir, keys = keys)
+            val real = keystoreIdentity()
+            val replace = {
+                key = { HandOffKeys.watch.key }
+                real.load()
+            }
+            rig = PairingRig(dir, keys = LinkIdentity(real.isPresent, real.load, real.make, replace))
             failTwice()
             rig.assertStored(HandOffKeys.phone)
             rig.pairing.startOver()
@@ -392,7 +387,7 @@ class WatchPairingStartOverTest {
             rig.pairing.startOver()
             val code = rig.awaitCode()
             hands.awaitIdle()
-            assertEquals("the old phone's address", null, hands.address)
+            assertTrue("the old phone's address is still there", hands.address == null)
             assertTrue("a walk was changed", before == files())
             rig.phone(code.scanned(), HandOffKeys.other).assertPairs()
             rig.awaitState(PairingState.Paired)

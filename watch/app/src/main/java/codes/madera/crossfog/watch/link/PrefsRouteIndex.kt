@@ -71,13 +71,7 @@ internal fun createWatchPairing(
 ): WatchPairing =
     WatchPairing(
         pins = { link().pins },
-        identity =
-            LinkIdentity(
-                isPresent = { WatchKeystoreIdentity.exists() },
-                load = { WatchKeystoreIdentity.load() },
-                make = { WatchKeystoreIdentity.loadOrCreate() },
-                replace = { WatchKeystoreIdentity.replace() },
-            ),
+        identity = keystoreIdentity(),
         requestWifi = { limitMs, onLost ->
             WifiHold(context.getSystemService(ConnectivityManager::class.java), limitMs, onLost)
         },
